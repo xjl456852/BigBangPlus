@@ -74,6 +74,7 @@ public class TextVaultActivity extends BaseActivity {
     public static final String EXTRA_LAUNCH_COLLECTOR_ONLY = "launch_collector_only";
 
     private TextView mTvStatus;
+    private LinearLayout mCrashBanner;
     private EditText mEtSearch;
     private LinearLayout mCatRow;
     private LinearLayout mListContainer;
@@ -355,6 +356,41 @@ public class TextVaultActivity extends BaseActivity {
 
         scrollBody.addView(card);
 
+        // Prominent crash-log banner (auto-hidden unless an uncaught exception was recorded)
+        mCrashBanner = new LinearLayout(this);
+        mCrashBanner.setOrientation(LinearLayout.HORIZONTAL);
+        mCrashBanner.setGravity(Gravity.CENTER_VERTICAL);
+        mCrashBanner.setPadding(dp(12), dp(10), dp(12), dp(10));
+        GradientDrawable crashBg = new GradientDrawable();
+        crashBg.setColor(Color.parseColor("#FEF2F2"));
+        crashBg.setCornerRadius(dp(12));
+        crashBg.setStroke(dp(1), Color.parseColor("#EF4444"));
+        mCrashBanner.setBackground(crashBg);
+        LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cbLp.setMargins(dp(12), 0, dp(12), dp(8));
+        mCrashBanner.setLayoutParams(cbLp);
+
+        TextView tvCrashHint = new TextView(this);
+        tvCrashHint.setText("⚠️ 检测到上次异常闪退日志，点此一键查看/复制堆栈");
+        tvCrashHint.setTextColor(Color.parseColor("#B91C1C"));
+        tvCrashHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
+        tvCrashHint.getPaint().setFakeBoldText(true);
+        mCrashBanner.addView(tvCrashHint, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnCrashView = new TextView(this);
+        btnCrashView.setText("查看");
+        btnCrashView.setTextColor(Color.WHITE);
+        btnCrashView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        btnCrashView.setPadding(dp(12), dp(5), dp(12), dp(5));
+        GradientDrawable cvBg = new GradientDrawable();
+        cvBg.setColor(Color.parseColor("#DC2626"));
+        cvBg.setCornerRadius(dp(8));
+        btnCrashView.setBackground(cvBg);
+        mCrashBanner.addView(btnCrashView);
+        mCrashBanner.setVisibility(View.GONE);
+        scrollBody.addView(mCrashBanner);
+
         mTvSummary = new TextView(this);
         mTvSummary.setPadding(dp(16), dp(2), dp(16), dp(6));
         mTvSummary.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
@@ -471,14 +507,15 @@ public class TextVaultActivity extends BaseActivity {
                 + "\n特权引擎：" + shizukuStatus + "  |  LSPosed：" + (xposedOn ? "已激活" : "未勾选")
                 + "\n剪贴板历史：" + clipDesc
                 + "\n离线引擎：" + engineName + timingDetail + " + Jieba 35万词";
-        // If a previous crash log exists, show a quick copy/clear diagnostic button in status
+        // Show prominent clickable banner if a crash log exists
         File crashFile = com.forfan.bigbang.BigBangApp.getLastCrashFile();
-        if (crashFile != null && crashFile.exists() && crashFile.length() > 0) {
-            status += "\n⚠️ 检测到上次异常日志（长按状态栏可查看/清除）";
-            mTvStatus.setOnLongClickListener(v -> {
-                showCrashLogDialog(crashFile);
-                return true;
-            });
+        if (mCrashBanner != null) {
+            if (crashFile != null && crashFile.exists() && crashFile.length() > 0) {
+                mCrashBanner.setVisibility(View.VISIBLE);
+                mCrashBanner.setOnClickListener(v -> showCrashLogDialog(crashFile));
+            } else {
+                mCrashBanner.setVisibility(View.GONE);
+            }
         }
         mTvStatus.setText(status);
 

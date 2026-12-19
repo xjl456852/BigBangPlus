@@ -226,6 +226,7 @@ public class BigBangMonitorService extends AccessibilityService {
     private int mLastInputTextLen = -1;
     private long mLastTextChangedMs = 0L;
     private int mLastSelectionIndex = -1;
+    private final Runnable mDebouncedSyncImePill = this::syncImeQuickPillState;
 
     String back;
     String home;
@@ -423,8 +424,11 @@ public class BigBangMonitorService extends AccessibilityService {
     @Override
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        ArcTipViewController.getInstance().onScreenOrientationChanged();
-        ImeQuickPillController.getInstance().hideTemporarily();
+        try {
+            ArcTipViewController.getInstance().onScreenOrientationChanged();
+            ImeQuickPillController.getInstance().hideTemporarily();
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
@@ -470,7 +474,7 @@ public class BigBangMonitorService extends AccessibilityService {
 
         if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             if (isRun) {
-                syncImeQuickPillState();
+                scheduleSyncImeQuickPillState();
             }
             return;
         }
@@ -509,7 +513,7 @@ public class BigBangMonitorService extends AccessibilityService {
                 }
             }
             if (isRun) {
-                syncImeQuickPillState();
+                scheduleSyncImeQuickPillState();
             }
             return;
         }
@@ -521,7 +525,7 @@ public class BigBangMonitorService extends AccessibilityService {
                 || type == TYPE_VIEW_CLICKED
                 || type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
             if (type == AccessibilityEvent.TYPE_VIEW_FOCUSED) {
-                syncImeQuickPillState();
+                scheduleSyncImeQuickPillState();
             }
             if (handleInputBoxEvent(event, type)) {
                 return;
@@ -547,8 +551,17 @@ public class BigBangMonitorService extends AccessibilityService {
         });
     }
 
+    private void scheduleSyncImeQuickPillState() {
+        if (handler == null || ImeQuickPillController.getInstance().isDragging()) return;
+        handler.removeCallbacks(mDebouncedSyncImePill);
+        handler.postDelayed(mDebouncedSyncImePill, 140);
+    }
+
     private void syncImeQuickPillState() {
         try {
+            if (ImeQuickPillController.getInstance().isDragging()) {
+                return;
+            }
             if (mContinuousCollecting || mAutoScrolling || mManualOcrCollecting
                     || QuickVaultOverlayController.getInstance().isShowing()) {
                 ImeQuickPillController.getInstance().onImeStateChanged(false, 0, mCurrentPackage);
@@ -2033,15 +2046,28 @@ public class BigBangMonitorService extends AccessibilityService {
             int maxRetries = isWeChat ? 1 : 3;
             if (retryTimes < maxRetries) {
                 ++retryTimes;
-                handler.postDelayed(this::UniversalCopy, 140);
+                // Flush Android 13-17 AccessibilityInteractionClient stale node cache before retry!
+                if (Build.VERSION.SDK_INT >= 33) {
+                    try {
+                        clearCache();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                handler.postDelayed(this::UniversalCopy, 150);
                 return;
             }
             retryTimes = 0;
             // Detect Android 17 zombie Accessibility binder (zero windows visible after restart) and self-heal once!
-            if ((snap == null || !snap.sawAnyAppWindow) && !mZombieRebindAttempted && ShizukuBridge.isPermissionGranted()) {
+            if ((snap == null || !snap.sawAnyAppWindow) && !mZombieRebindAttempted) {
                 mZombieRebindAttempted = true;
+                if (Build.VERSION.SDK_INT >= 33) {
+                    try {
+                        clearCache();
+                    } catch (Throwable ignored) {
+                    }
+                }
                 configureServiceInfo(false);
-                handler.postDelayed(this::UniversalCopy, 260);
+                handler.postDelayed(this::UniversalCopy, 280);
                 return;
             }
             mZombieRebindAttempted = false;
@@ -2235,12 +2261,12 @@ public class BigBangMonitorService extends AccessibilityService {
         if (XposedEnableUtil.isEnable()) {
             final long beforeMs = SystemClock.elapsedRealtime();
             sendBroadcast(new Intent(ConstantUtil.UNIVERSAL_COPY_BROADCAST_XP));
-            // If current app is NOT checked in LSPosed scope, CopyActivity won't open -> auto fallback!
+            // Give Vector/LSPosed-hooked app up to 550ms to traverse & open CopyActivity before falling back!
             handler.postDelayed(() -> {
                 if (sLastCopyActivityOpenedMs < beforeMs) {
                     UniversalCopy();
                 }
-            }, 280);
+            }, 550);
         } else {
             UniversalCopy();
         }
@@ -2249,6 +2275,15 @@ public class BigBangMonitorService extends AccessibilityService {
     private final BroadcastReceiver bigBangBroadcastReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
+            try {
+                handleBroadcastSafe(context, intent);
+            } catch (Throwable t) {
+                Log.e(TAG, "bigBangBroadcastReceiver guarded error", t);
+            }
+        }
+    };
+
+    private void handleBroadcastSafe(Context context, Intent intent) {
             String action = intent.getAction();
             if (action == null) return;
             if (action.equals(ConstantUtil.REFRESH_WHITE_LIST_BROADCAST)) {
@@ -2312,6 +2347,5 @@ public class BigBangMonitorService extends AccessibilityService {
             } else {
                 readSettingFromSp();
             }
-        }
-    };
+    }
 }

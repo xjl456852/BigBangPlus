@@ -141,13 +141,18 @@ public class XposedUniversalCopyHandler {
             } catch (Throwable ignored) {
             }
 
+            // Cap cross-process Parcelable list to avoid Android's 1MB Binder TransactionTooLargeException
+            ArrayList<CopyNode> safeNodes = nodeList.size() > 400
+                    ? new ArrayList<>(nodeList.subList(0, 400))
+                    : nodeList;
+
             Intent intent = new Intent();
             intent.setComponent(new ComponentName(PACKAGE_NAME, "com.forfan.bigbang.copy.CopyActivity"));
             intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             Bundle bundle = new Bundle();
             bundle.setClassLoader(CopyNode.class.getClassLoader());
             bundle.putString("source_package", packageName);
-            bundle.putParcelableArrayList("copy_nodes", nodeList);
+            bundle.putParcelableArrayList("copy_nodes", safeNodes);
             intent.putExtras(bundle);
             try {
                 activity.startActivity(intent);

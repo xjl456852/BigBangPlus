@@ -176,41 +176,49 @@ public class ArcTipViewController implements View.OnTouchListener {
             @Override
             public void handleMessage(Message msg) {
                 synchronized (ArcTipViewController.this) {
-                    switch (msg.what) {
-                        case MOVETOEDGE:
-                            int desX = (int) msg.obj;
-                            int step = Math.max(12, (int) (density * 14));
-                            if (layoutParams.x > desX) {
-                                layoutParams.x = Math.max(desX, layoutParams.x - step);
-                            } else if (layoutParams.x < desX) {
-                                layoutParams.x = Math.min(desX, layoutParams.x + step);
-                            }
-                            updateViewPosition(layoutParams.x, layoutParams.y);
-                            if (layoutParams.x != desX) {
-                                mainHandler.sendMessageDelayed(mainHandler.obtainMessage(MOVETOEDGE, desX), 10);
-                            } else {
-                                isMovingToEdge = false;
-                                mDockedLeft = (desX == 0);
-                                int curH = (layoutParams.height > 0) ? layoutParams.height : ViewUtil.dp2px(MIN_LENGTH);
-                                applyEdgeDockedGravity(layoutParams, mDockedLeft, layoutParams.y, curH);
-                                updateIconLayoutSafe(layoutParams);
-                                saveCurrentPosition();
-                                if (!mIsCollecting) {
-                                    mainHandler.removeMessages(HIDETOEDGE);
-                                    mainHandler.sendEmptyMessageDelayed(HIDETOEDGE, 2200);
+                    try {
+                        switch (msg.what) {
+                            case MOVETOEDGE:
+                                if (layoutParams == null) {
+                                    isMovingToEdge = false;
+                                    break;
                                 }
-                            }
-                            break;
-                        case HIDETOEDGE:
-                            // Never collapse to thin strip while actively collecting (keep red stop pill easy to tap)
-                            if (mIsCollecting || isMoving || isMovingToEdge || !isShowIcon) {
+                                int desX = (int) msg.obj;
+                                int step = Math.max(12, (int) (density * 14));
+                                if (layoutParams.x > desX) {
+                                    layoutParams.x = Math.max(desX, layoutParams.x - step);
+                                } else if (layoutParams.x < desX) {
+                                    layoutParams.x = Math.min(desX, layoutParams.x + step);
+                                }
+                                updateViewPosition(layoutParams.x, layoutParams.y);
+                                if (layoutParams.x != desX) {
+                                    mainHandler.sendMessageDelayed(mainHandler.obtainMessage(MOVETOEDGE, desX), 10);
+                                } else {
+                                    isMovingToEdge = false;
+                                    mDockedLeft = (desX == 0);
+                                    int curH = (layoutParams.height > 0) ? layoutParams.height : ViewUtil.dp2px(MIN_LENGTH);
+                                    applyEdgeDockedGravity(layoutParams, mDockedLeft, layoutParams.y, curH);
+                                    updateIconLayoutSafe(layoutParams);
+                                    saveCurrentPosition();
+                                    if (!mIsCollecting) {
+                                        mainHandler.removeMessages(HIDETOEDGE);
+                                        mainHandler.sendEmptyMessageDelayed(HIDETOEDGE, 2200);
+                                    }
+                                }
                                 break;
-                            }
-                            if (layoutParams == null || floatImageView == null || iconFloatView == null) {
+                            case HIDETOEDGE:
+                                // Never collapse to thin strip while actively collecting (keep red stop pill easy to tap)
+                                if (mIsCollecting || isMoving || isMovingToEdge || !isShowIcon) {
+                                    break;
+                                }
+                                if (layoutParams == null || floatImageView == null || iconFloatView == null) {
+                                    break;
+                                }
+                                applyHiddenEdgeStripLocked();
                                 break;
-                            }
-                            applyHiddenEdgeStripLocked();
-                            break;
+                        }
+                    } catch (Throwable ignored) {
+                        isMovingToEdge = false;
                     }
                 }
             }
@@ -619,11 +627,14 @@ public class ArcTipViewController implements View.OnTouchListener {
             if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
                 return;
             }
+            if (isMoving || isMovingToEdge || !isShowIcon) {
+                return;
+            }
             int desiredType = BigBangMonitorService.getBestOverlayWindowType();
             if (desiredType == mCurrentOverlayType && isAnyOverlayAttached()) {
                 return;
             }
-            if (isShowIcon || isAnyOverlayAttached() || !isRemoved) {
+            if (isAnyOverlayAttached() || !isRemoved) {
                 showFloatImageView();
             }
         });
@@ -1297,18 +1308,18 @@ public class ArcTipViewController implements View.OnTouchListener {
 
     private void showArcMenuView() {
         dismissModePicker();
-        if (layoutParams == null) {
-            reuseSavedWindowMangerPosition();
-        }
-        // Snapshot ball position before expanding the 204dp arc menu so closing never drifts upward
-        mSavedBallX = layoutParams.x;
-        mSavedBallY = layoutParams.y;
-
-        reuseSavedWindowMangerPosition();
-        removeAllView();
+        // Always defer removeAllView + addView to next Looper frame so we NEVER remove iconFloatView
+        // synchronously inside its own onTouch() callback (avoids Android 17 ViewRootImpl crash!)
         mainHandler.post(() -> {
             synchronized (ArcTipViewController.this) {
                 try {
+                    if (layoutParams == null) {
+                        reuseSavedWindowMangerPosition();
+                    }
+                    mSavedBallX = layoutParams.x;
+                    mSavedBallY = layoutParams.y;
+                    reuseSavedWindowMangerPosition();
+                    removeAllView();
                     acrFloatView.setVisibility(View.VISIBLE);
                     acrFloatView.setOnTouchListener(ArcTipViewController.this);
                     int position = getArcPostion(layoutParams);
@@ -1618,6 +1629,15 @@ public class ArcTipViewController implements View.OnTouchListener {
 
     @Override
     public boolean onTouch(View v, MotionEvent event) {
+        try {
+            return onTouchSafe(v, event);
+        } catch (Throwable ignored) {
+            isMoving = false;
+            return true;
+        }
+    }
+
+    private boolean onTouchSafe(View v, MotionEvent event) {
         if (!isShowIcon) {
             showFloatImageView();
             return false;

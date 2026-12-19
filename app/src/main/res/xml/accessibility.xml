@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <accessibility-service
     xmlns:android="http://schemas.android.com/apk/res/android"
-    android:accessibilityEventTypes="typeViewClicked|typeViewLongClicked|typeWindowStateChanged"
+    android:accessibilityEventTypes="typeViewClicked|typeViewLongClicked|typeViewFocused|typeViewTextSelectionChanged|typeWindowsChanged|typeWindowStateChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagRetrieveInteractiveWindows|flagIncludeNotImportantViews|flagReportViewIds|flagRequestFilterKeyEvents"
     android:canRetrieveWindowContent="true"
@@ -9,7 +9,7 @@
     android:canPerformGestures="true"
     android:canTakeScreenshot="true"
     android:isAccessibilityTool="true"
-    android:notificationTimeout="120"
+    android:notificationTimeout="25"
     android:packageNames="@null"
     android:description="@string/accessibility_des"
     android:settingsActivity="com.forfan.bigbang.component.activity.setting.SettingActivity"
