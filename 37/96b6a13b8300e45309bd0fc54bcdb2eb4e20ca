@@ -1,0 +1,34 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/BigBangApp.java
+  h_7377e0f7ae09dc 39
+app/src/main/java/com/forfan/bigbang/component/activity/setting/AntiBlockCollectorCard.java
+  h_7377e0f7ae09dc 79-81,84-85
+app/src/main/java/com/forfan/bigbang/component/activity/vault/TextVaultActivity.java
+  h_7377e0f7ae09dc 300,469-471,919,921-940,946
+app/src/main/java/com/forfan/bigbang/component/service/BigBangMonitorService.java
+  h_7377e0f7ae09dc 105-140,352-354,396-403,406-408,2227-2241,2252,2254
+app/src/main/java/com/forfan/bigbang/copy/CopyActivity.java
+  h_7377e0f7ae09dc 127
+app/src/main/java/com/forfan/bigbang/shizuku/ShizukuBridge.java
+  h_7377e0f7ae09dc 40-43,47-96,105,119-128,130-132,143-152,154-155,157,176-200,221-226,336,344-346
+app/src/main/java/com/forfan/bigbang/util/ArcTipViewController.java
+  h_7377e0f7ae09dc 130-133,429-483,497,978,982,996,998,1000-1007,1034-1035,1039,1131-1139,1165-1166,1169,1171-1172,1175,1248-1256,1301,1369,1515
+app/src/main/java/com/forfan/bigbang/vault/ImeQuickPillController.java
+  h_7377e0f7ae09dc 20,41,77,111-112,136,140,187-188,209-210,215-224,231-232,238
+app/src/main/java/com/forfan/bigbang/vault/QuickVaultOverlayController.java
+  h_7377e0f7ae09dc 78,148,228,232,248-249,254-264,917-918,922
+app/src/xposed/java/com/shang/xposed/XposedBigBang.java
+  h_7377e0f7ae09dc 58-59,106,110-115,119,170-185,201-205,207-215,220
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3796b6a13b8300e45309bd0fc54bcdb2eb4e20ca",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
