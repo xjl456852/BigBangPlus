@@ -1,0 +1,42 @@
+README.md
+  h_7377e0f7ae09dc 48,53-55
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/AndroidManifest.xml
+  h_7377e0f7ae09dc 59,166,168-169
+app/src/main/java/com/forfan/bigbang/BigBangApp.java
+  h_7377e0f7ae09dc 57-59,65-78,80
+app/src/main/java/com/forfan/bigbang/component/activity/BigBangActivity.java
+  h_7377e0f7ae09dc 401-403,531,533
+app/src/main/java/com/forfan/bigbang/component/activity/SplashActivity.java
+  h_7377e0f7ae09dc 3,15-23,25,41-42,44-46,49,51-53,58-63
+app/src/main/java/com/forfan/bigbang/component/activity/setting/SettingActivity.java
+  h_7377e0f7ae09dc 8-9,42-58,77,85-90,97-98,100,108-112
+app/src/main/java/com/forfan/bigbang/component/activity/vault/ClipboardSettingsDialog.java
+  h_7377e0f7ae09dc 61,214,227-231,233
+app/src/main/java/com/forfan/bigbang/component/activity/vault/TextVaultActivity.java
+  h_7377e0f7ae09dc 52,82,123-129,150-153,188,196,214,217,252-264,271,280,285,297,338-549,619
+app/src/main/java/com/forfan/bigbang/component/service/BigBangMonitorService.java
+  h_7377e0f7ae09dc 228,346-348,352,473-474,496-512,921,930
+app/src/main/java/com/forfan/bigbang/component/service/ListenClipboardService.java
+  h_7377e0f7ae09dc 118-126,235
+app/src/main/java/com/forfan/bigbang/copy/CopyActivity.java
+  h_7377e0f7ae09dc 247-264,794-800
+app/src/main/java/com/forfan/bigbang/util/ArcTipViewController.java
+  h_7377e0f7ae09dc 61,148-163,563-687,692,696-697,719-720,723-727,729-739,786-799,801-816,819-829,831-841,843-862,866-874,879,884-895,899-901,904,909-922,1571,1576-1578,1585-1602,1605-1607,1609-1612,1614,1616-1618,1622,1640,1646,1648,1658,1701,1704-1706,1709,1711-1712,1730-1731,1733,1746,1840-1845,1853-1855,1857-1866,1868-1869,1873,1875-1876,1878-1881,1969-1971,1973-1984
+app/src/main/java/com/forfan/bigbang/vault/QuickVaultOverlayController.java
+  h_7377e0f7ae09dc 917,919-923
+app/src/main/res/xml/accessibility.xml
+  h_7377e0f7ae09dc 4
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "37a9230b2d8d6cedfe9ae96501a15604a1fef559",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
