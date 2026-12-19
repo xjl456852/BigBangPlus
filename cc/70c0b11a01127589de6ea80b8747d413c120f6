@@ -1,0 +1,18 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/component/activity/vault/AppCacheSnifferActivity.java
+  h_7377e0f7ae09dc 612-614,622,625
+app/src/main/java/com/forfan/bigbang/vault/AppCacheSniffer.java
+  h_7377e0f7ae09dc 18,443-534,537-538,541-545,549-575,578,580-581,584-586,589,591-592
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cc70c0b11a01127589de6ea80b8747d413c120f6",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
