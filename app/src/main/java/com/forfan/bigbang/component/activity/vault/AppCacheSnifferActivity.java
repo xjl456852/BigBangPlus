@@ -532,11 +532,12 @@ public class AppCacheSnifferActivity extends BaseActivity {
         actLp.topMargin = dp(8);
 
         actRow.addView(makeActionChip("另存为", "#00897B", false, v -> saveItemAsync(item)));
-        actRow.addView(makeActionChip("分享/打开", "#1E88E5", false, v -> shareItemAsync(item)));
+        actRow.addView(makeActionChip("存历史", "#283593", false, v -> archiveItemToHistoryAsync(item)));
+        actRow.addView(makeActionChip("分享", "#1E88E5", false, v -> shareItemAsync(item)));
         if (item.isImage()) {
-            actRow.addView(makeActionChip("图片OCR", "#8E24AA", false, v -> ocrImageItemAsync(item)));
+            actRow.addView(makeActionChip("OCR", "#8E24AA", false, v -> ocrImageItemAsync(item)));
         }
-        actRow.addView(makeActionChip("复制路径", "#546E7A", true, v -> copyText(item.path, "已复制缓存路径")));
+        actRow.addView(makeActionChip("路径", "#546E7A", true, v -> copyText(item.path, "已复制缓存路径")));
         card.addView(actRow, actLp);
 
         return card;
@@ -584,8 +585,28 @@ public class AppCacheSnifferActivity extends BaseActivity {
         });
     }
 
+    private void archiveItemToHistoryAsync(AppCacheSniffer.CacheFileItem item) {
+        ToastUtil.show("正在存入历史库…");
+        mExecutor.execute(() -> {
+            File staged = AppCacheSniffer.stageToTempFile(getApplicationContext(), item, mTargetAppName);
+            if (staged == null || !staged.exists()) {
+                runOnUiThread(() -> ToastUtil.show("读取文件失败，请确认 Root 权限正常"));
+                return;
+            }
+            String displayName = item.buildSuggestedFileName(mTargetAppName);
+            TextVaultManager.VaultEntry entry = TextVaultManager.getInstance(getApplicationContext())
+                    .archiveLocalFile(mTargetPackage, staged, displayName, item.mimeType, item.isImage(), "缓存探测归档");
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                ToastUtil.show(entry != null
+                        ? ("已存入历史记录：" + displayName)
+                        : "存入历史失败");
+            });
+        });
+    }
+
     private void shareItemAsync(AppCacheSniffer.CacheFileItem item) {
-        ToastUtil.show("正在准备文件…");
+        ToastUtil.show("正在准备分享文件…");
         mExecutor.execute(() -> {
             File staged = AppCacheSniffer.stageToTempFile(getApplicationContext(), item, mTargetAppName);
             runOnUiThread(() -> {
@@ -595,12 +616,11 @@ public class AppCacheSnifferActivity extends BaseActivity {
                     return;
                 }
                 try {
-                    Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", staged);
-                    Intent share = new Intent(Intent.ACTION_SEND);
-                    share.setType(TextUtils.isEmpty(item.mimeType) ? "*/*" : item.mimeType);
-                    share.putExtra(Intent.EXTRA_STREAM, uri);
-                    share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    startActivity(Intent.createChooser(share, "分享或用其他应用打开"));
+                    AppCacheSniffer.shareFileCompat(
+                            this,
+                            staged,
+                            TextUtils.isEmpty(item.mimeType) ? "*/*" : item.mimeType,
+                            "分享或用其他应用打开");
                 } catch (Throwable e) {
                     ToastUtil.show("打开分享失败：" + e.getMessage());
                 }

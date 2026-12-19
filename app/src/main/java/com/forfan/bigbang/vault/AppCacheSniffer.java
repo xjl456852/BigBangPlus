@@ -1,8 +1,12 @@
 package com.forfan.bigbang.vault;
 
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
@@ -11,6 +15,8 @@ import android.os.Environment;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.text.TextUtils;
+
+import androidx.core.content.FileProvider;
 
 import com.forfan.bigbang.shizuku.ShizukuBridge;
 import com.forfan.bigbang.util.ConstantUtil;
@@ -391,17 +397,27 @@ public final class AppCacheSniffer {
     }
 
     /**
-     * Safely stages any file (including Root-only /data/user/0/... files) into app cache for preview/save/share.
+     * Safely stages any file (including Root-only /data/user/0/... files) into app-owned external
+     * share storage using native Java streams (our own UID + SELinux label) so FileProvider & WeChat
+     * can always read the URI cleanly without "获取资源失败".
      */
     public static File stageToTempFile(Context context, CacheFileItem item, String appShortTag) {
         if (context == null || item == null || TextUtils.isEmpty(item.path)) return null;
-        File stageDir = new File(context.getCacheDir(), "sniffer_stage");
+        File extShared = context.getExternalFilesDir("shared");
+        File stageDir = (extShared != null) ? extShared : new File(context.getCacheDir(), "sniffer_stage");
         if (!stageDir.exists()) stageDir.mkdirs();
 
         String safeName = item.buildSuggestedFileName(appShortTag);
         File dst = new File(stageDir, safeName);
-        if (dst.exists() && dst.length() == item.sizeBytes && dst.length() > 0) {
+        if (dst.exists() && dst.length() == item.sizeBytes && dst.length() > 0 && dst.canRead()) {
             return dst;
+        }
+        // Remove stale file possibly created earlier under root ownership
+        if (dst.exists()) {
+            try {
+                dst.delete();
+            } catch (Throwable ignored) {
+            }
         }
         // Try direct Java copy first if readable
         File srcDirect = new File(item.path);
@@ -416,17 +432,95 @@ public final class AppCacheSniffer {
             } catch (Throwable ignored) {
             }
         }
-        // Root / Shizuku copy into our app cache directory
+        // Stream bytes from Root/Shizuku stdout directly into our Java-owned destination file!
+        if (ShizukuBridge.streamFileViaShell(item.path, dst)) {
+            return dst;
+        }
+        return null;
+    }
+
+    /**
+     * Reliable Android 10-17 file sharing helper compatible with WeChat multi-activity handoff
+     * (ShareImgUI -> SelectConversationUI): ensures app-owned FileProvider file, attaches ClipData
+     * so Chooser propagates URI grants, and explicitly grants read permission to resolved share apps.
+     */
+    public static void shareFileCompat(Context context, File file, String mimeType, String chooserTitle) {
+        if (context == null || file == null || !file.exists() || file.length() <= 0) {
+            return;
+        }
+        File shareable = file;
+        // Ensure file lives under external-files-path/shared with clean readable permissions
         try {
-            String srcEsc = escapeSingleQuotes(item.path);
-            String dstEsc = escapeSingleQuotes(dst.getAbsolutePath());
-            ShizukuBridge.runShellForText("cp -f '" + srcEsc + "' '" + dstEsc + "' && chmod 644 '" + dstEsc + "'");
-            if (dst.exists() && dst.length() > 0) {
-                return dst;
+            File extShared = context.getExternalFilesDir("shared");
+            if (extShared != null) {
+                if (!extShared.exists()) extShared.mkdirs();
+                String canonicalFile = file.getCanonicalPath();
+                String canonicalShared = extShared.getCanonicalPath();
+                if (!canonicalFile.startsWith(canonicalShared)) {
+                    File copy = new File(extShared, file.getName());
+                    try (FileInputStream fis = new FileInputStream(file);
+                         FileOutputStream fos = new FileOutputStream(copy)) {
+                        byte[] buf = new byte[32768];
+                        int n;
+                        while ((n = fis.read(buf)) != -1) fos.write(buf, 0, n);
+                        fos.flush();
+                    }
+                    if (copy.exists() && copy.length() > 0) {
+                        shareable = copy;
+                    }
+                }
             }
         } catch (Throwable ignored) {
         }
-        return null;
+
+        String authority = context.getPackageName() + ".fileprovider";
+        Uri uri = FileProvider.getUriForFile(context, authority, shareable);
+        String safeMime = TextUtils.isEmpty(mimeType) ? "*/*" : mimeType;
+
+        Intent share = new Intent(Intent.ACTION_SEND);
+        share.setType(safeMime);
+        share.putExtra(Intent.EXTRA_STREAM, uri);
+        share.putExtra(Intent.EXTRA_TITLE, shareable.getName());
+        share.setClipData(ClipData.newRawUri(shareable.getName(), uri));
+        share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+        // Explicitly grant URI read permission to every resolved ACTION_SEND receiver (WeChat/QQ/WeWork/WPS)
+        try {
+            List<ResolveInfo> receivers = context.getPackageManager()
+                    .queryIntentActivities(share, PackageManager.MATCH_DEFAULT_ONLY);
+            if (receivers != null) {
+                for (ResolveInfo ri : receivers) {
+                    if (ri != null && ri.activityInfo != null && !TextUtils.isEmpty(ri.activityInfo.packageName)) {
+                        try {
+                            context.grantUriPermission(ri.activityInfo.packageName, uri,
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        // Always explicitly pre-grant common messaging apps in case Chooser filters query results
+        String[] extraTargets = new String[]{
+                "com.tencent.mm",
+                "com.tencent.wework",
+                "com.tencent.mobileqq",
+                "com.alibaba.android.rimet"
+        };
+        for (String pkg : extraTargets) {
+            try {
+                context.grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Throwable ignored) {
+            }
+        }
+
+        Intent chooser = Intent.createChooser(share, TextUtils.isEmpty(chooserTitle) ? "分享文件" : chooserTitle);
+        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if (!(context instanceof android.app.Activity)) {
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
+        context.startActivity(chooser);
     }
 
     public static Bitmap loadThumbnail(Context context, CacheFileItem item, String appShortTag, int maxPx) {

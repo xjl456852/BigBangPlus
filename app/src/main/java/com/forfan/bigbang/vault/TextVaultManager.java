@@ -641,6 +641,47 @@ public class TextVaultManager {
     }
 
     /**
+     * Archives an already-staged local file or image (e.g. from AppCacheSniffer) cleanly into the History Vault.
+     */
+    public synchronized VaultEntry archiveLocalFile(String sourcePackage, File srcFile, String displayName,
+                                                    String mimeType, boolean isImage, String method) {
+        if (srcFile == null || !srcFile.exists() || srcFile.length() <= 0) {
+            return null;
+        }
+        try {
+            File mediaDir = getMediaDir();
+            String safeName = TextUtils.isEmpty(displayName) ? srcFile.getName() : displayName;
+            String ext = "";
+            int dot = safeName.lastIndexOf('.');
+            if (dot > 0 && safeName.length() - dot <= 8) {
+                ext = safeName.substring(dot);
+            }
+            File persisted = new File(mediaDir, "cache_" + System.currentTimeMillis() + "_"
+                    + Math.abs(safeName.hashCode()) % 10000 + ext);
+            try (FileInputStream fis = new FileInputStream(srcFile);
+                 FileOutputStream fos = new FileOutputStream(persisted)) {
+                byte[] buf = new byte[32768];
+                int n;
+                while ((n = fis.read(buf)) != -1) fos.write(buf, 0, n);
+                fos.flush();
+            }
+            if (!persisted.exists() || persisted.length() <= 0) {
+                return null;
+            }
+            return addMediaEntry(sourcePackage,
+                    isImage ? TYPE_IMAGE : TYPE_FILE,
+                    safeName,
+                    mimeType,
+                    persisted,
+                    persisted.length(),
+                    safeName,
+                    TextUtils.isEmpty(method) ? "缓存探测归档" : method);
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /**
      * Captures the current Android system Clipboard (Text, Image URI, or File URI) into History.
      * Safe to invoke from AccessibilityService (with Shizuku READ_CLIPBOARD_IN_BACKGROUND) OR
      * when any app window gains focus on Android 10-17!

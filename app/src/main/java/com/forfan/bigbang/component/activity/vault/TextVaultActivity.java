@@ -246,16 +246,33 @@ public class TextVaultActivity extends BaseActivity {
         });
 
         LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        sbLp.rightMargin = dp(8);
+        sbLp.rightMargin = dp(6);
         searchBarRow.addView(searchBox, sbLp);
+
+        TextView btnCache = new TextView(this);
+        btnCache.setText("📂 缓存");
+        btnCache.setTextColor(Color.WHITE);
+        btnCache.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        btnCache.getPaint().setFakeBoldText(true);
+        btnCache.setGravity(Gravity.CENTER);
+        btnCache.setPadding(dp(11), dp(9), dp(11), dp(9));
+        GradientDrawable cacheBg = new GradientDrawable();
+        cacheBg.setColor(Color.parseColor("#00897B"));
+        cacheBg.setCornerRadius(dp(12));
+        btnCache.setBackground(cacheBg);
+        btnCache.setOnClickListener(v -> startActivity(new Intent(this, AppCacheSnifferActivity.class)));
+        LinearLayout.LayoutParams cacheLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cacheLp.rightMargin = dp(6);
+        searchBarRow.addView(btnCache, cacheLp);
 
         TextView btnTools = new TextView(this);
         btnTools.setText("☰ 功能");
         btnTools.setTextColor(Color.WHITE);
-        btnTools.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        btnTools.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         btnTools.getPaint().setFakeBoldText(true);
         btnTools.setGravity(Gravity.CENTER);
-        btnTools.setPadding(dp(14), dp(9), dp(14), dp(9));
+        btnTools.setPadding(dp(11), dp(9), dp(11), dp(9));
         GradientDrawable toolsBg = new GradientDrawable();
         toolsBg.setColor(Color.parseColor("#283593"));
         toolsBg.setCornerRadius(dp(12));
@@ -852,12 +869,11 @@ public class TextVaultActivity extends BaseActivity {
             return;
         }
         try {
-            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", new File(entry.mediaPath));
-            Intent share = new Intent(Intent.ACTION_SEND);
-            share.setType(TextUtils.isEmpty(entry.mimeType) ? "*/*" : entry.mimeType);
-            share.putExtra(Intent.EXTRA_STREAM, uri);
-            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivity(Intent.createChooser(share, "分享历史文件"));
+            com.forfan.bigbang.vault.AppCacheSniffer.shareFileCompat(
+                    this,
+                    new File(entry.mediaPath),
+                    TextUtils.isEmpty(entry.mimeType) ? "*/*" : entry.mimeType,
+                    "分享历史文件");
         } catch (Throwable e) {
             ToastUtil.show("分享失败: " + e.getMessage());
         }
@@ -1137,12 +1153,8 @@ public class TextVaultActivity extends BaseActivity {
             return;
         }
         try {
-            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", file);
-            Intent intent = new Intent(Intent.ACTION_SEND);
-            intent.setType(format.mime);
-            intent.putExtra(Intent.EXTRA_STREAM, uri);
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivity(Intent.createChooser(intent, "分享导出文件"));
+            com.forfan.bigbang.vault.AppCacheSniffer.shareFileCompat(
+                    this, file, format.mime, "分享导出文件");
         } catch (Throwable e) {
             ToastUtil.show("分享失败: " + e.getMessage());
         }

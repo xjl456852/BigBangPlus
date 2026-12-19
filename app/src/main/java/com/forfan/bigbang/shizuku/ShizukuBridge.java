@@ -251,6 +251,55 @@ public final class ShizukuBridge {
     }
 
     /**
+     * Streams any Root/Shizuku-readable file directly into a Java-created destination file.
+     * Unlike `su -c "cp src dst"`, the destination file is created natively by our own app UID
+     * and SELinux MCS context — preventing FileProvider / WeChat "获取资源失败" permission denials!
+     */
+    public static boolean streamFileViaShell(String srcPath, File dstFile) {
+        if (!isPermissionGranted() || TextUtils.isEmpty(srcPath) || dstFile == null) {
+            return false;
+        }
+        String escaped = srcPath.replace("'", "'\\''");
+        String cmd = "cat '" + escaped + "' 2>/dev/null";
+        Process process = null;
+        try {
+            if (isRootGranted()) {
+                process = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
+            } else if (isShizukuOnlyGranted()) {
+                process = execShizukuCommand(new String[]{"sh", "-c", cmd});
+            } else {
+                return false;
+            }
+            File parent = dstFile.getParentFile();
+            if (parent != null && !parent.exists()) {
+                parent.mkdirs();
+            }
+            try (InputStream is = process.getInputStream();
+                 FileOutputStream fos = new FileOutputStream(dstFile)) {
+                byte[] buf = new byte[32768];
+                int len;
+                long total = 0;
+                while ((len = is.read(buf)) != -1) {
+                    fos.write(buf, 0, len);
+                    total += len;
+                }
+                fos.flush();
+                process.waitFor();
+                return total > 0 && dstFile.exists() && dstFile.length() > 0;
+            }
+        } catch (Throwable e) {
+            return false;
+        } finally {
+            if (process != null) {
+                try {
+                    process.destroy();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    /**
      * Dumps current screen UI hierarchy via Shizuku uiautomator and extracts visible text nodes.
      */
     public static ArrayList<CopyNode> dumpUiNodes() throws Exception {
