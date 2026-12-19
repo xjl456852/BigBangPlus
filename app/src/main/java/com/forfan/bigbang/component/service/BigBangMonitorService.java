@@ -5,6 +5,8 @@ import android.accessibilityservice.AccessibilityServiceInfo;
 import android.accessibilityservice.GestureDescription;
 import android.app.ActivityOptions;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -16,6 +18,7 @@ import android.graphics.Path;
 import android.graphics.Rect;
 import android.hardware.HardwareBuffer;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
@@ -50,6 +53,7 @@ import com.forfan.bigbang.util.NotificationHelper;
 import com.forfan.bigbang.util.ToastUtil;
 import com.forfan.bigbang.util.UrlCountUtil;
 import com.forfan.bigbang.util.XposedEnableUtil;
+import com.forfan.bigbang.vault.QuickVaultOverlayController;
 import com.forfan.bigbang.vault.TextVaultManager;
 import com.shang.commonjar.contentProvider.SPHelper;
 
@@ -151,6 +155,20 @@ public class BigBangMonitorService extends AccessibilityService {
     private AccessibilityServiceInfo mAccessibilityServiceInfo;
     private List<String> floatWhiteList;
 
+    // v2.0 Pro Clipboard Auto-Capture & Input-Box Rapid Double-Tap Quick Paste state
+    private ClipboardManager mClipboardManager;
+    private final ExecutorService mClipboardIoExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "BigBang-ClipVault-IO");
+        t.setPriority(Thread.MIN_PRIORITY);
+        return t;
+    });
+    private final ClipboardManager.OnPrimaryClipChangedListener mVaultClipListener =
+            this::captureSystemClipboardAsync;
+    private AccessibilityNodeInfo mLastEditableNode;
+    private long mLastInputTapMs = 0L;
+    private String mLastInputTapPkg = "";
+    private final Rect mLastInputTapRect = new Rect();
+
     String back;
     String home;
     String recent;
@@ -187,7 +205,17 @@ public class BigBangMonitorService extends AccessibilityService {
         intentFilter.addAction(ConstantUtil.UNIVERSAL_COPY_OCR_BOXES_BROADCAST);
         intentFilter.addAction(ConstantUtil.VAULT_OFFLINE_OCR_BROADCAST);
         intentFilter.addAction(ConstantUtil.LSPOSED_VAULT_TEXT_BROADCAST);
+        intentFilter.addAction(ConstantUtil.VAULT_PASTE_TO_INPUT_BROADCAST);
+        intentFilter.addAction(ConstantUtil.VAULT_SYNC_CLIPBOARD_BROADCAST);
         NotificationHelper.registerReceiverCompat(this, bigBangBroadcastReceiver, intentFilter, true);
+
+        try {
+            mClipboardManager = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (mClipboardManager != null) {
+                mClipboardManager.addPrimaryClipChangedListener(mVaultClipListener);
+            }
+        } catch (Throwable ignored) {
+        }
 
         configureServiceInfo(false);
         readWhiteList();
@@ -225,6 +253,7 @@ public class BigBangMonitorService extends AccessibilityService {
             info.eventTypes =
                     AccessibilityEvent.TYPE_VIEW_CLICKED
                             | AccessibilityEvent.TYPE_VIEW_LONG_CLICKED
+                            | AccessibilityEvent.TYPE_VIEW_FOCUSED
                             | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                             | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
                             | AccessibilityEvent.TYPE_VIEW_SCROLLED;
@@ -233,6 +262,7 @@ public class BigBangMonitorService extends AccessibilityService {
             info.eventTypes =
                     AccessibilityEvent.TYPE_VIEW_CLICKED
                             | AccessibilityEvent.TYPE_VIEW_LONG_CLICKED
+                            | AccessibilityEvent.TYPE_VIEW_FOCUSED
                             | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
             info.notificationTimeout = 120;
         }
@@ -263,6 +293,13 @@ public class BigBangMonitorService extends AccessibilityService {
             unregisterReceiver(bigBangBroadcastReceiver);
         } catch (Throwable ignored) {
         }
+        if (mClipboardManager != null) {
+            try {
+                mClipboardManager.removePrimaryClipChangedListener(mVaultClipListener);
+            } catch (Throwable ignored) {
+            }
+        }
+        mLastEditableNode = null;
         if (handler != null) {
             handler.removeCallbacksAndMessages(null);
         }
@@ -290,6 +327,15 @@ public class BigBangMonitorService extends AccessibilityService {
         super.onServiceConnected();
         sInstance = this;
         configureServiceInfo(false);
+        // One-shot grant READ_CLIPBOARD_IN_BACKGROUND if Shizuku is active (0% idle cost)
+        if (ShizukuBridge.isPermissionGranted()) {
+            mClipboardIoExecutor.execute(() -> {
+                try {
+                    ShizukuBridge.grantOverlayViaShizuku(BigBangMonitorService.this);
+                } catch (Throwable ignored) {
+                }
+            });
+        }
     }
 
     public static String getVitualNavigationKey(Context paramContext, String paramString1, String paramString2, String paramString3) {
@@ -358,9 +404,262 @@ public class BigBangMonitorService extends AccessibilityService {
 
         if (!isRun) return;
 
+        // Track focused input boxes & detect rapid double-tap to pop up Quick History Overlay!
+        if (type == AccessibilityEvent.TYPE_VIEW_FOCUSED || type == TYPE_VIEW_CLICKED) {
+            if (handleInputBoxEvent(event, type)) {
+                return;
+            }
+        }
+
         if (type == TYPE_VIEW_CLICKED || type == TYPE_VIEW_LONG_CLICKED) {
             getText(event);
         }
+    }
+
+    // ==================== v2.0 Pro Clipboard Capture, Input Double-Tap & 3-Tier Direct Paste ====================
+
+    private void captureSystemClipboardAsync() {
+        if (!TextVaultManager.isClipboardCaptureEnabled()) return;
+        final String srcPkg = mCurrentPackage;
+        mClipboardIoExecutor.execute(() -> {
+            try {
+                TextVaultManager.getInstance(BigBangMonitorService.this)
+                        .capturePrimaryClip(BigBangMonitorService.this, srcPkg);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    private boolean handleInputBoxEvent(AccessibilityEvent event, int type) {
+        String evPkg = event.getPackageName() == null ? "" : event.getPackageName().toString();
+        if (TextUtils.isEmpty(evPkg) || getPackageName().equals(evPkg) || "com.android.systemui".equals(evPkg)) {
+            return false;
+        }
+        AccessibilityNodeInfo editable = resolveEditableInputNode(event);
+        if (editable == null) {
+            return false;
+        }
+        mLastEditableNode = editable;
+
+        if (type != TYPE_VIEW_CLICKED) {
+            return false;
+        }
+        if (!TextVaultManager.isInputDoubleTapEnabled()
+                || QuickVaultOverlayController.getInstance().isShowing()
+                || mContinuousCollecting || mAutoScrolling || mManualOcrCollecting) {
+            return false;
+        }
+
+        long now = SystemClock.elapsedRealtime();
+        Rect bounds = new Rect();
+        try {
+            editable.getBoundsInScreen(bounds);
+        } catch (Throwable ignored) {
+        }
+        int thresholdMs = TextVaultManager.getInputDoubleTapIntervalMs();
+        long dt = now - mLastInputTapMs;
+        boolean sameArea = evPkg.equals(mLastInputTapPkg)
+                && (mLastInputTapRect.isEmpty() || bounds.isEmpty()
+                || (Math.abs(bounds.centerX() - mLastInputTapRect.centerX()) < 160
+                && Math.abs(bounds.centerY() - mLastInputTapRect.centerY()) < 160));
+
+        if (mLastInputTapMs > 0 && dt >= 45L && dt <= thresholdMs && sameArea) {
+            mLastInputTapMs = 0L;
+            captureSystemClipboardAsync();
+            QuickVaultOverlayController.getInstance().show(evPkg);
+            return true;
+        }
+        mLastInputTapMs = now;
+        mLastInputTapPkg = evPkg;
+        mLastInputTapRect.set(bounds);
+        return false;
+    }
+
+    private AccessibilityNodeInfo resolveEditableInputNode(AccessibilityEvent event) {
+        try {
+            AccessibilityNodeInfo src = event.getSource();
+            if (src != null) {
+                if (isEditableNode(src)) {
+                    return src;
+                }
+                // Some apps (e.g. WeChat / search bars) wrap EditText inside a clickable container
+                int count = Math.min(src.getChildCount(), 4);
+                for (int i = 0; i < count; i++) {
+                    AccessibilityNodeInfo child = src.getChild(i);
+                    if (child != null && isEditableNode(child)) {
+                        return child;
+                    }
+                }
+                AccessibilityNodeInfo focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                if (focused != null && isEditableNode(focused)) {
+                    Rect sr = new Rect();
+                    Rect fr = new Rect();
+                    src.getBoundsInScreen(sr);
+                    focused.getBoundsInScreen(fr);
+                    if (!sr.isEmpty() && !fr.isEmpty() && Rect.intersects(sr, fr)) {
+                        return focused;
+                    }
+                }
+            } else {
+                CharSequence cls = event.getClassName();
+                if (cls != null && cls.toString().contains("EditText")) {
+                    AccessibilityNodeInfo focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                    if (focused != null && isEditableNode(focused)) {
+                        return focused;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private boolean isEditableNode(AccessibilityNodeInfo node) {
+        if (node == null) return false;
+        try {
+            if (node.isEditable()) return true;
+            CharSequence cls = node.getClassName();
+            if (cls != null) {
+                String name = cls.toString();
+                if (name.contains("EditText") || name.contains("AutoComplete")) {
+                    return node.isEnabled();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private AccessibilityNodeInfo findActiveEditableNode() {
+        try {
+            AccessibilityNodeInfo focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (focused != null && isEditableNode(focused)) {
+                CharSequence pkg = focused.getPackageName();
+                if (pkg == null || !getPackageName().equals(pkg.toString())) {
+                    return focused;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (mLastEditableNode != null && mLastEditableNode.refresh() && isEditableNode(mLastEditableNode)) {
+                return mLastEditableNode;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root != null) {
+                CharSequence pkg = root.getPackageName();
+                if (pkg == null || !getPackageName().equals(pkg.toString())) {
+                    return findFocusedEditableRecursive(root, 0);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findFocusedEditableRecursive(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > 14) return null;
+        if (node.isFocused() && isEditableNode(node)) {
+            return node;
+        }
+        int n = node.getChildCount();
+        for (int i = 0; i < n; i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child != null) {
+                AccessibilityNodeInfo found = findFocusedEditableRecursive(child, depth + 1);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private void pasteIntoActiveInput(final String pasteText, final String entryId) {
+        final TextVaultManager vault = TextVaultManager.getInstance(this);
+        boolean isMedia = false;
+        String resolvedText = pasteText;
+
+        if (!TextUtils.isEmpty(entryId)) {
+            TextVaultManager.VaultEntry entry = vault.findById(entryId);
+            if (entry != null) {
+                isMedia = entry.isImage() || entry.isFile();
+                resolvedText = entry.text;
+                vault.copyEntryToClipboard(this, entry);
+            }
+        } else if (!TextUtils.isEmpty(pasteText)) {
+            vault.markSelfClipboardWrite(pasteText);
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("WanNengFenCi", pasteText));
+                }
+            } catch (Throwable ignored) {
+            }
+        } else {
+            return;
+        }
+
+        final boolean finalIsMedia = isMedia;
+        final String finalText = resolvedText;
+
+        // Allow overlay / BigBangActivity to fully close so the underlying EditText regains input focus
+        handler.postDelayed(() -> {
+            boolean pasted = false;
+            AccessibilityNodeInfo target = findActiveEditableNode();
+            if (target != null) {
+                try {
+                    if (!target.isFocused()) {
+                        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                    }
+                    // Tier 1: Native cursor-aware ACTION_PASTE (supports Text + rich Images in WeChat/etc.)
+                    pasted = target.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+
+                    // Tier 2: Smart cursor-aware ACTION_SET_TEXT fallback (for text when ACTION_PASTE is ignored)
+                    if (!pasted && !finalIsMedia && !TextUtils.isEmpty(finalText)) {
+                        CharSequence cur = target.getText();
+                        CharSequence hint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? target.getHintText() : null;
+                        String existing = "";
+                        if (cur != null && (hint == null || !TextUtils.equals(cur, hint))) {
+                            existing = cur.toString();
+                        }
+                        int selStart = target.getTextSelectionStart();
+                        int selEnd = target.getTextSelectionEnd();
+                        String merged;
+                        if (selStart >= 0 && selEnd >= selStart && selEnd <= existing.length()) {
+                            merged = existing.substring(0, selStart) + finalText + existing.substring(selEnd);
+                        } else {
+                            merged = existing + finalText;
+                        }
+                        Bundle args = new Bundle();
+                        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, merged);
+                        pasted = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+
+            if (pasted) {
+                ToastUtil.show(finalIsMedia ? "已粘贴到输入框" : "已粘贴（" + (finalText == null ? 0 : finalText.length()) + " 字）");
+                return;
+            }
+
+            // Tier 3: Shizuku hardware KEYCODE_PASTE (279) — penetrates custom/WebView/anti-a11y inputs!
+            if (ShizukuBridge.isPermissionGranted()) {
+                mClipboardIoExecutor.execute(() -> {
+                    String out = null;
+                    try {
+                        out = ShizukuBridge.runShellForText("input keyevent 279");
+                    } catch (Throwable ignored) {
+                    }
+                    final boolean ok = out != null;
+                    handler.post(() -> ToastUtil.show(ok ? "已通过极速通道粘贴到输入框" : "已复制到剪贴板，请长按输入框粘贴"));
+                });
+            } else {
+                ToastUtil.show("已复制到剪贴板，请长按输入框粘贴");
+            }
+        }, 190);
     }
 
     // ==================== Seamless Producer-Consumer Continuous Scroll + PP-OCRv6 ====================
@@ -1631,6 +1930,12 @@ public class BigBangMonitorService extends AccessibilityService {
                 runUniversalCopyOcrBoxesFallback();
             } else if (action.equals(ConstantUtil.VAULT_OFFLINE_OCR_BROADCAST)) {
                 performSilentOfflineOcr();
+            } else if (action.equals(ConstantUtil.VAULT_PASTE_TO_INPUT_BROADCAST)) {
+                String pasteText = intent.getStringExtra(ConstantUtil.EXTRA_PASTE_TEXT);
+                String entryId = intent.getStringExtra(ConstantUtil.EXTRA_PASTE_ENTRY_ID);
+                pasteIntoActiveInput(pasteText, entryId);
+            } else if (action.equals(ConstantUtil.VAULT_SYNC_CLIPBOARD_BROADCAST)) {
+                captureSystemClipboardAsync();
             } else if (action.equals(ConstantUtil.LSPOSED_VAULT_TEXT_BROADCAST)) {
                 String text = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_TEXT);
                 String pkg = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_PKG);

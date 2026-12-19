@@ -2,21 +2,32 @@ package com.forfan.bigbang.component.activity.vault;
 
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.provider.Settings;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -40,6 +51,8 @@ import com.forfan.bigbang.util.XposedEnableUtil;
 import com.forfan.bigbang.vault.TextVaultManager;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.List;
@@ -48,29 +61,38 @@ import java.util.Locale;
 import rikka.shizuku.Shizuku;
 
 /**
- * Text Archive & Export Center.
- * Lets the user manage, edit, copy, and export all texts captured from apps
- * that block external copy/paste into Markdown (.md) or Plain Text (.txt) files.
+ * 万能分词 (BigBangPlus) v2.0 Pro History, Multimedia Clipboard & Instant Search Center.
+ *
+ * Capabilities:
+ * - Instant multi-keyword live search + category filter pills (全部 / 📌 置顶 / 文字 / 🖼️ 图片 / 📎 文件 / 🔗 链接).
+ * - Auto-syncs system clipboard on window focus (captures Text, Images & Files even without Shizuku!).
+ * - Pin/Unpin favorites (never evicted by max count limit), 1-tap Image Offline OCR, Save to Gallery, Share.
+ * - Pro power tools: Clipboard & Double-Tap Settings, Extract All Links, Clear Unpinned, MD/TXT/JSON Export.
  */
 public class TextVaultActivity extends BaseActivity {
 
     public static final String EXTRA_LAUNCH_COLLECTOR_ONLY = "launch_collector_only";
 
     private TextView mTvStatus;
+    private EditText mEtSearch;
+    private LinearLayout mCatRow;
     private LinearLayout mListContainer;
     private TextView mTvSummary;
     private Button mBtnOcrMode;
     private File mLastExportedFile;
 
+    private String mCurrentCategory = TextVaultManager.CAT_ALL;
+    private String mCurrentQuery = "";
+
     private final Shizuku.OnRequestPermissionResultListener mShizukuPermListener =
             (requestCode, grantResult) -> {
                 if (requestCode == ShizukuBridge.REQUEST_CODE_SHIZUKU) {
                     if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                        ToastUtil.show("Shizuku 授权成功，正在一键放行受限设置/悬浮窗/无障碍…");
+                        ToastUtil.show("Shizuku 授权成功，正在一键放行受限设置/悬浮窗/后台剪贴板/无障碍…");
                         new Thread(() -> {
                             ShizukuBridge.enableAccessibilityViaShizuku(this);
                             runOnUiThread(() -> {
-                                ToastUtil.show("已通过 Shizuku 自动放行悬浮窗并开启无障碍服务！");
+                                ToastUtil.show("已通过 Shizuku 自动放行悬浮窗、后台剪贴板并开启无障碍！");
                                 refreshUi();
                             });
                         }).start();
@@ -110,6 +132,18 @@ public class TextVaultActivity extends BaseActivity {
         refreshUi();
     }
 
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && TextVaultManager.isClipboardCaptureEnabled()) {
+            // Android 10-17 always permits reading clipboard when our Activity gains window focus!
+            TextVaultManager.VaultEntry synced = TextVaultManager.getInstance(this).capturePrimaryClip(this, "");
+            if (synced != null) {
+                refreshUi();
+            }
+        }
+    }
+
     private void buildLayout() {
         getWindow().setStatusBarColor(getResources().getColor(R.color.colorPrimary));
         WindowInsetsControllerCompat insetsCtrl = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
@@ -125,13 +159,102 @@ public class TextVaultActivity extends BaseActivity {
         Toolbar toolbar = new Toolbar(this);
         toolbar.setBackgroundColor(getResources().getColor(R.color.colorPrimary));
         toolbar.setTitleTextColor(Color.WHITE);
-        toolbar.setTitle("万能分词 · 历史记录与导出");
+        toolbar.setTitle("万能分词 · 超级历史与剪贴板");
         root.addView(toolbar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setSupportActionBar(toolbar);
         if (getSupportActionBar() != null) {
             getSupportActionBar().setDisplayHomeAsUpEnabled(true);
         }
+
+        // Sticky Search + Quick Settings Bar
+        LinearLayout searchBarRow = new LinearLayout(this);
+        searchBarRow.setOrientation(LinearLayout.HORIZONTAL);
+        searchBarRow.setGravity(Gravity.CENTER_VERTICAL);
+        searchBarRow.setPadding(dp(12), dp(8), dp(12), dp(4));
+
+        LinearLayout searchBox = new LinearLayout(this);
+        searchBox.setOrientation(LinearLayout.HORIZONTAL);
+        searchBox.setGravity(Gravity.CENTER_VERTICAL);
+        searchBox.setPadding(dp(10), dp(2), dp(8), dp(2));
+        GradientDrawable searchBg = new GradientDrawable();
+        searchBg.setColor(Color.WHITE);
+        searchBg.setCornerRadius(dp(12));
+        searchBg.setStroke(dp(1), Color.parseColor("#CBD5E1"));
+        searchBox.setBackground(searchBg);
+
+        mEtSearch = new EditText(this);
+        mEtSearch.setBackground(null);
+        mEtSearch.setHint("🔍 搜索文字、图片、文件名（空格多词）…");
+        mEtSearch.setHintTextColor(Color.parseColor("#94A3B8"));
+        mEtSearch.setTextColor(Color.parseColor("#0F172A"));
+        mEtSearch.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        mEtSearch.setSingleLine(true);
+        mEtSearch.setPadding(dp(2), dp(8), dp(4), dp(8));
+        searchBox.addView(mEtSearch, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnClearSearch = new TextView(this);
+        btnClearSearch.setText("✕");
+        btnClearSearch.setTextColor(Color.parseColor("#64748B"));
+        btnClearSearch.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        btnClearSearch.setPadding(dp(6), dp(4), dp(4), dp(4));
+        btnClearSearch.setVisibility(View.GONE);
+        btnClearSearch.setOnClickListener(v -> mEtSearch.setText(""));
+        searchBox.addView(btnClearSearch);
+
+        mEtSearch.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                mCurrentQuery = s == null ? "" : s.toString();
+                btnClearSearch.setVisibility(TextUtils.isEmpty(mCurrentQuery) ? View.GONE : View.VISIBLE);
+                renderFilteredList();
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+            }
+        });
+
+        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        sbLp.rightMargin = dp(8);
+        searchBarRow.addView(searchBox, sbLp);
+
+        TextView btnGear = new TextView(this);
+        btnGear.setText("⚙️ 设置");
+        btnGear.setTextColor(Color.WHITE);
+        btnGear.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        btnGear.getPaint().setFakeBoldText(true);
+        btnGear.setGravity(Gravity.CENTER);
+        btnGear.setPadding(dp(12), dp(9), dp(12), dp(9));
+        GradientDrawable gearBg = new GradientDrawable();
+        gearBg.setColor(Color.parseColor("#283593"));
+        gearBg.setCornerRadius(dp(12));
+        btnGear.setBackground(gearBg);
+        btnGear.setOnClickListener(v -> ClipboardSettingsDialog.show(this, this::refreshUi));
+        searchBarRow.addView(btnGear);
+
+        root.addView(searchBarRow);
+
+        // Sticky Category Filter Pills
+        HorizontalScrollView catScroll = new HorizontalScrollView(this);
+        catScroll.setHorizontalScrollBarEnabled(false);
+        catScroll.setPadding(dp(12), dp(4), dp(12), dp(4));
+        catScroll.setClipToPadding(false);
+        mCatRow = new LinearLayout(this);
+        mCatRow.setOrientation(LinearLayout.HORIZONTAL);
+        catScroll.addView(mCatRow);
+        root.addView(catScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        rebuildCategoryPills();
+
+        // Main scroll area containing control card + summary + history cards
+        ScrollView scrollView = new ScrollView(this);
+        LinearLayout scrollBody = new LinearLayout(this);
+        scrollBody.setOrientation(LinearLayout.VERTICAL);
 
         // Top control panel card
         LinearLayout card = new LinearLayout(this);
@@ -144,29 +267,29 @@ public class TextVaultActivity extends BaseActivity {
         card.setBackground(cardBg);
         LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cardLp.setMargins(dp(12), dp(10), dp(12), dp(8));
+        cardLp.setMargins(dp(12), dp(6), dp(12), dp(8));
         card.setLayoutParams(cardLp);
 
         mTvStatus = new TextView(this);
-        mTvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        mTvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         mTvStatus.setLineSpacing(dp(2), 1.0f);
         mTvStatus.setTextColor(Color.parseColor("#37474F"));
         card.addView(mTvStatus);
 
-        // Clean 3x3 spacious single-line button grid (zero text wrapping, zero clipping!)
+        // Clean 3x4 spacious single-line button grid (zero clipping, zero wrapping!)
         LinearLayout row1 = makeButtonRow();
         Button btnFloatBar = makeActionButton("开启悬浮球", "#00897B", false);
         btnFloatBar.setOnClickListener(v -> startFloatingBallAndMinimize());
 
-        Button btnShizuku = makeActionButton("Shizuku 授权", "#F4511E", false);
+        Button btnShizuku = makeActionButton("Shizuku 一键", "#F4511E", false);
         btnShizuku.setOnClickListener(v -> handleShizukuAction());
 
-        Button btnAccess = makeActionButton("无障碍设置", "#1E88E5", true);
-        btnAccess.setOnClickListener(v -> openAccessibilitySettings());
+        Button btnClipCfg = makeActionButton("剪贴板设置", "#283593", true);
+        btnClipCfg.setOnClickListener(v -> ClipboardSettingsDialog.show(this, this::refreshUi));
 
         row1.addView(btnFloatBar);
         row1.addView(btnShizuku);
-        row1.addView(btnAccess);
+        row1.addView(btnClipCfg);
         card.addView(row1);
 
         LinearLayout row2 = makeButtonRow();
@@ -185,8 +308,23 @@ public class TextVaultActivity extends BaseActivity {
         card.addView(row2);
 
         LinearLayout row3 = makeButtonRow();
-        mBtnOcrMode = makeActionButton("OCR 高清", "#8E24AA", false);
+        mBtnOcrMode = makeActionButton("OCR: 超清", "#8E24AA", false);
         mBtnOcrMode.setOnClickListener(v -> toggleOcrMode());
+
+        Button btnLinks = makeActionButton("提取链接", "#0277BD", false);
+        btnLinks.setOnClickListener(v -> showExtractLinksDialog());
+
+        Button btnClearUnpinned = makeActionButton("清理非置顶", "#EF6C00", true);
+        btnClearUnpinned.setOnClickListener(v -> confirmClearUnpinned());
+
+        row3.addView(mBtnOcrMode);
+        row3.addView(btnLinks);
+        row3.addView(btnClearUnpinned);
+        card.addView(row3);
+
+        LinearLayout row4 = makeButtonRow();
+        Button btnAccess = makeActionButton("无障碍设置", "#1E88E5", false);
+        btnAccess.setOnClickListener(v -> openAccessibilitySettings());
 
         Button btnCopyAll = makeActionButton("复制全部", "#5E35B1", false);
         btnCopyAll.setOnClickListener(v -> copyAllText());
@@ -194,29 +332,66 @@ public class TextVaultActivity extends BaseActivity {
         Button btnClear = makeActionButton("清空全部", "#C62828", true);
         btnClear.setOnClickListener(v -> confirmClearAll());
 
-        row3.addView(mBtnOcrMode);
-        row3.addView(btnCopyAll);
-        row3.addView(btnClear);
-        card.addView(row3);
+        row4.addView(btnAccess);
+        row4.addView(btnCopyAll);
+        row4.addView(btnClear);
+        card.addView(row4);
 
-        root.addView(card);
+        scrollBody.addView(card);
 
         mTvSummary = new TextView(this);
         mTvSummary.setPadding(dp(16), dp(2), dp(16), dp(6));
         mTvSummary.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         mTvSummary.setTextColor(Color.parseColor("#607D8B"));
-        root.addView(mTvSummary);
+        scrollBody.addView(mTvSummary);
 
-        ScrollView scrollView = new ScrollView(this);
-        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         mListContainer = new LinearLayout(this);
         mListContainer.setOrientation(LinearLayout.VERTICAL);
-        mListContainer.setPadding(dp(12), dp(4), dp(12), dp(16));
-        scrollView.addView(mListContainer);
-        root.addView(scrollView, scrollLp);
+        mListContainer.setPadding(dp(12), dp(2), dp(12), dp(20));
+        scrollBody.addView(mListContainer);
+
+        scrollView.addView(scrollBody);
+        root.addView(scrollView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         setContentView(root);
+    }
+
+    private void rebuildCategoryPills() {
+        if (mCatRow == null) return;
+        mCatRow.removeAllViews();
+        String[][] cats = new String[][]{
+                {TextVaultManager.CAT_ALL, "全部"},
+                {TextVaultManager.CAT_PINNED, "📌 置顶"},
+                {TextVaultManager.CAT_TEXT, "文字"},
+                {TextVaultManager.CAT_IMAGE, "🖼️ 图片"},
+                {TextVaultManager.CAT_FILE, "📎 文件"},
+                {TextVaultManager.CAT_LINK, "🔗 链接"}
+        };
+        for (String[] pair : cats) {
+            final String key = pair[0];
+            boolean active = key.equals(mCurrentCategory);
+            TextView chip = new TextView(this);
+            chip.setText(pair[1]);
+            chip.setTextColor(active ? Color.WHITE : Color.parseColor("#334155"));
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
+            chip.getPaint().setFakeBoldText(active);
+            chip.setPadding(dp(13), dp(6), dp(13), dp(6));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(active ? Color.parseColor("#00897B") : Color.WHITE);
+            bg.setCornerRadius(dp(16));
+            bg.setStroke(dp(1), active ? Color.parseColor("#00897B") : Color.parseColor("#CBD5E1"));
+            chip.setBackground(bg);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = dp(6);
+            chip.setOnClickListener(v -> {
+                mCurrentCategory = key;
+                rebuildCategoryPills();
+                renderFilteredList();
+            });
+            mCatRow.addView(chip, lp);
+        }
     }
 
     private LinearLayout makeButtonRow() {
@@ -224,7 +399,7 @@ public class TextVaultActivity extends BaseActivity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(8);
+        lp.topMargin = dp(7);
         row.setLayoutParams(lp);
         return row;
     }
@@ -233,7 +408,7 @@ public class TextVaultActivity extends BaseActivity {
         Button btn = new Button(this);
         btn.setText(text);
         btn.setTextColor(Color.WHITE);
-        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
         btn.setSingleLine(true);
         btn.setEllipsize(TextUtils.TruncateAt.END);
         btn.setAllCaps(false);
@@ -244,14 +419,13 @@ public class TextVaultActivity extends BaseActivity {
         d.setColor(Color.parseColor(colorHex));
         d.setCornerRadius(dp(8));
         btn.setBackground(d);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(40), 1f);
-        lp.rightMargin = isLastInRow ? 0 : dp(8);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        lp.rightMargin = isLastInRow ? 0 : dp(7);
         btn.setLayoutParams(lp);
         return btn;
     }
 
     private void refreshUi() {
-        boolean accessOn = BigBangMonitorService.isAccessibilitySettingsOn(this);
         boolean overlayOn = Settings.canDrawOverlays(this);
         String shizukuStatus = ShizukuBridge.getStatusText();
         boolean xposedOn = XposedEnableUtil.isEnable();
@@ -263,57 +437,92 @@ public class TextVaultActivity extends BaseActivity {
         }
         String timingDetail = "";
         if (OfflineOcrEngine.STATS.lastElapsedMs > 0) {
-            timingDetail = "（上次 " + OfflineOcrEngine.STATS.lastElapsedMs + "ms"
-                    + (OfflineOcrEngine.STATS.lastDetMs > 0
-                    ? " · det " + OfflineOcrEngine.STATS.lastDetMs + "ms / rec " + OfflineOcrEngine.STATS.lastRecMs + "ms"
-                    : "")
-                    + "）";
+            timingDetail = "（上次 " + OfflineOcrEngine.STATS.lastElapsedMs + "ms）";
         }
         boolean accessSettingOn = BigBangMonitorService.isAccessibilitySettingsOn(this);
         boolean accessRunning = BigBangMonitorService.isServiceRunning();
         String accessDesc = accessRunning ? "已运行（0%空闲功耗）"
-                : (accessSettingOn ? "已勾选但被系统断开（请点无障碍重开或点Shizuku）" : "未开启");
-        String status = "无障碍服务：" + accessDesc
-                + "  |  悬浮窗：" + (overlayOn ? "已授权" : "未授权")
-                + "\nShizuku：" + shizukuStatus
-                + "\n离线 OCR：" + engineName + timingDetail
-                + "\n离线炸词：Jieba 35万词库 + HMM（100% 本地无联网）"
-                + "\nLSPosed：" + (xposedOn ? "已激活（Root增强）" : "未激活（当前免Root模式）");
+                : (accessSettingOn ? "已勾选但被系统断开（点Shizuku一键恢复）" : "未开启");
+
+        int maxLimit = TextVaultManager.getMaxHistoryCount();
+        String clipDesc = (TextVaultManager.isClipboardCaptureEnabled() ? "已开" : "已关")
+                + " · 上限 " + (maxLimit == 0 ? "无限" : (maxLimit + "条"))
+                + " · 双击输入框 " + (TextVaultManager.isInputDoubleTapEnabled()
+                ? (TextVaultManager.getInputDoubleTapIntervalMs() + "ms") : "已关");
+
+        String status = "无障碍：" + accessDesc + "  |  悬浮窗：" + (overlayOn ? "已授权" : "未授权")
+                + "\nShizuku：" + shizukuStatus + "  |  LSPosed：" + (xposedOn ? "已激活" : "免Root模式")
+                + "\n剪贴板历史：" + clipDesc
+                + "\n离线引擎：" + engineName + timingDetail + " + Jieba 35万词";
         mTvStatus.setText(status);
 
-        List<TextVaultManager.VaultEntry> entries = TextVaultManager.getInstance(this).loadEntries();
+        renderFilteredList();
+    }
+
+    private void renderFilteredList() {
+        List<TextVaultManager.VaultEntry> allEntries = TextVaultManager.getInstance(this).loadEntries();
+        List<TextVaultManager.VaultEntry> filtered = TextVaultManager.getInstance(this)
+                .searchEntries(mCurrentQuery, mCurrentCategory);
+
+        int pinCount = 0;
+        int imgCount = 0;
+        int fileCount = 0;
         int totalChars = 0;
-        for (TextVaultManager.VaultEntry e : entries) {
-            if (e.text != null) totalChars += e.text.length();
+        for (TextVaultManager.VaultEntry e : allEntries) {
+            if (e.pinned) pinCount++;
+            if (e.isImage()) imgCount++;
+            else if (e.isFile()) fileCount++;
+            else if (e.text != null) totalChars += e.text.length();
         }
-        mTvSummary.setText("已自动保存 " + entries.size() + " 条历史记录（共 " + totalChars
-                + " 字 · 无需手动导出，点击卡片即可一键炸词/复制）");
+        String filterHint = (!TextUtils.isEmpty(mCurrentQuery) || !TextVaultManager.CAT_ALL.equals(mCurrentCategory))
+                ? ("筛选命中 " + filtered.size() + " / 共 " + allEntries.size() + " 条")
+                : ("共保存 " + allEntries.size() + " 条历史（置顶 " + pinCount + " · 图 " + imgCount + " · 文件 " + fileCount + " · " + totalChars + " 字）");
+        mTvSummary.setText(filterHint + " · 输入框快速双击可随时秒弹粘贴");
 
         mListContainer.removeAllViews();
-        if (entries.isEmpty()) {
+        if (filtered.isEmpty()) {
             TextView empty = new TextView(this);
-            empty.setText("暂无历史记录。\n\n使用步骤（所有操作均集成在悬浮球菜单中）：\n1. 开启【无障碍服务】与【悬浮窗】（可点上方 Shizuku 一键开启）\n2. 点击「开启悬浮球」并切到你的目标 App\n3. 轻点屏幕边缘 BigBang 悬浮球，展开 6 个快捷按钮：\n   • 「滚动」：无缝连续滚动采集（自然滑动无需停顿，微信/防抓页自动后台队列识图，点红球自动拼接并炸词！）\n     长按「滚动」可选：无缝连续滚动 / 自动翻页 / 连续滚动+PP-OCRv6 / 视觉框选\n   • 「截屏」：一键手动框选截屏，可保存/分享/离线识图/炸词\n   • 「OCR」：全屏 " + BuildConfig.OCR_MODEL_TIER + " 离线识图，自动保存并立即炸词\n   • 「全局」：增强版全局复制（定格原图 0px 精准对齐，微信/防抓页自动视觉框选）\n   • 「历史」：随时查看/炸词/导出全部记录（长按直达最新一条炸词！）");
-            empty.setTextColor(Color.parseColor("#78909C"));
-            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            if (!allEntries.isEmpty()) {
+                empty.setText("当前搜索条件或分类下没有匹配记录。\n清空搜索框或切换回「全部」即可查看全部 " + allEntries.size() + " 条历史。");
+            } else {
+                empty.setText("暂无历史记录。\n\n万能分词 v2.0 超级历史指南：\n"
+                        + "• 全系统自动收纳：在任意 App 复制文字/图片/文件，或在炸词中点击复制，全部自动归档！\n"
+                        + "• 任意输入框快速双击：在微信/浏览器/备忘录输入框连点两下，秒弹悬浮历史窗口，支持搜历史、直接粘贴，或先「炸词粘贴」精准选词后自动回填！\n"
+                        + "• 长按悬浮球「历史」：随时在任意界面唤出极速悬浮历史窗口！\n"
+                        + "• 「滚动 / OCR / 全局 / 截屏」：内置 " + BuildConfig.OCR_MODEL_TIER + " + Jieba 35万词全离线引擎，采集即自动保存！");
+            }
+            empty.setTextColor(Color.parseColor("#64748B"));
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            empty.setLineSpacing(dp(3), 1.0f);
             empty.setPadding(dp(12), dp(24), dp(12), dp(24));
             mListContainer.addView(empty);
             return;
         }
 
         SimpleDateFormat fmt = new SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault());
-        for (TextVaultManager.VaultEntry entry : entries) {
-            mListContainer.addView(buildEntryCard(entry, fmt));
+        int renderCap = Math.min(filtered.size(), 150);
+        for (int i = 0; i < renderCap; i++) {
+            mListContainer.addView(buildEntryCard(filtered.get(i), fmt));
+        }
+        if (filtered.size() > renderCap) {
+            TextView more = new TextView(this);
+            more.setText("已流畅渲染前 " + renderCap + " 条，使用顶部搜索栏可秒查其余 " + (filtered.size() - renderCap) + " 条");
+            more.setTextColor(Color.parseColor("#64748B"));
+            more.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            more.setGravity(Gravity.CENTER);
+            more.setPadding(dp(8), dp(12), dp(8), dp(12));
+            mListContainer.addView(more);
         }
     }
 
-    private View buildEntryCard(TextVaultManager.VaultEntry entry, SimpleDateFormat fmt) {
+    private View buildEntryCard(final TextVaultManager.VaultEntry entry, SimpleDateFormat fmt) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(12), dp(10), dp(12), dp(10));
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.WHITE);
+        bg.setColor(entry.pinned ? Color.parseColor("#FFFBEB") : Color.WHITE);
         bg.setCornerRadius(dp(14));
-        bg.setStroke(dp(1), Color.parseColor("#E2E8F0"));
+        bg.setStroke(dp(1), entry.pinned ? Color.parseColor("#F59E0B") : Color.parseColor("#E2E8F0"));
         card.setBackground(bg);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -321,23 +530,72 @@ public class TextVaultActivity extends BaseActivity {
         card.setLayoutParams(lp);
 
         TextView header = new TextView(this);
-        String meta = fmt.format(new Date(entry.timestamp)) + "  •  " + entry.method
-                + "  •  " + (entry.text == null ? 0 : entry.text.length()) + " 字";
-        header.setText(meta);
+        String pinTag = entry.pinned ? "📌 置顶 · " : "";
+        String linkTag = entry.containsLink() ? " · 🔗含链接" : "";
+        String sizeStr = entry.isText()
+                ? ((entry.text == null ? 0 : entry.text.length()) + " 字")
+                : TextVaultManager.formatFileSize(entry.fileSize);
+        header.setText(pinTag + fmt.format(new Date(entry.timestamp)) + "  •  " + entry.method + "  •  " + sizeStr + linkTag);
         header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        header.setTextColor(Color.parseColor("#00897B"));
+        header.setTextColor(entry.pinned ? Color.parseColor("#B45309") : Color.parseColor("#00897B"));
+        header.getPaint().setFakeBoldText(entry.pinned);
         card.addView(header);
 
-        TextView preview = new TextView(this);
-        preview.setText(entry.text);
-        preview.setMaxLines(6);
-        preview.setEllipsize(TextUtils.TruncateAt.END);
-        preview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        preview.setTextColor(Color.parseColor("#263238"));
-        LinearLayout.LayoutParams preLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        preLp.topMargin = dp(4);
-        card.addView(preview, preLp);
+        if (entry.isImage()) {
+            LinearLayout mediaRow = new LinearLayout(this);
+            mediaRow.setOrientation(LinearLayout.HORIZONTAL);
+            mediaRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams mrLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            mrLp.topMargin = dp(6);
+
+            ImageView thumb = new ImageView(this);
+            thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            Bitmap bmp = decodeThumbnail(entry.mediaPath, dp(76));
+            if (bmp != null) {
+                thumb.setImageBitmap(bmp);
+            } else {
+                thumb.setBackgroundColor(Color.parseColor("#E2E8F0"));
+            }
+            thumb.setOnClickListener(v -> showFullImageDialog(entry));
+            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(dp(76), dp(76));
+            tLp.rightMargin = dp(10);
+            mediaRow.addView(thumb, tLp);
+
+            TextView info = new TextView(this);
+            info.setText("🖼️ " + (TextUtils.isEmpty(entry.fileName) ? "剪贴板图片" : entry.fileName)
+                    + "\n大小：" + TextVaultManager.formatFileSize(entry.fileSize)
+                    + "\n轻点缩略图查看大图 · 一键离线 OCR 提字");
+            info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            info.setTextColor(Color.parseColor("#1E293B"));
+            info.setLineSpacing(dp(2), 1.0f);
+            mediaRow.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            card.addView(mediaRow, mrLp);
+        } else if (entry.isFile()) {
+            TextView fileInfo = new TextView(this);
+            fileInfo.setText("📎 " + (TextUtils.isEmpty(entry.fileName) ? entry.text : entry.fileName)
+                    + "\n类型：" + (TextUtils.isEmpty(entry.mimeType) ? "通用文件" : entry.mimeType)
+                    + "  •  " + TextVaultManager.formatFileSize(entry.fileSize));
+            fileInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            fileInfo.setTextColor(Color.parseColor("#1E293B"));
+            fileInfo.setLineSpacing(dp(2), 1.0f);
+            LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            fLp.topMargin = dp(6);
+            card.addView(fileInfo, fLp);
+        } else {
+            TextView preview = new TextView(this);
+            preview.setText(entry.text);
+            preview.setMaxLines(6);
+            preview.setEllipsize(TextUtils.TruncateAt.END);
+            preview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            preview.setTextColor(Color.parseColor("#1E293B"));
+            LinearLayout.LayoutParams preLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            preLp.topMargin = dp(4);
+            card.addView(preview, preLp);
+            card.setOnClickListener(v -> openInBigBang(entry.text));
+        }
 
         // Quick 1-tap action bar right on each history card
         LinearLayout actionRow = new LinearLayout(this);
@@ -347,47 +605,215 @@ public class TextVaultActivity extends BaseActivity {
         actLp.topMargin = dp(8);
         actionRow.setLayoutParams(actLp);
 
-        Button btnBang = makeCardChip("炸词", "#1E88E5");
-        btnBang.setOnClickListener(v -> openInBigBang(entry.text));
-
-        Button btnCopy = makeCardChip("复制", "#00897B");
-        btnCopy.setOnClickListener(v -> copyToClipboard(entry.text));
-
-        Button btnEdit = makeCardChip("编辑", "#546E7A");
-        btnEdit.setOnClickListener(v -> showEntryDetailDialog(entry));
-
-        Button btnDel = makeCardChip("删除", "#E53935");
-        btnDel.setOnClickListener(v -> {
-            TextVaultManager.getInstance(this).deleteEntry(entry.id);
-            ToastUtil.show("已删除");
-            refreshUi();
-        });
-
-        actionRow.addView(btnBang);
-        actionRow.addView(btnCopy);
-        actionRow.addView(btnEdit);
-        actionRow.addView(btnDel);
+        if (entry.isImage()) {
+            actionRow.addView(makeCardChip("图片OCR", "#8E24AA", false, v -> runImageOcr(entry)));
+            actionRow.addView(makeCardChip("复制图", "#00897B", false, v -> copyMediaEntry(entry)));
+            actionRow.addView(makeCardChip("存相册", "#1E88E5", false, v -> saveImageToGallery(entry)));
+            actionRow.addView(makeCardChip(entry.pinned ? "取消顶" : "置顶", "#D97706", false, v -> togglePinEntry(entry)));
+            actionRow.addView(makeCardChip("删", "#E53935", true, v -> deleteEntryAndRefresh(entry)));
+        } else if (entry.isFile()) {
+            actionRow.addView(makeCardChip("复制文件", "#00897B", false, v -> copyMediaEntry(entry)));
+            actionRow.addView(makeCardChip("分享文件", "#1E88E5", false, v -> shareMediaEntry(entry)));
+            actionRow.addView(makeCardChip(entry.pinned ? "取消顶" : "置顶", "#D97706", false, v -> togglePinEntry(entry)));
+            actionRow.addView(makeCardChip("删", "#E53935", true, v -> deleteEntryAndRefresh(entry)));
+        } else {
+            actionRow.addView(makeCardChip("炸词", "#1E88E5", false, v -> openInBigBang(entry.text)));
+            actionRow.addView(makeCardChip("复制", "#00897B", false, v -> copyToClipboard(entry.text)));
+            actionRow.addView(makeCardChip("编辑", "#546E7A", false, v -> showEntryDetailDialog(entry)));
+            actionRow.addView(makeCardChip(entry.pinned ? "取消顶" : "置顶", "#D97706", false, v -> togglePinEntry(entry)));
+            actionRow.addView(makeCardChip("删", "#E53935", true, v -> deleteEntryAndRefresh(entry)));
+        }
         card.addView(actionRow);
-
-        card.setOnClickListener(v -> openInBigBang(entry.text));
         return card;
     }
 
-    private Button makeCardChip(String text, String colorHex) {
+    private Button makeCardChip(String text, String colorHex, boolean isLast, View.OnClickListener listener) {
         Button btn = new Button(this);
         btn.setText(text);
         btn.setTextColor(Color.WHITE);
-        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         btn.setAllCaps(false);
-        btn.setPadding(dp(4), dp(2), dp(4), dp(2));
+        btn.setSingleLine(true);
+        btn.setPadding(dp(4), 0, dp(4), 0);
+        btn.setMinHeight(0);
+        btn.setMinimumHeight(0);
         GradientDrawable d = new GradientDrawable();
         d.setColor(Color.parseColor(colorHex));
-        d.setCornerRadius(dp(6));
+        d.setCornerRadius(dp(7));
         btn.setBackground(d);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(32), 1f);
-        lp.rightMargin = dp(6);
+        boolean compact = text.length() <= 1;
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                compact ? dp(36) : 0, dp(32), compact ? 0f : 1f);
+        lp.rightMargin = isLast ? 0 : dp(5);
         btn.setLayoutParams(lp);
+        btn.setOnClickListener(listener);
         return btn;
+    }
+
+    private void togglePinEntry(TextVaultManager.VaultEntry entry) {
+        boolean pinned = TextVaultManager.getInstance(this).togglePin(entry.id);
+        ToastUtil.show(pinned ? "📌 已置顶（永不被上限自动清理）" : "已取消置顶");
+        renderFilteredList();
+    }
+
+    private void deleteEntryAndRefresh(TextVaultManager.VaultEntry entry) {
+        TextVaultManager.getInstance(this).deleteEntry(entry.id);
+        ToastUtil.show("已删除");
+        renderFilteredList();
+    }
+
+    private void copyMediaEntry(TextVaultManager.VaultEntry entry) {
+        boolean ok = TextVaultManager.getInstance(this).copyEntryToClipboard(this, entry);
+        ToastUtil.show(ok ? "已复制到系统剪贴板，可前往目标应用粘贴" : "本地文件已丢失，无法复制");
+    }
+
+    private void shareMediaEntry(TextVaultManager.VaultEntry entry) {
+        if (TextUtils.isEmpty(entry.mediaPath) || !new File(entry.mediaPath).exists()) {
+            ToastUtil.show("本地文件不存在");
+            return;
+        }
+        try {
+            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", new File(entry.mediaPath));
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType(TextUtils.isEmpty(entry.mimeType) ? "*/*" : entry.mimeType);
+            share.putExtra(Intent.EXTRA_STREAM, uri);
+            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(share, "分享历史文件"));
+        } catch (Throwable e) {
+            ToastUtil.show("分享失败: " + e.getMessage());
+        }
+    }
+
+    private void runImageOcr(TextVaultManager.VaultEntry entry) {
+        if (TextUtils.isEmpty(entry.mediaPath) || !new File(entry.mediaPath).exists()) {
+            ToastUtil.show("本地图片不存在");
+            return;
+        }
+        ToastUtil.show("PP-OCRv6 正在离线识别图片文字…");
+        OfflineOcrEngine.recognizeFile(entry.mediaPath, new OfflineOcrEngine.Callback() {
+            @Override
+            public void onSuccess(String recognizedText) {
+                TextVaultManager.getInstance(TextVaultActivity.this)
+                        .addEntry(entry.sourcePackage, "历史图片OCR", recognizedText, "离线OCR");
+                ToastUtil.show("识别完成（" + recognizedText.length() + " 字），已存入历史");
+                openInBigBang(recognizedText);
+            }
+
+            @Override
+            public void onError(Throwable throwable) {
+                ToastUtil.show("图片识图失败: " + throwable.getMessage());
+            }
+        });
+    }
+
+    private void saveImageToGallery(TextVaultManager.VaultEntry entry) {
+        if (TextUtils.isEmpty(entry.mediaPath) || !new File(entry.mediaPath).exists()) {
+            ToastUtil.show("本地图片不存在");
+            return;
+        }
+        try {
+            File src = new File(entry.mediaPath);
+            String name = TextUtils.isEmpty(entry.fileName) ? ("WanNengFenCi_" + System.currentTimeMillis() + ".png") : entry.fileName;
+            String mime = TextUtils.isEmpty(entry.mimeType) ? "image/png" : entry.mimeType;
+            ContentResolver cr = getContentResolver();
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+            cv.put(MediaStore.Images.Media.MIME_TYPE, mime);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cv.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/WanNengFenCi");
+            }
+            Uri outUri = cr.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+            if (outUri != null) {
+                try (FileInputStream fis = new FileInputStream(src);
+                     OutputStream os = cr.openOutputStream(outUri)) {
+                    if (os != null) {
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = fis.read(buf)) != -1) os.write(buf, 0, n);
+                        os.flush();
+                    }
+                }
+                ToastUtil.show("已保存到相册 Pictures/WanNengFenCi");
+            } else {
+                shareMediaEntry(entry);
+            }
+        } catch (Throwable e) {
+            shareMediaEntry(entry);
+        }
+    }
+
+    private void showFullImageDialog(TextVaultManager.VaultEntry entry) {
+        if (TextUtils.isEmpty(entry.mediaPath) || !new File(entry.mediaPath).exists()) {
+            ToastUtil.show("本地图片不存在");
+            return;
+        }
+        Bitmap bmp = decodeThumbnail(entry.mediaPath, 1080);
+        if (bmp == null) return;
+        ImageView iv = new ImageView(this);
+        iv.setImageBitmap(bmp);
+        iv.setAdjustViewBounds(true);
+        iv.setPadding(dp(8), dp(8), dp(8), dp(8));
+        new AlertDialog.Builder(this)
+                .setTitle(TextUtils.isEmpty(entry.fileName) ? "历史图片预览" : entry.fileName)
+                .setView(iv)
+                .setPositiveButton("离线 OCR 提字", (d, w) -> runImageOcr(entry))
+                .setNeutralButton("分享图片", (d, w) -> shareMediaEntry(entry))
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private Bitmap decodeThumbnail(String path, int reqPx) {
+        if (TextUtils.isEmpty(path)) return null;
+        File f = new File(path);
+        if (!f.exists()) return null;
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(path, opts);
+            int sample = 1;
+            int minSide = Math.min(opts.outWidth, opts.outHeight);
+            while (minSide / sample > reqPx * 2) sample *= 2;
+            BitmapFactory.Options dec = new BitmapFactory.Options();
+            dec.inSampleSize = sample;
+            return BitmapFactory.decodeFile(path, dec);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private void showExtractLinksDialog() {
+        String links = TextVaultManager.getInstance(this).extractAllLinks();
+        if (TextUtils.isEmpty(links)) {
+            ToastUtil.show("历史记录中暂未发现网址链接");
+            return;
+        }
+        int count = links.split("\n").length;
+        EditText edit = new EditText(this);
+        edit.setText(links);
+        edit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        edit.setPadding(dp(14), dp(12), dp(14), dp(12));
+        edit.setMinLines(6);
+        edit.setMaxLines(14);
+        new AlertDialog.Builder(this)
+                .setTitle("🔗 已智能提取 " + count + " 条唯一链接")
+                .setView(edit)
+                .setPositiveButton("复制全部链接", (d, w) -> copyToClipboard(edit.getText().toString()))
+                .setNeutralButton("发送到炸词", (d, w) -> openInBigBang(edit.getText().toString()))
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void confirmClearUnpinned() {
+        new AlertDialog.Builder(this)
+                .setTitle("清理非置顶历史")
+                .setMessage("将清空所有未置顶的普通记录，您 📌 置顶收藏的重要文字、图片和文件将完整保留。")
+                .setPositiveButton("确认清理", (d, w) -> {
+                    int removed = TextVaultManager.getInstance(this).clearUnpinned();
+                    ToastUtil.show("已清理 " + removed + " 条非置顶记录，置顶项已保留");
+                    renderFilteredList();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void openInBigBang(String text) {
@@ -407,17 +833,17 @@ public class TextVaultActivity extends BaseActivity {
         edit.setMinLines(8);
 
         new AlertDialog.Builder(this)
-                .setTitle(TextUtils.isEmpty(entry.title) ? "编辑采集记录" : entry.title)
+                .setTitle(TextUtils.isEmpty(entry.title) ? "编辑历史记录" : entry.title)
                 .setView(edit)
                 .setPositiveButton("保存修改", (d, w) -> {
                     TextVaultManager.getInstance(this).updateEntryText(entry.id, edit.getText().toString());
                     ToastUtil.show("已保存");
-                    refreshUi();
+                    renderFilteredList();
                 })
                 .setNeutralButton("复制/分词", (d, w) -> {
                     String currentText = edit.getText().toString();
                     new AlertDialog.Builder(this)
-                            .setItems(new String[]{"复制到剪贴板", "发送到 BigBang 分词"}, (d2, which) -> {
+                            .setItems(new String[]{"复制到剪贴板", "发送到万能分词炸词"}, (d2, which) -> {
                                 if (which == 0) {
                                     copyToClipboard(currentText);
                                 } else {
@@ -428,7 +854,7 @@ public class TextVaultActivity extends BaseActivity {
                 .setNegativeButton("删除", (d, w) -> {
                     TextVaultManager.getInstance(this).deleteEntry(entry.id);
                     ToastUtil.show("已删除");
-                    refreshUi();
+                    renderFilteredList();
                 })
                 .show();
     }
@@ -475,7 +901,7 @@ public class TextVaultActivity extends BaseActivity {
         new Thread(() -> {
             boolean ok = ShizukuBridge.enableAccessibilityViaShizuku(this);
             runOnUiThread(() -> {
-                ToastUtil.show(ok ? "已通过 Shizuku 一键放行受限设置/悬浮窗并开启无障碍！" : "Shizuku 已授权就绪");
+                ToastUtil.show(ok ? "已通过 Shizuku 一键放行受限设置/悬浮窗/后台剪贴板并开启无障碍！" : "Shizuku 已授权就绪");
                 refreshUi();
             });
         }).start();
@@ -533,28 +959,29 @@ public class TextVaultActivity extends BaseActivity {
     private void copyAllText() {
         String all = TextVaultManager.getInstance(this).buildAllContent(false);
         if (TextUtils.isEmpty(all)) {
-            ToastUtil.show("归档库为空");
+            ToastUtil.show("历史库为空");
             return;
         }
         copyToClipboard(all);
     }
 
     private void copyToClipboard(String text) {
+        TextVaultManager.getInstance(this).markSelfClipboardWrite(text);
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText("BigBangExport", text));
+            cm.setPrimaryClip(ClipData.newPlainText("WanNengFenCiExport", text));
             ToastUtil.show("已复制到剪贴板（" + text.length() + " 字）");
         }
     }
 
     private void confirmClearAll() {
         new AlertDialog.Builder(this)
-                .setTitle("清空归档库")
-                .setMessage("确定要清空所有已采集的记录吗？建议先导出备份。")
+                .setTitle("清空全部历史")
+                .setMessage("确定要清空所有历史记录（包含置顶与图片/文件备份）吗？建议先导出备份，或使用「清理非置顶」。")
                 .setPositiveButton("确认清空", (d, w) -> {
                     TextVaultManager.getInstance(this).clearAll();
-                    refreshUi();
-                    ToastUtil.show("已清空归档库");
+                    renderFilteredList();
+                    ToastUtil.show("已清空全部历史");
                 })
                 .setNegativeButton("取消", null)
                 .show();

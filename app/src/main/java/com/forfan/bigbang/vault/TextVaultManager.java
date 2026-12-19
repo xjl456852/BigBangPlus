@@ -1,21 +1,34 @@
 package com.forfan.bigbang.vault;
 
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
+import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.SystemClock;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.text.TextUtils;
+import android.webkit.MimeTypeMap;
 
+import androidx.core.content.FileProvider;
+
+import com.forfan.bigbang.util.ConstantUtil;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
+import com.shang.commonjar.contentProvider.SPHelper;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.lang.reflect.Type;
@@ -25,6 +38,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -34,20 +48,37 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * High-Performance Local Clipboard-Independent Text Archive & Export Manager.
+ * 万能分词 (BigBangPlus) v2.0 Pro Multimedia Clipboard & Text History Vault.
  *
- * Optimizations:
- * - In-memory cache + debounced background disk writer (eliminates O(N^2) JSON thrashing during scrolling!)
- * - O(1) normalized deduplication fingerprint set
- * - Automatic UI chrome noise filter (drops status-bar clock, battery %, common nav labels)
- * - Exports to Markdown (.md), Plain Text (.txt), and structured JSON (.json)
+ * Capabilities:
+ * - Captures & persists Text, Images (copied bitmap/URI), and Files (PDF/DOC/ZIP/etc. URI)
+ *   into local private storage so copied items remain permanently usable & re-copyable.
+ * - Pin / Favorite items (pinned entries always float to top and are NEVER evicted by max limit).
+ * - Configurable max history limit with automatic pruning of oldest unpinned entries + media cleanup.
+ * - Instant multi-keyword search + category filters (all / pinned / text / image / file / link).
+ * - Smart overlap & near-duplicate deduplication for continuous scroll OCR sessions.
+ * - Exports to Markdown (.md), Plain Text (.txt), and structured JSON (.json).
  */
 public class TextVaultManager {
 
     public static final String ACTION_VAULT_UPDATED = "com.xjl.bigbangplus.ACTION_VAULT_UPDATED";
+
+    public static final String TYPE_TEXT = "text";
+    public static final String TYPE_IMAGE = "image";
+    public static final String TYPE_FILE = "file";
+
+    public static final String CAT_ALL = "all";
+    public static final String CAT_PINNED = "pinned";
+    public static final String CAT_TEXT = "text";
+    public static final String CAT_IMAGE = "image";
+    public static final String CAT_FILE = "file";
+    public static final String CAT_LINK = "link";
+
+    private static final long MAX_BACKUP_MEDIA_BYTES = 24L * 1024L * 1024L; // 24 MB safety cap per copied file
 
     public enum ExportFormat {
         MARKDOWN("md", "text/markdown"),
@@ -67,6 +98,7 @@ public class TextVaultManager {
     private static final Pattern NOISE_BATTERY = Pattern.compile("^\\d{1,3}%$");
     private static final Pattern NOISE_NET_SPEED = Pattern.compile("^[\\d.]+\\s*[KMG]?B/s$", Pattern.CASE_INSENSITIVE);
     private static final Pattern NOISE_STOP_PILL = Pattern.compile("^[●•]?\\s*(停|整理|识图|自动|收尾|采\\d+.*|识\\d+.*|\\d+段|\\d+/\\d+)$");
+    private static final Pattern URL_PATTERN = Pattern.compile("(https?://[\\w\\-._~:/?#\\[\\]@!$&'()*+,;=%]+|www\\.[\\w\\-._~:/?#\\[\\]@!$&'()*+,;=%]+)", Pattern.CASE_INSENSITIVE);
     private static final Set<String> NOISE_UI_LABELS = new HashSet<>(Arrays.asList(
             "返回", "更多", "分享", "确定", "取消", "关闭", "菜单", "搜索", "首页", "我的",
             "5G", "4G", "Wi-Fi", "WIFI", "HD", "VOLTE", "VoLTE", "LTE"
@@ -80,6 +112,14 @@ public class TextVaultManager {
         public String method;
         public long timestamp;
 
+        // v2.0 Pro Multimedia & Pin fields (backwards compatible with v1.x JSON!)
+        public String entryType;
+        public String mediaPath;
+        public String mimeType;
+        public String fileName;
+        public long fileSize;
+        public boolean pinned;
+
         public VaultEntry() {
         }
 
@@ -90,6 +130,31 @@ public class TextVaultManager {
             this.text = text == null ? "" : text;
             this.method = method == null ? "采集" : method;
             this.timestamp = System.currentTimeMillis();
+            this.entryType = TYPE_TEXT;
+            this.pinned = false;
+        }
+
+        public String getEffectiveType() {
+            if (TextUtils.isEmpty(entryType)) {
+                return TYPE_TEXT;
+            }
+            return entryType;
+        }
+
+        public boolean isImage() {
+            return TYPE_IMAGE.equals(getEffectiveType());
+        }
+
+        public boolean isFile() {
+            return TYPE_FILE.equals(getEffectiveType());
+        }
+
+        public boolean isText() {
+            return TYPE_TEXT.equals(getEffectiveType());
+        }
+
+        public boolean containsLink() {
+            return isText() && !TextUtils.isEmpty(text) && URL_PATTERN.matcher(text).find();
         }
     }
 
@@ -118,9 +183,12 @@ public class TextVaultManager {
     });
     private ScheduledFuture<?> mPendingFlush;
 
-    // Cross-process safe cache (reloads if file lastModified changed externally)
     private List<VaultEntry> mCachedEntries = null;
     private long mLastLoadedModified = -1L;
+
+    // Self-clipboard write suppression (avoids duplicating when user pastes from Quick History)
+    private volatile String mLastSelfWriteFp = "";
+    private volatile long mLastSelfWriteElapsedMs = 0L;
 
     // Active continuous scroll-collection session state (ordered list + O(1) dedup set)
     private final List<String> mSessionLines = new ArrayList<>();
@@ -145,12 +213,84 @@ public class TextVaultManager {
         return sInstance;
     }
 
-    private File getVaultFile() {
+    public static boolean isClipboardCaptureEnabled() {
+        try {
+            return SPHelper.getBoolean(ConstantUtil.VAULT_CLIPBOARD_CAPTURE, true);
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    public static boolean isMediaFileCaptureEnabled() {
+        try {
+            return SPHelper.getBoolean(ConstantUtil.VAULT_CAPTURE_MEDIA_FILES, true);
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    public static boolean isInputDoubleTapEnabled() {
+        try {
+            return SPHelper.getBoolean(ConstantUtil.VAULT_INPUT_DOUBLE_TAP_ENABLED, true);
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    public static int getInputDoubleTapIntervalMs() {
+        try {
+            int val = SPHelper.getInt(ConstantUtil.VAULT_INPUT_DOUBLE_TAP_INTERVAL,
+                    ConstantUtil.DEFAULT_INPUT_DOUBLE_TAP_INTERVAL);
+            return Math.max(150, Math.min(1000, val));
+        } catch (Throwable ignored) {
+            return ConstantUtil.DEFAULT_INPUT_DOUBLE_TAP_INTERVAL;
+        }
+    }
+
+    public static int getMaxHistoryCount() {
+        try {
+            return Math.max(0, SPHelper.getInt(ConstantUtil.VAULT_MAX_HISTORY_COUNT,
+                    ConstantUtil.DEFAULT_MAX_HISTORY_COUNT));
+        } catch (Throwable ignored) {
+            return ConstantUtil.DEFAULT_MAX_HISTORY_COUNT;
+        }
+    }
+
+    public synchronized void setMaxHistoryCount(int maxCount) {
+        int safe = Math.max(0, maxCount);
+        try {
+            SPHelper.save(ConstantUtil.VAULT_MAX_HISTORY_COUNT, safe);
+        } catch (Throwable ignored) {
+        }
+        loadEntries();
+        if (enforceMaxCountLocked()) {
+            flushNow();
+        }
+    }
+
+    public void markSelfClipboardWrite(String content) {
+        mLastSelfWriteFp = TextUtils.isEmpty(content) ? "__MEDIA__" : fingerprint(content);
+        mLastSelfWriteElapsedMs = SystemClock.elapsedRealtime();
+    }
+
+    private File getVaultDir() {
         File dir = new File(mAppContext.getFilesDir(), "bigbang_vault");
         if (!dir.exists()) {
             dir.mkdirs();
         }
-        return new File(dir, "vault.json");
+        return dir;
+    }
+
+    private File getMediaDir() {
+        File dir = new File(getVaultDir(), "media");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private File getVaultFile() {
+        return new File(getVaultDir(), "vault.json");
     }
 
     public synchronized List<VaultEntry> loadEntries() {
@@ -162,7 +302,7 @@ public class TextVaultManager {
         }
         long mod = file.lastModified();
         if (mCachedEntries != null && mod == mLastLoadedModified) {
-            return new ArrayList<>(mCachedEntries);
+            return buildOrderedCopyLocked();
         }
         try (FileInputStream fis = new FileInputStream(file)) {
             byte[] bytes = new byte[(int) file.length()];
@@ -177,7 +317,7 @@ public class TextVaultManager {
                 mCachedEntries = list != null ? list : new ArrayList<>();
             }
             mLastLoadedModified = mod;
-            return new ArrayList<>(mCachedEntries);
+            return buildOrderedCopyLocked();
         } catch (Throwable e) {
             e.printStackTrace();
             mCachedEntries = new ArrayList<>();
@@ -185,11 +325,92 @@ public class TextVaultManager {
         }
     }
 
+    /**
+     * Always returns pinned entries first (newest-pinned first), followed by unpinned entries (newest first).
+     */
+    private List<VaultEntry> buildOrderedCopyLocked() {
+        List<VaultEntry> pinnedList = new ArrayList<>();
+        List<VaultEntry> normalList = new ArrayList<>();
+        for (VaultEntry e : mCachedEntries) {
+            if (e == null) continue;
+            if (e.pinned) {
+                pinnedList.add(e);
+            } else {
+                normalList.add(e);
+            }
+        }
+        pinnedList.addAll(normalList);
+        return pinnedList;
+    }
+
+    /**
+     * Multi-keyword instant search + category filter across text, title, fileName, method, and sourcePackage.
+     */
+    public synchronized List<VaultEntry> searchEntries(String query, String category) {
+        List<VaultEntry> all = loadEntries();
+        String cat = TextUtils.isEmpty(category) ? CAT_ALL : category;
+        String q = query == null ? "" : query.trim().toLowerCase(Locale.getDefault());
+        String[] tokens = q.isEmpty() ? new String[0] : q.split("\\s+");
+
+        List<VaultEntry> out = new ArrayList<>();
+        for (VaultEntry e : all) {
+            if (e == null) continue;
+            if (!matchesCategory(e, cat)) continue;
+            if (tokens.length > 0 && !matchesTokens(e, tokens)) continue;
+            out.add(e);
+        }
+        return out;
+    }
+
+    private boolean matchesCategory(VaultEntry e, String cat) {
+        switch (cat) {
+            case CAT_PINNED:
+                return e.pinned;
+            case CAT_TEXT:
+                return e.isText();
+            case CAT_IMAGE:
+                return e.isImage();
+            case CAT_FILE:
+                return e.isFile();
+            case CAT_LINK:
+                return e.containsLink();
+            default:
+                return true;
+        }
+    }
+
+    private boolean matchesTokens(VaultEntry e, String[] tokens) {
+        StringBuilder haystack = new StringBuilder();
+        if (e.text != null) haystack.append(e.text).append(' ');
+        if (e.fileName != null) haystack.append(e.fileName).append(' ');
+        if (e.title != null) haystack.append(e.title).append(' ');
+        if (e.method != null) haystack.append(e.method).append(' ');
+        if (e.sourcePackage != null) haystack.append(e.sourcePackage);
+        String lower = haystack.toString().toLowerCase(Locale.getDefault());
+        for (String t : tokens) {
+            if (!t.isEmpty() && !lower.contains(t)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public synchronized VaultEntry findById(String id) {
+        if (TextUtils.isEmpty(id)) return null;
+        loadEntries();
+        for (VaultEntry e : mCachedEntries) {
+            if (e != null && id.equals(e.id)) {
+                return e;
+            }
+        }
+        return null;
+    }
+
     private synchronized void scheduleSave() {
         if (mPendingFlush != null && !mPendingFlush.isDone()) {
             mPendingFlush.cancel(false);
         }
-        mPendingFlush = mWriterExecutor.schedule(this::flushNow, 350, TimeUnit.MILLISECONDS);
+        mPendingFlush = mWriterExecutor.schedule(this::flushNow, 300, TimeUnit.MILLISECONDS);
     }
 
     public synchronized void flushNow() {
@@ -217,26 +438,294 @@ public class TextVaultManager {
         }
     }
 
+    private boolean enforceMaxCountLocked() {
+        int maxCount = getMaxHistoryCount();
+        if (maxCount <= 0 || mCachedEntries == null) {
+            return false;
+        }
+        // Count unpinned entries; pinned favorites are NEVER evicted automatically!
+        int unpinnedCount = 0;
+        for (VaultEntry e : mCachedEntries) {
+            if (e != null && !e.pinned) unpinnedCount++;
+        }
+        if (unpinnedCount <= maxCount) {
+            return false;
+        }
+        boolean removedAny = false;
+        for (int i = mCachedEntries.size() - 1; i >= 0 && unpinnedCount > maxCount; i--) {
+            VaultEntry e = mCachedEntries.get(i);
+            if (e != null && !e.pinned) {
+                deleteEntryMediaFile(e);
+                mCachedEntries.remove(i);
+                unpinnedCount--;
+                removedAny = true;
+            }
+        }
+        return removedAny;
+    }
+
+    private void deleteEntryMediaFile(VaultEntry entry) {
+        if (entry != null && !TextUtils.isEmpty(entry.mediaPath)) {
+            try {
+                File f = new File(entry.mediaPath);
+                if (f.exists()) f.delete();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     public synchronized VaultEntry addEntry(String sourcePackage, String title, String text, String method) {
         if (TextUtils.isEmpty(text) || text.trim().isEmpty()) {
             return null;
         }
         String trimmed = text.trim();
         loadEntries();
-        // Smart deduplication: avoid duplicating identical consecutive captures (e.g. OCR -> BigBangActivity)
-        if (!mCachedEntries.isEmpty()) {
-            VaultEntry top = mCachedEntries.get(0);
-            if (top != null && !TextUtils.isEmpty(top.text)
-                    && fingerprint(top.text).equals(fingerprint(trimmed))) {
-                top.timestamp = System.currentTimeMillis();
+        String newFp = fingerprint(trimmed);
+        // Smart dedup & bump-to-top: if identical text already exists anywhere in history,
+        // move it to the top and refresh timestamp (preserving its pinned status!).
+        for (int i = 0; i < mCachedEntries.size(); i++) {
+            VaultEntry existing = mCachedEntries.get(i);
+            if (existing != null && existing.isText() && !TextUtils.isEmpty(existing.text)
+                    && fingerprint(existing.text).equals(newFp)) {
+                existing.timestamp = System.currentTimeMillis();
+                if (!TextUtils.isEmpty(method)) existing.method = method;
+                if (!TextUtils.isEmpty(sourcePackage)) existing.sourcePackage = sourcePackage;
+                mCachedEntries.remove(i);
+                mCachedEntries.add(0, existing);
+                enforceMaxCountLocked();
                 flushNow();
-                return top;
+                return existing;
             }
         }
         VaultEntry entry = new VaultEntry(sourcePackage, title, trimmed, method);
         mCachedEntries.add(0, entry);
+        enforceMaxCountLocked();
         flushNow();
         return entry;
+    }
+
+    public synchronized VaultEntry addMediaEntry(String sourcePackage, String entryType, String fileName,
+                                                 String mimeType, File persistedFile, long fileSize,
+                                                 String fallbackText, String method) {
+        loadEntries();
+        String safeName = TextUtils.isEmpty(fileName)
+                ? (TYPE_IMAGE.equals(entryType) ? "剪贴板图片.png" : "剪贴板文件")
+                : fileName;
+        // Dedup consecutive identical media copy (same filename & size within 60s)
+        if (!mCachedEntries.isEmpty()) {
+            VaultEntry top = mCachedEntries.get(0);
+            if (top != null && entryType.equals(top.getEffectiveType())
+                    && safeName.equals(top.fileName)
+                    && fileSize > 0 && top.fileSize == fileSize
+                    && (System.currentTimeMillis() - top.timestamp) < 60_000L) {
+                top.timestamp = System.currentTimeMillis();
+                if (persistedFile != null && persistedFile.exists()
+                        && !persistedFile.getAbsolutePath().equals(top.mediaPath)) {
+                    persistedFile.delete();
+                }
+                flushNow();
+                return top;
+            }
+        }
+        VaultEntry entry = new VaultEntry(sourcePackage, safeName,
+                TextUtils.isEmpty(fallbackText) ? safeName : fallbackText, method);
+        entry.entryType = entryType;
+        entry.fileName = safeName;
+        entry.mimeType = mimeType == null ? "" : mimeType;
+        entry.fileSize = fileSize;
+        entry.mediaPath = persistedFile != null ? persistedFile.getAbsolutePath() : "";
+        mCachedEntries.add(0, entry);
+        enforceMaxCountLocked();
+        flushNow();
+        return entry;
+    }
+
+    /**
+     * Captures the current Android system Clipboard (Text, Image URI, or File URI) into History.
+     * Safe to invoke from AccessibilityService (with Shizuku READ_CLIPBOARD_IN_BACKGROUND) OR
+     * when any app window gains focus on Android 10-17!
+     */
+    public VaultEntry capturePrimaryClip(Context context, String sourcePackage) {
+        if (!isClipboardCaptureEnabled() || context == null) {
+            return null;
+        }
+        try {
+            ClipboardManager cm = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip()) {
+                return null;
+            }
+            ClipData clip = cm.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) {
+                return null;
+            }
+            ClipDescription desc = clip.getDescription();
+            ClipData.Item item = clip.getItemAt(0);
+            if (item == null) {
+                return null;
+            }
+
+            // 1. Check copied Image / File URI first
+            Uri uri = item.getUri();
+            if (uri != null && isMediaFileCaptureEnabled()) {
+                // Skip self-written media URI within 2 seconds
+                if ("__MEDIA__".equals(mLastSelfWriteFp)
+                        && (SystemClock.elapsedRealtime() - mLastSelfWriteElapsedMs) < 2000L) {
+                    return null;
+                }
+                VaultEntry mediaEntry = ingestClipboardUri(context, uri, desc, sourcePackage);
+                if (mediaEntry != null) {
+                    return mediaEntry;
+                }
+            }
+
+            // 2. Fall back to Text / HTML content
+            CharSequence rawText = item.getText();
+            if (TextUtils.isEmpty(rawText)) {
+                rawText = item.coerceToText(context);
+            }
+            if (TextUtils.isEmpty(rawText)) {
+                return null;
+            }
+            String text = rawText.toString().trim();
+            if (text.isEmpty() || isNoiseLine(text)) {
+                return null;
+            }
+            // Ignore self-writes performed during Quick Paste within 1.8s
+            if (fingerprint(text).equals(mLastSelfWriteFp)
+                    && (SystemClock.elapsedRealtime() - mLastSelfWriteElapsedMs) < 1800L) {
+                return null;
+            }
+            return addEntry(sourcePackage, "剪贴板复制", text, "剪贴板复制");
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private VaultEntry ingestClipboardUri(Context context, Uri uri, ClipDescription desc, String sourcePackage) {
+        try {
+            ContentResolver cr = context.getContentResolver();
+            String mime = cr.getType(uri);
+            if (TextUtils.isEmpty(mime) && desc != null && desc.getMimeTypeCount() > 0) {
+                mime = desc.getMimeType(0);
+            }
+            if (mime == null) mime = "";
+
+            String displayName = "";
+            long fileSize = -1L;
+            try (Cursor cursor = cr.query(uri, new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE},
+                    null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    int sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE);
+                    if (nameIdx >= 0) displayName = cursor.getString(nameIdx);
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) fileSize = cursor.getLong(sizeIdx);
+                }
+            } catch (Throwable ignored) {
+            }
+
+            boolean isImage = mime.startsWith("image/")
+                    || (!TextUtils.isEmpty(displayName) && displayName.toLowerCase(Locale.US)
+                    .matches(".*\\.(png|jpg|jpeg|webp|gif|bmp|heic)$"));
+            if (!isImage && TextUtils.isEmpty(displayName) && TextUtils.isEmpty(mime)) {
+                return null;
+            }
+
+            String entryType = isImage ? TYPE_IMAGE : TYPE_FILE;
+            String ext = "";
+            if (!TextUtils.isEmpty(displayName) && displayName.contains(".")) {
+                ext = displayName.substring(displayName.lastIndexOf('.')).replaceAll("[^a-zA-Z0-9.]", "");
+            } else if (!TextUtils.isEmpty(mime)) {
+                String guessed = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime);
+                if (!TextUtils.isEmpty(guessed)) ext = "." + guessed;
+            }
+            if (ext.isEmpty()) ext = isImage ? ".png" : ".bin";
+            if (TextUtils.isEmpty(displayName)) {
+                displayName = (isImage ? "剪贴板图片_" : "剪贴板文件_")
+                        + new SimpleDateFormat("HHmmss", Locale.getDefault()).format(new Date()) + ext;
+            }
+
+            File outFile = null;
+            long copiedBytes = 0L;
+            if (fileSize <= 0 || fileSize <= MAX_BACKUP_MEDIA_BYTES) {
+                String prefix = isImage ? "img_" : "file_";
+                File target = new File(getMediaDir(), prefix + UUID.randomUUID().toString().substring(0, 8) + ext);
+                try (InputStream is = cr.openInputStream(uri)) {
+                    if (is != null) {
+                        try (FileOutputStream fos = new FileOutputStream(target)) {
+                            byte[] buf = new byte[16384];
+                            int len;
+                            boolean exceeded = false;
+                            while ((len = is.read(buf)) != -1) {
+                                copiedBytes += len;
+                                if (copiedBytes > MAX_BACKUP_MEDIA_BYTES) {
+                                    exceeded = true;
+                                    break;
+                                }
+                                fos.write(buf, 0, len);
+                            }
+                            fos.flush();
+                            if (exceeded) {
+                                target.delete();
+                            } else if (copiedBytes > 0) {
+                                outFile = target;
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    if (target.exists()) target.delete();
+                }
+            }
+            long finalSize = copiedBytes > 0 ? copiedBytes : Math.max(0, fileSize);
+            String label = isImage ? "[图片] " + displayName : "[文件] " + displayName;
+            return addMediaEntry(sourcePackage, entryType, displayName, mime, outFile, finalSize,
+                    label, isImage ? "剪贴板图片" : "剪贴板文件");
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Copies a VaultEntry (Text, Image, or File) back onto the Android System Clipboard
+     * using FileProvider for persisted media/files so other apps can paste them directly.
+     */
+    public boolean copyEntryToClipboard(Context context, VaultEntry entry) {
+        if (context == null || entry == null) return false;
+        try {
+            ClipboardManager cm = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) return false;
+            if ((entry.isImage() || entry.isFile()) && !TextUtils.isEmpty(entry.mediaPath)) {
+                File f = new File(entry.mediaPath);
+                if (f.exists()) {
+                    Uri uri = FileProvider.getUriForFile(context, context.getPackageName() + ".fileprovider", f);
+                    markSelfClipboardWrite(null);
+                    cm.setPrimaryClip(ClipData.newUri(context.getContentResolver(),
+                            TextUtils.isEmpty(entry.fileName) ? "WanNengFenCiMedia" : entry.fileName, uri));
+                    return true;
+                }
+            }
+            String txt = entry.text == null ? "" : entry.text;
+            if (txt.isEmpty()) return false;
+            markSelfClipboardWrite(txt);
+            cm.setPrimaryClip(ClipData.newPlainText("WanNengFenCi", txt));
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    public synchronized boolean togglePin(String id) {
+        if (TextUtils.isEmpty(id)) return false;
+        loadEntries();
+        boolean newState = false;
+        for (VaultEntry entry : mCachedEntries) {
+            if (entry != null && id.equals(entry.id)) {
+                entry.pinned = !entry.pinned;
+                newState = entry.pinned;
+                break;
+            }
+        }
+        flushNow();
+        return newState;
     }
 
     public synchronized void updateEntryText(String id, String newText) {
@@ -254,7 +743,9 @@ public class TextVaultManager {
     public synchronized void deleteEntry(String id) {
         loadEntries();
         for (int i = 0; i < mCachedEntries.size(); i++) {
-            if (mCachedEntries.get(i).id != null && mCachedEntries.get(i).id.equals(id)) {
+            VaultEntry e = mCachedEntries.get(i);
+            if (e != null && e.id != null && e.id.equals(id)) {
+                deleteEntryMediaFile(e);
                 mCachedEntries.remove(i);
                 break;
             }
@@ -262,9 +753,49 @@ public class TextVaultManager {
         flushNow();
     }
 
+    public synchronized int clearUnpinned() {
+        loadEntries();
+        int removed = 0;
+        Iterator<VaultEntry> it = mCachedEntries.iterator();
+        while (it.hasNext()) {
+            VaultEntry e = it.next();
+            if (e != null && !e.pinned) {
+                deleteEntryMediaFile(e);
+                it.remove();
+                removed++;
+            }
+        }
+        flushNow();
+        return removed;
+    }
+
     public synchronized void clearAll() {
+        loadEntries();
+        for (VaultEntry e : mCachedEntries) {
+            deleteEntryMediaFile(e);
+        }
         mCachedEntries = new ArrayList<>();
         flushNow();
+    }
+
+    public synchronized String extractAllLinks() {
+        List<VaultEntry> entries = loadEntries();
+        LinkedHashSet<String> links = new LinkedHashSet<>();
+        for (VaultEntry e : entries) {
+            if (e == null || !e.isText() || TextUtils.isEmpty(e.text)) continue;
+            Matcher m = URL_PATTERN.matcher(e.text);
+            while (m.find()) {
+                links.add(m.group(1));
+            }
+        }
+        return TextUtils.join("\n", links);
+    }
+
+    public static String formatFileSize(long bytes) {
+        if (bytes <= 0) return "未知大小";
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return String.format(Locale.US, "%.1f KB", bytes / 1024.0);
+        return String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0));
     }
 
     public synchronized void startContinuousSession() {
@@ -296,7 +827,6 @@ public class TextVaultManager {
             if (fp.isEmpty() || mSessionFingerprints.contains(fp)) continue;
 
             // Smart scroll-overlap boundary dedup:
-            // 1) Skip incoming fragment if a recent line already contains it OR is >= 82% similar (OCR 1-char jitter)
             int listSize = mSessionFpList.size();
             boolean coveredByRecent = false;
             int recentStart = Math.max(0, listSize - 18);
@@ -315,7 +845,6 @@ public class TextVaultManager {
             }
             if (coveredByRecent) continue;
 
-            // 2) Replace a bottom-clipped fragment from the previous frame if this line completes it
             int replaceIdx = -1;
             int tailStart = Math.max(0, listSize - 5);
             if (fp.length() >= 6) {
@@ -368,6 +897,7 @@ public class TextVaultManager {
                     mCachedEntries.add(0, entry);
                 }
             }
+            enforceMaxCountLocked();
             scheduleSave();
         }
         return addedCount;
@@ -382,6 +912,7 @@ public class TextVaultManager {
     }
 
     public synchronized VaultEntry stopContinuousSession() {
+        enforceMaxCountLocked();
         flushNow();
         VaultEntry saved = null;
         if (mActiveSessionId != null && mCachedEntries != null) {
@@ -416,10 +947,6 @@ public class TextVaultManager {
                 .replace('？', '?');
     }
 
-    /**
-     * Lightweight character-multiset similarity check for overlapping scroll OCR frames
-     * (catches 1-char OCR jitter like "王靖" vs "土靖" or missing separator without false positives).
-     */
     private boolean isNearDuplicate(String a, String b) {
         int la = a.length();
         int lb = b.length();
@@ -470,7 +997,7 @@ public class TextVaultManager {
         StringBuilder sb = new StringBuilder();
         SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault());
         if (asMarkdown) {
-            sb.append("# 万能分词 (BigBangPlus) 文字采集归档\n\n");
+            sb.append("# 万能分词 (BigBangPlus) 文字与剪贴板归档\n\n");
             sb.append("> 导出时间：").append(fmt.format(new Date())).append(" | 共 ")
                     .append(entries.size()).append(" 条记录\n\n---\n\n");
         }
@@ -478,7 +1005,8 @@ public class TextVaultManager {
             VaultEntry e = entries.get(i);
             String timeStr = fmt.format(new Date(e.timestamp));
             if (asMarkdown) {
-                sb.append("## ").append(TextUtils.isEmpty(e.title) ? "采集记录" : e.title).append("\n\n");
+                sb.append("## ").append(e.pinned ? "📌 " : "")
+                        .append(TextUtils.isEmpty(e.title) ? "采集记录" : e.title).append("\n\n");
                 sb.append("- **时间**：").append(timeStr);
                 if (!TextUtils.isEmpty(e.method)) {
                     sb.append(" | **方式**：").append(e.method);
@@ -489,6 +1017,7 @@ public class TextVaultManager {
                 sb.append("\n\n").append(e.text).append("\n\n---\n\n");
             } else {
                 sb.append("[").append(timeStr).append("] ");
+                if (e.pinned) sb.append("[置顶] ");
                 if (!TextUtils.isEmpty(e.title)) {
                     sb.append(e.title).append(" ");
                 }
@@ -509,7 +1038,7 @@ public class TextVaultManager {
         flushNow();
         List<VaultEntry> entries = loadEntries();
         if (entries.isEmpty()) {
-            return new ExportResult(false, "", null, "归档库为空，请先采集文字");
+            return new ExportResult(false, "", null, "归档库为空，请先采集或复制内容");
         }
         String content = buildAllContent(format);
         String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(new Date());

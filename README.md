@@ -43,14 +43,16 @@
 
 | 模块 | 能力特性 | 技术细节 |
 | :--- | :--- | :--- |
-| **🧠 全离线旗舰 OCR** | 50 种语言高精度识图，无需任何 API Key、无需联网 | 内置 **PaddleOCR `PP-OCRv6_medium`**（34.5M 参数）+ **ONNX Runtime 1.24.3** + **OpenCV 4.12.0**，支持 `流畅 768px` / `超清 1088px` 一键切换 |
+| **📋 全系统多媒体剪贴板历史** | **文字 + 图片 + 文件**全自动收录保存，永不丢失 | 炸词复制、全局复制、任意外部 App 复制的文本/图片/PDF/文档（≤24MB）均持久备份至私有安全库，支持 **📌置顶收藏**、自定义保存上限、**一键图片离线 OCR**、存相册与分享 |
+| **⚡ 输入框双击极速历史弹窗** | 任意输入框快速双击即弹，**直接粘贴**或**炸词后自动回填** | 磨砂悬浮弹窗不中断底层 App 光标，支持 **多关键词即时搜索** + 分类筛选（全部/置顶/文字/图片/文件/链接），可自定义双击速度间隔（`150~800ms`），三层粘贴通道直填输入框 |
+| **🧠 全离线旗舰 OCR** | 50 种语言高精度识图，智能滤除背景水印 | 内置 **PaddleOCR `PP-OCRv6_medium`**（34.5M 参数）+ **ONNX Runtime 1.24.3** + **OpenCV 4.12.0** + 倾斜角度与低对比度双重水印过滤，支持 `流畅 768px` / `超清 1088px` 一键切换 |
 | **✂️ 全离线智能炸词** | 毫秒级精准分词，跨行连续滑选不断档 | 内置 **Jieba 35 万词库 + HMM 维特比算法** + URL/邮箱/日期/代码正则预保护，连续多行拖拽自动覆盖整段文字 |
-| **🎯 定格原图 0px 视觉选框** | 攻克微信 8.0.52+ / 自绘引擎防抓取页面 | 自动检测屏蔽无障碍节点的界面，截屏定格原图后叠加 `PP-OCRv6` 完整行选框，彻底杜绝动态界面错位与漏框 |
-| **📜 无缝连续滚动采集** | **自然下滑、无需停顿**，边滚边后台识图拼接 | 异步**生产者-消费者双线程流水线**：支持「无障碍 + Shizuku」双通道 ~460ms 高速采样、`<1ms` 画面差异去重、自动裁除状态栏与边缘残行修复 |
-| **🫧 极简贴边悬浮球** | 6 大高频功能一触即达，用完 0px 紧贴屏幕边缘 | 展开扇形菜单集成 **历史 · 滚动 · 截屏 · OCR · 全局 · 开关**，采集时自动变身紧凑红球实时显示 `采X 识Y` |
-| **🗂️ 自动归档与多格式导出** | 任何抓词/识图/滚动结果默认自动保存历史 | 支持一键 **炸词 / 复制 / 编辑 / 删除**，支持导出 **Markdown (`.md`)、纯文本 (`.txt`)、结构化 `.json`** 到 `Documents/WanNengFenCi` |
-| **🛡️ 免 Root & Root 双擎** | 无需 Root 即可借助 **Shizuku** 发挥全部实力 | 无障碍纯事件驱动 **0% 空闲功耗**；同时内置 **LSPosed 模块**，未来 Root 后可一键剥离 `FLAG_SECURE` 与剪贴板拦截 |
-| **📱 原生 Android 17 适配** | 告别 16 KB 页面大小兼容性弹窗 | 全部 4 个 `arm64-v8a` 原生 `.so` 库均通过 `PT_LOAD 0x4000` 与 `zipalign -P 16` 严格校验 |
+| **🎯 定格原图 0px 视觉选框** | 攻克微信 8.0.52+ / 自绘引擎防抓取页面 | 自动检测屏蔽无障碍节点的界面，截屏定格原图后叠加 `PP-OCRv6` 完整行选框；顶栏/底栏均可**上下自由拖动**并支持一键 `隐栏/显栏`，绝不遮挡文字 |
+| **📜 无缝连续滚动采集** | **自然下滑、无需停顿**，全程零 Toast 干扰 | 异步**生产者-消费者双线程流水线**：支持「无障碍 + Shizuku」双通道 ~460ms 高速采样、`<1ms` 画面差异去重、84% 近似句智能去重与边缘残行修复 |
+| **🫧 极简贴边悬浮球** | 6 大高频功能一触即达，用完 0px 紧贴屏幕边缘 | 展开扇形菜单集成 **历史 · 滚动 · 截屏 · OCR · 全局 · 开关**（长按「历史」随时呼出极速悬浮粘贴窗），采集时变身紧凑红球实时显示 `采X 识Y` |
+| **🗂️ 搜索、链接提取与多格式导出** | 全功能专业级检索、收藏与数据备份 | 历史中心与双击弹窗均内置**多词即时搜索**；支持一键**提取全部网址链接**、**清理非置顶**，以及导出 **Markdown (`.md`)、纯文本 (`.txt`)、结构化 `.json`** |
+| **🛡️ 免 Root & Root 双擎** | 无需 Root 即可借助 **Shizuku** 发挥全部实力 | Shizuku 一键自动放行 Android 17 受限设置、悬浮窗、**后台剪贴板读取**与无障碍重绑；内置 **LSPosed 模块** 支持 Root 进一步增强 |
+| **📱 原生 Android 17 适配** | 告别 16 KB 页面大小兼容性弹窗 | 全部 4 个 `arm64-v8a` 原生 `.so` 库均通过 `PT_LOAD 0x4000` 与 `zipalign -P 16` 严格校验，0% 后台空闲耗电 |
 
 ---
 
@@ -82,7 +84,8 @@ flowchart LR
    - **轻点悬浮球 → `全局`**：普通 App 瞬间弹出精简选框；微信/防抓 App 自动定格画面并用 `PP-OCRv6` 框出每一行完整文字。
    - **轻点悬浮球 → `滚动`**：直接自然往下滑动长聊天记录或长文（无需停顿），滑完点边缘红球自动去重拼接并直达炸词！长按 `滚动` 还可切换 **自动翻页**、**强制 PP-OCRv6 滚动**、**视觉框选**。
    - **轻点悬浮球 → `OCR` / `截屏`**：`OCR` 一键静默全屏离线识图并炸词；`截屏` 手动框选区域保存、分享或识图。
-   - **轻点悬浮球 → `历史`**：查看所有自动保存的记录并导出 `.md` / `.txt` / `.json`（**长按 `历史`** 直达最新一条炸词）。
+   - **任意输入框快速双击**：在微信、浏览器、备忘录等任意输入框内**快速连点两下**，立即弹出磨砂极速历史窗口——支持多词搜索、分类筛选，点条目**直接粘贴到光标处**，或点 **「炸词粘贴」** 精准选词后自动回填！双击间隔与历史上限均可在 **「剪贴板与双击设置」** 中自由定制。
+   - **轻点悬浮球 → `历史`**：打开超级历史中心（即时搜索、置顶收藏、图片离线 OCR、提取全部链接、清理非置顶及导出 `.md` / `.txt` / `.json`）；**长按 `历史`** 随时在任意界面唤出极速悬浮历史弹窗！
 
 ---
 
@@ -119,9 +122,11 @@ export ANDROID_HOME=~/Android/Sdk
 
 ### Key Highlights
 
-- **100% Offline Flagship OCR**: Ships with **PaddleOCR `PP-OCRv6_medium`** (50 languages) running on **ONNX Runtime 1.24.3** + **OpenCV 4.12.0** with switchable `Smooth 768px` and `Ultra-HD 1088px` detection presets — zero cloud calls, zero API keys.
+- **Universal Multimedia Clipboard Vault (`v2.0`)**: Automatically records copied **Text**, **Images**, and **Files** (up to 24 MB) from BigBang or any external app, with persistent local backup, **Pin/Unpin favorites** (protected from max-count pruning), **1-tap Image Offline OCR**, Gallery save, Share, Link Extraction, and configurable max history limits.
+- **Input-Box Rapid Double-Tap Quick History Popup (`v2.0`)**: Rapidly double-tapping **any input box** pops up an obsidian-glass floating history sheet without disturbing cursor position — featuring live multi-keyword search, category filters (`All / Pinned / Text / Image / File / Links`), configurable double-tap speed (`150–800ms`), **1-tap Direct Paste**, and **BigBang-Then-Paste-Back** (`炸词粘贴`) via a 3-tier paste pipeline (`ACTION_PASTE` → `ACTION_SET_TEXT` → Shizuku `KEYCODE_PASTE`).
+- **100% Offline Flagship OCR**: Ships with **PaddleOCR `PP-OCRv6_medium`** (50 languages) running on **ONNX Runtime 1.24.3** + **OpenCV 4.12.0** with dual physical watermark filtering and switchable `Smooth 768px` / `Ultra-HD 1088px` presets — zero cloud calls, zero API keys.
 - **100% Offline Smart Word Segmentation**: Powered by **Jieba (349,045-word DAG + HMM Viterbi)** plus regex preservation for URLs, emails, dates, and identifiers, paired with gap-free continuous multi-line drag selection.
-- **Zero-Drift Frozen Visual Selection (`Global Copy`)**: Automatically detects Accessibility-shielded screens, freezes the exact captured frame behind `PP-OCRv6` full-line bounding boxes (`0.0px` alignment error), and merges adjacent same-line fragments cleanly.
+- **Zero-Drift Frozen Visual Selection (`Global Copy`)**: Automatically detects Accessibility-shielded screens, freezes the exact captured frame behind `PP-OCRv6` full-line bounding boxes (`0.0px` alignment error), with freely draggable top/bottom toolbars and 1-tap hide/show.
 - **Seamless Zero-Pause Continuous Scroll OCR**: Asynchronous **Producer-Consumer pipeline** captures frames smoothly while you scroll naturally (~460ms cadence with Shizuku dual-channel capture), deduplicates overlapping lines, heals edge-clipped fragments, and opens the segmented text automatically when you tap Stop.
 - **Native 16 KB Alignment & Zero Idle Battery Drain**: Event-driven AccessibilityService (zero idle polling), single unified process, and verified `zipalign -P 16` native `.so` libraries for Android 15–17.
 - **No-Root Shizuku + Optional Root/LSPosed**: Full power without root via Shizuku; includes optional LSPosed hooks (`FLAG_SECURE` & clipboard-wipe bypass) for rooted devices.

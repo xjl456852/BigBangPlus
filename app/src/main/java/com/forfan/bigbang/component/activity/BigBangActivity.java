@@ -61,10 +61,12 @@ public class BigBangActivity extends BaseActivity {
     public static final String TO_SPLIT_STR = "to_split_str";
     public static final String EXTRA_FROM_VAULT = "extra_from_vault";
     public static final String EXTRA_SOURCE_METHOD = "extra_source_method";
+    public static final String EXTRA_PASTE_BACK_MODE = "extra_paste_back_mode";
     private BigBangLayout bigBangLayout;
     private BigBangLayoutWrapper bigBangLayoutWrapper;
     private ContentLoadingProgressBar loading;
     private boolean remainSymbol = true;
+    private boolean mPasteBackMode = false;
     private EditText toTrans;
     private EditText transResult;
     private RelativeLayout transRl;
@@ -151,6 +153,7 @@ public class BigBangActivity extends BaseActivity {
         }
 
         // Auto-save every captured text into local History by default (skip if opened from History itself)
+        mPasteBackMode = intent.getBooleanExtra(EXTRA_PASTE_BACK_MODE, false);
         boolean fromVault = intent.getBooleanExtra(EXTRA_FROM_VAULT, false);
         if (!fromVault) {
             String sourceMethod = intent.getStringExtra(EXTRA_SOURCE_METHOD);
@@ -158,6 +161,9 @@ public class BigBangActivity extends BaseActivity {
                 sourceMethod = "炸词捕获";
             }
             TextVaultManager.getInstance(this).addEntry("", "自动保存记录", str, sourceMethod);
+        }
+        if (mPasteBackMode) {
+            ToastUtil.show("✨ 选词后点击复制，将自动回填粘贴到输入框");
         }
 
         mSelectText = str;
@@ -364,18 +370,38 @@ public class BigBangActivity extends BaseActivity {
             }
             UrlCountUtil.onEvent(UrlCountUtil.CLICK_BIGBANG_COPY);
 
+            final String finalText = text;
+            final boolean pasteBack = mPasteBackMode;
+            final android.content.Context appCtx = getApplicationContext();
+
+            // Always record every copied BigBang selection into History & prevent clipboard echo duplicate
+            TextVaultManager vault = TextVaultManager.getInstance(appCtx);
+            vault.addEntry("", "炸词复制", finalText, "炸词复制");
+            vault.markSelfClipboardWrite(finalText);
+
             Intent intent = new Intent(ConstantUtil.BROADCAST_SET_TO_CLIPBOARD);
-            intent.putExtra(ConstantUtil.BROADCAST_SET_TO_CLIPBOARD_MSG, text);
+            intent.putExtra(ConstantUtil.BROADCAST_SET_TO_CLIPBOARD_MSG, finalText);
             sendBroadcast(intent);
-            String finalText = text;
+
             new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    ClipboardUtils.setText(getApplicationContext(), finalText);
-                    ToastUtil.show("已复制");
+                    vault.markSelfClipboardWrite(finalText);
+                    ClipboardUtils.setText(appCtx, finalText);
+                    if (!pasteBack) {
+                        ToastUtil.show("已复制并存入历史");
+                    }
                     finish();
+                    if (pasteBack) {
+                        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                            Intent pasteIntent = new Intent(ConstantUtil.VAULT_PASTE_TO_INPUT_BROADCAST);
+                            pasteIntent.setPackage(appCtx.getPackageName());
+                            pasteIntent.putExtra(ConstantUtil.EXTRA_PASTE_TEXT, finalText);
+                            appCtx.sendBroadcast(pasteIntent);
+                        }, 260);
+                    }
                 }
-            }, 100);
+            }, 80);
         }
 
         @Override

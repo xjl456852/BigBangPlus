@@ -666,7 +666,9 @@ public class CopyActivity extends BaseActivity {
             ToastUtil.show("请先点击选择文字框");
             return;
         }
-        TextVaultManager.getInstance(this).addEntry(mSourcePackage, "全局复制提取", text, "全局复制");
+        TextVaultManager vault = TextVaultManager.getInstance(this);
+        vault.addEntry(mSourcePackage, "全局复制提取", text, "全局复制");
+        vault.markSelfClipboardWrite(text);
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm != null) {
             cm.setPrimaryClip(ClipData.newPlainText("BigBangCopy", text));

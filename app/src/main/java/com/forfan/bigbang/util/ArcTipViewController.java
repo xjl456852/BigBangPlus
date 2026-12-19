@@ -44,6 +44,7 @@ import com.forfan.bigbang.copy.CopyActivity;
 import com.forfan.bigbang.copy.CopyNode;
 import com.forfan.bigbang.ocr.OfflineOcrEngine;
 import com.forfan.bigbang.shizuku.ShizukuBridge;
+import com.forfan.bigbang.vault.QuickVaultOverlayController;
 import com.forfan.bigbang.vault.TextVaultManager;
 import com.forfan.bigbang.view.ArcMenu;
 import com.forfan.bigbang.view.PathMenu;
@@ -483,7 +484,7 @@ public class ArcTipViewController implements View.OnTouchListener {
                 showBigBang ? "#37474F" : "#78909C"
         };
         String[] descriptions = new String[]{
-                "历史记录（长按直达最新炸词）",
+                "历史中心（长按弹出极速悬浮粘贴窗）",
                 "手动滚动采集（长按选自动/OCR/Shizuku）",
                 "手动框选截屏（支持保存/分享/离线OCR）",
                 "全屏 PP-OCRv6 离线识图（自动存历史并炸词）",
@@ -589,15 +590,9 @@ public class ArcTipViewController implements View.OnTouchListener {
     private void handleMenuLongClick(int position) {
         vibrateShort();
         switch (position) {
-            case 0: // 长按「历史」-> 直接把最新一条历史记录打开到 BigBang 炸词
+            case 0: // 长按「历史」-> 弹出极速悬浮历史窗口（支持即时搜索 / 直接粘贴 / 炸词粘贴 / 图片OCR）
                 showFloatImageView();
-                List<TextVaultManager.VaultEntry> entries = TextVaultManager.getInstance(mContext).loadEntries();
-                if (entries.isEmpty()) {
-                    ToastUtil.show("暂无历史记录");
-                    openHistoryCenter();
-                } else {
-                    openBigBangWithText(entries.get(0).text, true);
-                }
+                QuickVaultOverlayController.getInstance().show("");
                 break;
             case 1: // 长按「滚动」-> 弹出采集模式选择器（手动滚 / 自动翻页 / 手动滚+OCR / Shizuku 强抓）
                 showFloatImageView();

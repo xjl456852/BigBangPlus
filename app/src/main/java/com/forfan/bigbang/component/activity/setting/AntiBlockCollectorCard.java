@@ -16,6 +16,7 @@ import android.widget.TextView;
 import com.forfan.bigbang.BuildConfig;
 import com.forfan.bigbang.baseCard.AbsCard;
 import com.forfan.bigbang.component.activity.DonateActivity;
+import com.forfan.bigbang.component.activity.vault.ClipboardSettingsDialog;
 import com.forfan.bigbang.component.activity.vault.TextVaultActivity;
 import com.forfan.bigbang.shizuku.ShizukuBridge;
 import com.forfan.bigbang.util.ArcTipViewController;
@@ -78,22 +79,22 @@ public class AntiBlockCollectorCard extends AbsCard {
         String shizuku = ShizukuBridge.isPermissionGranted() ? "Shizuku 已就绪" : "支持免 Root Shizuku";
         TextView desc = new TextView(context);
         desc.setText("内置 PaddleOCR " + BuildConfig.OCR_MODEL_TIER
-                + "（50语言）+ Jieba 35万词离线炸词，支持定格零偏移视觉选框、无缝连续滚动识图与自动归档导出。\n"
+                + "（50语言）+ Jieba 35万词离线炸词 · 支持全系统文字/图片/文件剪贴板历史、输入框双击极速粘贴与炸词回填。\n"
                 + "作者：解江磊  |  " + shizuku + "  |  历史 " + count + " 条");
         desc.setTextColor(Color.parseColor("#DDE8FF"));
-        desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
         desc.setLineSpacing(dp(2), 1.0f);
         LinearLayout.LayoutParams descLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         descLp.topMargin = dp(8);
         container.addView(desc, descLp);
 
-        LinearLayout btnRow = new LinearLayout(context);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+        LinearLayout btnRow1 = new LinearLayout(context);
+        btnRow1.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams row1Lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rowLp.topMargin = dp(12);
-        btnRow.setLayoutParams(rowLp);
+        row1Lp.topMargin = dp(12);
+        btnRow1.setLayoutParams(row1Lp);
 
         Button btnLaunch = makeBtn(context, "开启悬浮球", "#00BFA5", false);
         btnLaunch.setOnClickListener(v -> {
@@ -118,22 +119,35 @@ public class AntiBlockCollectorCard extends AbsCard {
             ArcTipViewController.getInstance().ensureVisibleAndEnabled();
         });
 
-        Button btnOpenVault = makeBtn(context, "历史 / 导出", "#3949AB", false);
+        Button btnOpenVault = makeBtn(context, "超级历史 / 搜索", "#3949AB", true);
         btnOpenVault.setOnClickListener(v -> {
             Intent intent = new Intent(context, TextVaultActivity.class);
             context.startActivity(intent);
         });
 
-        Button btnDonate = makeBtn(context, "加鸡腿", "#FF6D00", true);
+        btnRow1.addView(btnLaunch);
+        btnRow1.addView(btnOpenVault);
+        container.addView(btnRow1);
+
+        LinearLayout btnRow2 = new LinearLayout(context);
+        btnRow2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams row2Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        row2Lp.topMargin = dp(8);
+        btnRow2.setLayoutParams(row2Lp);
+
+        Button btnClipSettings = makeBtn(context, "剪贴板与双击设置", "#5E35B1", false);
+        btnClipSettings.setOnClickListener(v -> ClipboardSettingsDialog.show(context, null));
+
+        Button btnDonate = makeBtn(context, "给作者加鸡腿", "#FF6D00", true);
         btnDonate.setOnClickListener(v -> {
             Intent intent = new Intent(context, DonateActivity.class);
             context.startActivity(intent);
         });
 
-        btnRow.addView(btnLaunch);
-        btnRow.addView(btnOpenVault);
-        btnRow.addView(btnDonate);
-        container.addView(btnRow);
+        btnRow2.addView(btnClipSettings);
+        btnRow2.addView(btnDonate);
+        container.addView(btnRow2);
     }
 
     private void openOverlaySettings(Context context) {

@@ -184,4 +184,17 @@ public class ConstantUtil {
     public static final String VAULT_STOP_ANY_COLLECTION_BROADCAST = "com.xjl.bigbangplus.VAULT_STOP_ANY_COLLECTION";
     public static final String UNIVERSAL_COPY_OCR_BOXES_BROADCAST = "com.xjl.bigbangplus.UNIVERSAL_COPY_OCR_BOXES";
     public static final String OCR_ENGINE_PREF = "ocr_engine_pref";
+
+    // 万能分词 v2.0 专业剪贴板历史 & 输入框双击快贴配置
+    public static final String VAULT_CLIPBOARD_CAPTURE = "vault_clipboard_capture";
+    public static final String VAULT_CAPTURE_MEDIA_FILES = "vault_capture_media_files";
+    public static final String VAULT_INPUT_DOUBLE_TAP_ENABLED = "vault_input_double_tap_enabled";
+    public static final String VAULT_INPUT_DOUBLE_TAP_INTERVAL = "vault_input_double_tap_interval";
+    public static final String VAULT_MAX_HISTORY_COUNT = "vault_max_history_count";
+    public static final int DEFAULT_INPUT_DOUBLE_TAP_INTERVAL = 400;
+    public static final int DEFAULT_MAX_HISTORY_COUNT = 300;
+    public static final String VAULT_PASTE_TO_INPUT_BROADCAST = "com.xjl.bigbangplus.VAULT_PASTE_TO_INPUT";
+    public static final String EXTRA_PASTE_TEXT = "paste_text";
+    public static final String EXTRA_PASTE_ENTRY_ID = "paste_entry_id";
+    public static final String VAULT_SYNC_CLIPBOARD_BROADCAST = "com.xjl.bigbangplus.VAULT_SYNC_CLIPBOARD";
 }

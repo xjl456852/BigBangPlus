@@ -23,6 +23,7 @@ import com.forfan.bigbang.util.LogUtil;
 import com.forfan.bigbang.util.NotificationHelper;
 import com.forfan.bigbang.util.ToastUtil;
 import com.forfan.bigbang.util.UrlCountUtil;
+import com.forfan.bigbang.vault.TextVaultManager;
 import com.shang.commonjar.contentProvider.Global;
 import com.shang.commonjar.contentProvider.SPHelper;
 
@@ -123,6 +124,11 @@ public final class ListenClipboardService extends Service {
     }
 
     private void performClipboardCheck() {
+        if (TextVaultManager.isClipboardCaptureEnabled()) {
+            final Context appCtx = getApplicationContext();
+            new Thread(() -> TextVaultManager.getInstance(appCtx).capturePrimaryClip(appCtx, ""),
+                    "BigBang-ClipSync").start();
+        }
         CharSequence content = mClipboardWatcher.getText();
         if (TextUtils.isEmpty(content)) {
             return;

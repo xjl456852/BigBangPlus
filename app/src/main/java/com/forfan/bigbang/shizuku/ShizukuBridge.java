@@ -230,13 +230,15 @@ public final class ShizukuBridge {
         }
         try {
             String pkg = context.getPackageName();
-            // 1. Unlock Android 13-17 "Restricted Settings" & grant Overlay permission (both package & uid ops)
+            // 1. Unlock Android 13-17 "Restricted Settings", Overlay, and Background Clipboard Read (both package & uid ops)
             try {
                 runShellForText(
                         "appops set " + pkg + " ACCESS_RESTRICTED_SETTINGS allow >/dev/null 2>&1 || true; "
                                 + "appops set --uid " + pkg + " ACCESS_RESTRICTED_SETTINGS allow >/dev/null 2>&1 || true; "
                                 + "appops set " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true; "
-                                + "appops set --uid " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true");
+                                + "appops set --uid " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true; "
+                                + "appops set " + pkg + " READ_CLIPBOARD_IN_BACKGROUND allow >/dev/null 2>&1 || true; "
+                                + "appops set --uid " + pkg + " READ_CLIPBOARD_IN_BACKGROUND allow >/dev/null 2>&1 || true");
             } catch (Throwable ignored) {
             }
             // 2. Enable (or force-rebind if already listed but unbound) AccessibilityService cleanly
@@ -292,7 +294,9 @@ public final class ShizukuBridge {
                     "appops set " + pkg + " ACCESS_RESTRICTED_SETTINGS allow >/dev/null 2>&1 || true; "
                             + "appops set --uid " + pkg + " ACCESS_RESTRICTED_SETTINGS allow >/dev/null 2>&1 || true; "
                             + "appops set " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true; "
-                            + "appops set --uid " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true");
+                            + "appops set --uid " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true; "
+                            + "appops set " + pkg + " READ_CLIPBOARD_IN_BACKGROUND allow >/dev/null 2>&1 || true; "
+                            + "appops set --uid " + pkg + " READ_CLIPBOARD_IN_BACKGROUND allow >/dev/null 2>&1 || true");
             return true;
         } catch (Throwable e) {
             return false;
