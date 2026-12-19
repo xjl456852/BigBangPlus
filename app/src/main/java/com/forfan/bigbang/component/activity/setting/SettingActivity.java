@@ -5,6 +5,8 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
@@ -31,15 +33,28 @@ import com.shang.utils.StatusBarCompat;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
-
-import rx.Observable;
-import rx.android.schedulers.AndroidSchedulers;
 
 public class SettingActivity extends BaseActivity {
 
     private static final String TAG = "SettingActivity";
     private static final int REQ_POST_NOTIFICATIONS = 1001;
+
+    private final Handler mUiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable mShowIntroCardRunnable = () -> {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        try {
+            boolean hadEnterIntro = SPHelper.getBoolean(ConstantUtil.HAD_ENTER_INTRO, false);
+            if (!hadEnterIntro) {
+                ViewStub viewStub = findViewById(R.id.intro_card);
+                if (viewStub != null) {
+                    viewStub.inflate();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    };
 
     private Toolbar toolbar;
     private ViewPager viewPager;
@@ -59,25 +74,18 @@ public class SettingActivity extends BaseActivity {
         initViewPager();
         initIndiator();
 
-        Observable.timer(2, TimeUnit.SECONDS)
-                .observeOn(AndroidSchedulers.mainThread())
-                .subscribe(aLong -> {
-                    if (isFinishing() || isDestroyed()) {
-                        return;
-                    }
-                    boolean hadEnterIntro = SPHelper.getBoolean(ConstantUtil.HAD_ENTER_INTRO, false);
-                    if (!hadEnterIntro) {
-                        ViewStub viewStub = findViewById(R.id.intro_card);
-                        if (viewStub != null) {
-                            viewStub.inflate();
-                        }
-                    }
-                }, Throwable::printStackTrace);
+        mUiHandler.postDelayed(mShowIntroCardRunnable, 2000L);
 
         requestModernPermissions();
 
         int openTimes = SPHelper.getInt(ConstantUtil.SETTING_OPEN_TIMES, 0);
         SPHelper.save(ConstantUtil.SETTING_OPEN_TIMES, openTimes + 1);
+    }
+
+    @Override
+    protected void onDestroy() {
+        mUiHandler.removeCallbacksAndMessages(null);
+        super.onDestroy();
     }
 
     private static long sLastAutoHealMs = 0L;
@@ -86,10 +94,10 @@ public class SettingActivity extends BaseActivity {
     protected void onResume() {
         super.onResume();
         if (SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)
-                && Settings.canDrawOverlays(this)) {
-            ArcTipViewController.getInstance().show();
+                && (Settings.canDrawOverlays(this) || BigBangMonitorService.isServiceRunning())) {
+            ArcTipViewController.getInstance().ensureAttachedAndVisible();
         }
-        // Auto-heal AccessibilityService via Shizuku if Android disconnected it after update/crash
+        // Auto-heal AccessibilityService via Root/Shizuku if Android disconnected it after update/crash
         if (!BigBangMonitorService.isServiceRunning()
                 && ShizukuBridge.isPermissionGranted()
                 && (System.currentTimeMillis() - sLastAutoHealMs) > 10_000L) {
@@ -97,7 +105,11 @@ public class SettingActivity extends BaseActivity {
             new Thread(() -> {
                 boolean ok = ShizukuBridge.enableAccessibilityViaShizuku(getApplicationContext());
                 if (ok) {
-                    runOnUiThread(() -> ToastUtil.show("已通过 Shizuku 自动恢复无障碍与双击历史服务"));
+                    runOnUiThread(() -> {
+                        if (!isFinishing() && !isDestroyed()) {
+                            ToastUtil.show("已通过 Root/Shizuku 自动恢复无障碍服务");
+                        }
+                    });
                 }
             }, "BigBang-AutoHeal").start();
         }

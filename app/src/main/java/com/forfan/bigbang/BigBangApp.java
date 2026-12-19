@@ -54,13 +54,30 @@ public class BigBangApp extends Application {
                 StringWriter sw = new StringWriter();
                 sw.append("Time: ")
                         .append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(new Date()))
+                        .append(" | Ver: ").append(BuildConfig.VERSION_NAME)
+                        .append(" (").append(String.valueOf(BuildConfig.VERSION_CODE)).append(")")
+                        .append(" | API: ").append(String.valueOf(android.os.Build.VERSION.SDK_INT))
                         .append("\nThread: ").append(thread != null ? thread.getName() : "unknown")
                         .append("\n");
                 if (throwable != null) {
                     throwable.printStackTrace(new PrintWriter(sw));
                 }
+                String fresh = sw.toString();
+                String prevLog = "";
+                if (f.exists() && f.length() > 0 && f.length() < 8192) {
+                    try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) {
+                        byte[] buf = new byte[(int) f.length()];
+                        int n = fis.read(buf);
+                        if (n > 0) prevLog = new String(buf, 0, n, StandardCharsets.UTF_8);
+                    } catch (Throwable ignored2) {
+                    }
+                }
+                String combined = prevLog.isEmpty() ? fresh : (fresh + "\n---------- 上一条记录 ----------\n" + prevLog);
+                if (combined.length() > 14000) {
+                    combined = combined.substring(0, 14000);
+                }
                 try (FileOutputStream fos = new FileOutputStream(f)) {
-                    fos.write(sw.toString().getBytes(StandardCharsets.UTF_8));
+                    fos.write(combined.getBytes(StandardCharsets.UTF_8));
                     fos.flush();
                 }
             } catch (Throwable ignored) {

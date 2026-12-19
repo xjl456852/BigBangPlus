@@ -150,7 +150,6 @@ public class QuickVaultOverlayController {
             return;
         }
         dismissInternal();
-        ImeQuickPillController.getInstance().hideTemporarily();
         mSourcePackage = sourcePackage == null ? "" : sourcePackage;
         mCurrentCategory = TextVaultManager.CAT_ALL;
         mCurrentQuery = "";
@@ -915,8 +914,13 @@ public class QuickVaultOverlayController {
         if (mOverlayRoot != null) {
             try {
                 WindowManager wm = mAttachedWm != null ? mAttachedWm : mWindowManager;
-                wm.removeView(mOverlayRoot);
+                wm.removeViewImmediate(mOverlayRoot);
             } catch (Throwable ignored) {
+                try {
+                    WindowManager wm = mAttachedWm != null ? mAttachedWm : mWindowManager;
+                    wm.removeView(mOverlayRoot);
+                } catch (Throwable ignored2) {
+                }
             }
             mOverlayRoot = null;
             mAttachedWm = null;

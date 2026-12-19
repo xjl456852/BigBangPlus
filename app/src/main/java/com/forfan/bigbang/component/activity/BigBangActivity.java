@@ -398,7 +398,9 @@ public class BigBangActivity extends BaseActivity {
                     if (!pasteBack) {
                         ToastUtil.show("已复制并存入历史");
                     }
-                    finish();
+                    if (!isFinishing() && !isDestroyed()) {
+                        finish();
+                    }
                     if (pasteBack) {
                         new Handler(Looper.getMainLooper()).postDelayed(() -> {
                             Intent pasteIntent = new Intent(ConstantUtil.VAULT_PASTE_TO_INPUT_BROADCAST);
@@ -526,8 +528,9 @@ public class BigBangActivity extends BaseActivity {
                 .subscribeOn(Schedulers.io())
                 .observeOn(AndroidSchedulers.mainThread())
                 .subscribe(recommendInfo -> {
+                    if (isFinishing() || isDestroyed()) return;
                     List<String> transes = recommendInfo.getTranslation();
-                    if (transes.size() > 0) {
+                    if (transes != null && transes.size() > 0 && transResult != null) {
                         String trans = transes.get(0);
                         transResult.setText(trans);
                     }

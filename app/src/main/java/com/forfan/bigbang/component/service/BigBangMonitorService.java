@@ -53,7 +53,6 @@ import com.forfan.bigbang.util.NotificationHelper;
 import com.forfan.bigbang.util.ToastUtil;
 import com.forfan.bigbang.util.UrlCountUtil;
 import com.forfan.bigbang.util.XposedEnableUtil;
-import com.forfan.bigbang.vault.ImeQuickPillController;
 import com.forfan.bigbang.vault.QuickVaultOverlayController;
 import com.forfan.bigbang.vault.TextVaultManager;
 import com.shang.commonjar.contentProvider.SPHelper;
@@ -226,7 +225,7 @@ public class BigBangMonitorService extends AccessibilityService {
     private int mLastInputTextLen = -1;
     private long mLastTextChangedMs = 0L;
     private int mLastSelectionIndex = -1;
-    private final Runnable mDebouncedSyncImePill = this::syncImeQuickPillState;
+    private long mLastSidebarHealCheckMs = 0L;
 
     String back;
     String home;
@@ -314,7 +313,6 @@ public class BigBangMonitorService extends AccessibilityService {
                             | AccessibilityEvent.TYPE_VIEW_LONG_CLICKED
                             | AccessibilityEvent.TYPE_VIEW_FOCUSED
                             | AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
-                            | AccessibilityEvent.TYPE_WINDOWS_CHANGED
                             | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                             | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
                             | AccessibilityEvent.TYPE_VIEW_SCROLLED;
@@ -325,7 +323,6 @@ public class BigBangMonitorService extends AccessibilityService {
                             | AccessibilityEvent.TYPE_VIEW_LONG_CLICKED
                             | AccessibilityEvent.TYPE_VIEW_FOCUSED
                             | AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
-                            | AccessibilityEvent.TYPE_WINDOWS_CHANGED
                             | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
             info.notificationTimeout = 25;
         }
@@ -346,13 +343,13 @@ public class BigBangMonitorService extends AccessibilityService {
         mManualOcrStopRequested = true;
         mScrollSessionSeq.incrementAndGet();
         ArcTipViewController.getInstance().removeActionListener(actionListener);
-        // Do NOT remove the floating ball in onDestroy() if user has floating ball enabled —
-        // prevents the floating ball from mysteriously vanishing if Android restarts AccessibilityService!
+        // Do NOT remove the floating sidebar in onDestroy() if user has floating ball enabled —
+        // synchronously migrate from TYPE_ACCESSIBILITY_OVERLAY back to TYPE_APPLICATION_OVERLAY
+        // so the sidebar NEVER vanishes when Android restarts AccessibilityService!
         if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
             ArcTipViewController.getInstance().remove();
         } else {
-            // Gracefully downgrade floating sidebar back to TYPE_APPLICATION_OVERLAY if Accessibility stops
-            ArcTipViewController.getInstance().refreshOverlayWindowType();
+            ArcTipViewController.getInstance().downgradeToAppOverlayNow();
         }
         OfflineOcrEngine.release();
         try {
@@ -366,7 +363,6 @@ public class BigBangMonitorService extends AccessibilityService {
             }
         }
         mLastEditableNode = null;
-        ImeQuickPillController.getInstance().hideTemporarily();
         if (handler != null) {
             handler.removeCallbacksAndMessages(null);
         }
@@ -426,7 +422,6 @@ public class BigBangMonitorService extends AccessibilityService {
         super.onConfigurationChanged(newConfig);
         try {
             ArcTipViewController.getInstance().onScreenOrientationChanged();
-            ImeQuickPillController.getInstance().hideTemporarily();
         } catch (Throwable ignored) {
         }
     }
@@ -472,28 +467,14 @@ public class BigBangMonitorService extends AccessibilityService {
             return;
         }
 
-        if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
-            if (isRun) {
-                scheduleSyncImeQuickPillState();
-            }
-            return;
-        }
-
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             mWindowClassName = event.getClassName();
             String newPkg = event.getPackageName() == null ? "" : event.getPackageName().toString();
-            if (!newPkg.equals(mCurrentPackage)) {
+            boolean pkgChanged = !newPkg.equals(mCurrentPackage);
+            if (pkgChanged) {
                 mCurrentPackage = newPkg;
                 Integer selectType = selections != null ? selections.get(mCurrentPackage) : null;
                 mCurrentType = selectType == null ? TYPE_VIEW_NONE : (selectType + 1);
-                // Event-driven float whitelist update (replaces old 4s polling!)
-                if (showFloatView && isRun && !ArcTipViewController.getInstance().isCollecting()) {
-                    if (floatWhiteList != null && floatWhiteList.contains(mCurrentPackage)) {
-                        ArcTipViewController.getInstance().remove();
-                    } else if (ArcTipViewController.getInstance().isRemoved()) {
-                        ArcTipViewController.getInstance().show();
-                    }
-                }
                 // 🛡️ Anti-Clipboard-Hijack Shield: if user just copied from an anti-copy app that
                 // secretly overwrote the clipboard with fake text, restore the REAL text on app switch!
                 final String switchedPkg = newPkg;
@@ -512,8 +493,23 @@ public class BigBangMonitorService extends AccessibilityService {
                     }), 180);
                 }
             }
-            if (isRun) {
-                scheduleSyncImeQuickPillState();
+            // Event-driven 0%-idle-battery sidebar whitelist & self-healing watchdog:
+            // Verifies the sidebar is genuinely attached & visible on window switches (auto-recovers if Android detached it!)
+            if (showFloatView && isRun && !ArcTipViewController.getInstance().isCollecting()) {
+                if (floatWhiteList != null && floatWhiteList.contains(mCurrentPackage)) {
+                    if (!ArcTipViewController.getInstance().isRemoved()) {
+                        ArcTipViewController.getInstance().remove();
+                    }
+                } else {
+                    long nowHeal = SystemClock.elapsedRealtime();
+                    if (pkgChanged || (nowHeal - mLastSidebarHealCheckMs) > 1200L) {
+                        mLastSidebarHealCheckMs = nowHeal;
+                        if (!ArcTipViewController.getInstance().isTemporarilyHidden()
+                                && !ArcTipViewController.getInstance().isReallyVisible()) {
+                            ArcTipViewController.getInstance().ensureAttachedAndVisible();
+                        }
+                    }
+                }
             }
             return;
         }
@@ -524,9 +520,6 @@ public class BigBangMonitorService extends AccessibilityService {
         if (type == AccessibilityEvent.TYPE_VIEW_FOCUSED
                 || type == TYPE_VIEW_CLICKED
                 || type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
-            if (type == AccessibilityEvent.TYPE_VIEW_FOCUSED) {
-                scheduleSyncImeQuickPillState();
-            }
             if (handleInputBoxEvent(event, type)) {
                 return;
             }
@@ -549,53 +542,6 @@ public class BigBangMonitorService extends AccessibilityService {
             } catch (Throwable ignored) {
             }
         });
-    }
-
-    private void scheduleSyncImeQuickPillState() {
-        if (handler == null || ImeQuickPillController.getInstance().isDragging()) return;
-        handler.removeCallbacks(mDebouncedSyncImePill);
-        handler.postDelayed(mDebouncedSyncImePill, 140);
-    }
-
-    private void syncImeQuickPillState() {
-        try {
-            if (ImeQuickPillController.getInstance().isDragging()) {
-                return;
-            }
-            if (mContinuousCollecting || mAutoScrolling || mManualOcrCollecting
-                    || QuickVaultOverlayController.getInstance().isShowing()) {
-                ImeQuickPillController.getInstance().onImeStateChanged(false, 0, mCurrentPackage);
-                return;
-            }
-            boolean imeVisible = false;
-            int imeTop = 0;
-            String activeAppPkg = mCurrentPackage;
-            List<AccessibilityWindowInfo> windows = getWindows();
-            if (windows != null) {
-                Rect r = new Rect();
-                for (AccessibilityWindowInfo w : windows) {
-                    if (w == null) continue;
-                    int wt = w.getType();
-                    if (wt == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
-                        w.getBoundsInScreen(r);
-                        if (!r.isEmpty() && r.height() > 120) {
-                            imeVisible = true;
-                            imeTop = r.top;
-                        }
-                    } else if (wt == AccessibilityWindowInfo.TYPE_APPLICATION && w.isActive()) {
-                        try {
-                            AccessibilityNodeInfo root = w.getRoot();
-                            if (root != null && root.getPackageName() != null) {
-                                activeAppPkg = root.getPackageName().toString();
-                            }
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                }
-            }
-            ImeQuickPillController.getInstance().onImeStateChanged(imeVisible, imeTop, activeAppPkg);
-        } catch (Throwable ignored) {
-        }
     }
 
     private boolean handleInputBoxEvent(AccessibilityEvent event, int type) {
@@ -690,7 +636,6 @@ public class BigBangMonitorService extends AccessibilityService {
             mLastInputTapMs = 0L;
             mLastSelectionIndex = -1;
             captureSystemClipboardAsync();
-            ImeQuickPillController.getInstance().hideTemporarily();
             QuickVaultOverlayController.getInstance().show(evPkg);
             return true;
         }
@@ -970,11 +915,10 @@ public class BigBangMonitorService extends AccessibilityService {
 
             if (pasted) {
                 ToastUtil.show(finalIsMedia ? "已粘贴到输入框" : "已粘贴（" + (finalText == null ? 0 : finalText.length()) + " 字）");
-                handler.postDelayed(this::syncImeQuickPillState, 450);
                 return;
             }
 
-            // Tier 3: Shizuku hardware KEYCODE_PASTE (279) — penetrates WeChat CustomTextView/WebView/Flutter/anti-a11y inputs!
+            // Tier 3: Root/Shizuku hardware KEYCODE_PASTE (279) — penetrates WeChat CustomTextView/WebView/Flutter/anti-a11y inputs!
             if (ShizukuBridge.isPermissionGranted()) {
                 mClipboardIoExecutor.execute(() -> {
                     String out = null;
@@ -983,14 +927,10 @@ public class BigBangMonitorService extends AccessibilityService {
                     } catch (Throwable ignored) {
                     }
                     final boolean ok = out != null;
-                    handler.post(() -> {
-                        ToastUtil.show(ok ? "已通过极速通道粘贴到输入框" : "已复制到剪贴板，请长按输入框粘贴");
-                        handler.postDelayed(this::syncImeQuickPillState, 450);
-                    });
+                    handler.post(() -> ToastUtil.show(ok ? "已通过极速通道粘贴到输入框" : "已复制到剪贴板，请长按输入框粘贴"));
                 });
             } else {
                 ToastUtil.show("已复制到剪贴板，请长按输入框粘贴");
-                handler.postDelayed(this::syncImeQuickPillState, 450);
             }
         }, 230);
     }

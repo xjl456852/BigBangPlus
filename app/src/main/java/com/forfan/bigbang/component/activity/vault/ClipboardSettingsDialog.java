@@ -58,16 +58,9 @@ public final class ClipboardSettingsDialog {
         // 3. Input-box rapid double-tap popup toggle
         SwitchCompat swDoubleTap = addToggleRow(context, root,
                 "任意输入框快速双击弹出历史窗口",
-                "在微信/浏览器/备忘录等输入框连点两下，秒弹历史搜索与直接粘贴/原位炸词粘贴",
+                "在微信/浏览器/备忘录等输入框连点两下，秒弹历史搜索与直接粘贴/原位炸词粘贴（也可长按侧边悬浮球「历史」随时弹出）",
                 TextVaultManager.isInputDoubleTapEnabled(),
                 checked -> SPHelper.save(ConstantUtil.VAULT_INPUT_DOUBLE_TAP_ENABLED, checked));
-
-        // 3b. IME Companion Floating Quick Pill (100% immune to WeChat/custom/offline input boxes!)
-        SwitchCompat swImePill = addToggleRow(context, root,
-                "键盘弹出时显示「📋 历史」悬浮捷径（强烈推荐）",
-                "攻克微信「可按住转文字」及自绘/离线/加密输入框屏蔽双击问题：键盘弹出自动浮现，收起自动隐藏，可上下拖动",
-                TextVaultManager.isImeQuickPillEnabled(),
-                checked -> SPHelper.save(ConstantUtil.VAULT_IME_QUICK_PILL_ENABLED, checked));
 
         // 4. Double-tap speed interval slider (150ms ~ 800ms)
         int curInterval = TextVaultManager.getInputDoubleTapIntervalMs();
@@ -218,7 +211,7 @@ public final class ClipboardSettingsDialog {
         root.addView(tvDiag, diagLp);
 
         Button btnShizukuClip = new Button(context);
-        btnShizukuClip.setText("通过 Shizuku 一键恢复无障碍与后台剪贴板监听");
+        btnShizukuClip.setText("通过 Root / Shizuku 一键恢复无障碍与后台剪贴板监听");
         btnShizukuClip.setTextColor(Color.WHITE);
         btnShizukuClip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         btnShizukuClip.setAllCaps(false);
@@ -230,13 +223,14 @@ public final class ClipboardSettingsDialog {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(context, 40));
         shLp.topMargin = dp(context, 14);
         btnShizukuClip.setOnClickListener(v -> {
-            if (!ShizukuBridge.isPermissionGranted()) {
-                ToastUtil.show("请先在「历史 / 导出」中心授权 Shizuku");
-                return;
-            }
             new Thread(() -> {
+                ShizukuBridge.invalidateRootCache();
+                if (!ShizukuBridge.checkRootSync() && !ShizukuBridge.isPermissionGranted()) {
+                    ToastUtil.show("请先在 SukiSU 授予 Root 或在「功能」中授权 Shizuku");
+                    return;
+                }
                 boolean ok = ShizukuBridge.enableAccessibilityViaShizuku(context);
-                ToastUtil.show(ok ? "已通过 Shizuku 解锁后台剪贴板监听 + 无障碍服务！" : "Shizuku 执行失败");
+                ToastUtil.show(ok ? "已通过 Root/Shizuku 解锁后台剪贴板监听 + 无障碍服务！" : "执行失败，请检查 Root/Shizuku 状态");
             }).start();
         });
         root.addView(btnShizukuClip, shLp);
@@ -245,7 +239,6 @@ public final class ClipboardSettingsDialog {
         swClip.getId();
         swMedia.getId();
         swDoubleTap.getId();
-        swImePill.getId();
 
         new AlertDialog.Builder(context)
                 .setTitle("⚙️ 专业剪贴板与历史设置")

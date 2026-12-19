@@ -115,7 +115,15 @@ public final class ListenClipboardService extends Service {
             mClipboardWatcher.removePrimaryClipChangedListener(mOnPrimaryClipChangedListener);
         }
         ArcTipViewController.getInstance().removeActionListener(actionListener);
-        ArcTipViewController.getInstance().remove();
+        // NEVER remove the user's floating sidebar when Android stops an idle background service!
+        // Sidebar lifecycle is owned by ArcTipViewController + BigBangMonitorService.
+        if (handler != null) {
+            handler.removeCallbacksAndMessages(null);
+        }
+        try {
+            mClipSyncExecutor.shutdownNow();
+        } catch (Throwable ignored) {
+        }
         super.onDestroy();
     }
 
@@ -224,7 +232,7 @@ public final class ListenClipboardService extends Service {
         isRun = SPHelper.getBoolean(ConstantUtil.TOTAL_SWITCH, true);
         showFloatView = SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false);
         if (showFloatView) {
-            ArcTipViewController.getInstance().show();
+            ArcTipViewController.getInstance().ensureAttachedAndVisible();
         } else {
             ArcTipViewController.getInstance().remove();
         }

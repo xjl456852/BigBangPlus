@@ -244,14 +244,6 @@ public class TextVaultManager {
         }
     }
 
-    public static boolean isImeQuickPillEnabled() {
-        try {
-            return SPHelper.getBoolean(ConstantUtil.VAULT_IME_QUICK_PILL_ENABLED, true);
-        } catch (Throwable ignored) {
-            return true;
-        }
-    }
-
     public static int getInputDoubleTapIntervalMs() {
         try {
             int val = SPHelper.getInt(ConstantUtil.VAULT_INPUT_DOUBLE_TAP_INTERVAL,

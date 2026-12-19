@@ -58,6 +58,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Unified Sleek Floating Ball & Arc Menu Controller (v3.4.0).
@@ -144,6 +145,22 @@ public class ArcTipViewController implements View.OnTouchListener {
 
     private final Handler mainHandler;
     private WindowManager.LayoutParams layoutParams;
+    private WindowManager.LayoutParams mArcLayoutParams;
+    private final AtomicInteger mOverlaySeq = new AtomicInteger(0);
+    private volatile boolean mTemporarilyHidden = false;
+    private final Runnable mTempUnhideFailsafe = () -> {
+        mTemporarilyHidden = false;
+        synchronized (ArcTipViewController.this) {
+            if (!this.isRemoved && iconFloatView != null && iconFloatView.isAttachedToWindow()) {
+                iconFloatView.setVisibility(View.VISIBLE);
+                iconFloatView.setAlpha(mIsCollecting ? 0.95f : mCurrentIconAlpha);
+                iconFloatView.setScaleX(1f);
+                iconFloatView.setScaleY(1f);
+            } else if (SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
+                ensureAttachedAndVisible();
+            }
+        }
+    };
     private float mTouchStartX, mTouchStartY;
     private int rotation;
     private boolean isMovingToEdge = false;
@@ -543,14 +560,141 @@ public class ArcTipViewController implements View.OnTouchListener {
                 || (acrFloatView != null && acrFloatView.isAttachedToWindow());
     }
 
+    public boolean isTemporarilyHidden() {
+        return mTemporarilyHidden;
+    }
+
+    /**
+     * Strict ground-truth check verifying the sidebar or arc menu is genuinely attached and visible on screen
+     * (catches silent Android 17 window teardown, invisible stuck states, or zero-alpha glitches).
+     */
+    public boolean isReallyVisible() {
+        if (isRemoved) return false;
+        boolean iconOk = iconFloatView != null
+                && iconFloatView.isAttachedToWindow()
+                && iconFloatView.getVisibility() == View.VISIBLE
+                && iconFloatView.getAlpha() > 0.05f
+                && iconFloatView.getScaleX() > 0.5f;
+        boolean arcOk = acrFloatView != null
+                && acrFloatView.isAttachedToWindow()
+                && acrFloatView.getVisibility() == View.VISIBLE;
+        return iconOk || arcOk;
+    }
+
+    /**
+     * Lightweight, zero-overhead self-healing entry point: re-attaches or restores visibility immediately
+     * if the floating sidebar should be visible but was silently detached or hidden.
+     */
+    public void ensureAttachedAndVisible() {
+        if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
+            return;
+        }
+        if (mTemporarilyHidden) {
+            return;
+        }
+        if (!Settings.canDrawOverlays(mContext) && !BigBangMonitorService.isServiceRunning()) {
+            return;
+        }
+        if (isReallyVisible()) {
+            return;
+        }
+        mainHandler.post(() -> {
+            synchronized (ArcTipViewController.this) {
+                if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false) || mTemporarilyHidden) {
+                    return;
+                }
+                if (isReallyVisible()) {
+                    return;
+                }
+                isMoving = false;
+                isMovingToEdge = false;
+                isLongPressed = false;
+                isTempAdd = false;
+                mainHandler.removeCallbacks(longPressRunnable);
+                mainHandler.removeCallbacks(removeViewRunnanble);
+                mainHandler.removeCallbacks(showViewRunnable);
+                isRemoved = false;
+                showFloatImageView();
+            }
+        });
+    }
+
+    /**
+     * Synchronously migrates the sidebar from TYPE_ACCESSIBILITY_OVERLAY back to TYPE_APPLICATION_OVERLAY
+     * during BigBangMonitorService.onDestroy() so the sidebar NEVER vanishes if Accessibility restarts.
+     */
+    public void downgradeToAppOverlayNow() {
+        if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
+            remove();
+            return;
+        }
+        Runnable task = () -> {
+            synchronized (ArcTipViewController.this) {
+                if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
+                    return;
+                }
+                if (!Settings.canDrawOverlays(mContext)) {
+                    removeAllView();
+                    isRemoved = true;
+                    return;
+                }
+                mOverlaySeq.incrementAndGet();
+                mainHandler.removeMessages(HIDETOEDGE);
+                mainHandler.removeMessages(MOVETOEDGE);
+                mainHandler.removeCallbacks(longPressRunnable);
+                isMoving = false;
+                isMovingToEdge = false;
+                isLongPressed = false;
+                removeAllView();
+                try {
+                    refreshScreenSize();
+                    int targetPx = mIsCollecting ? ViewUtil.dp2px(58) : ViewUtil.dp2px(MIN_LENGTH);
+                    reuseSavedWindowMangerPosition(targetPx, targetPx);
+                    mIsHiddenToEdge = false;
+                    applyEdgeDockedGravity(layoutParams, mDockedLeft,
+                            mSavedBallY >= 0 ? mSavedBallY : layoutParams.y, targetPx);
+                    if (!mIsCollecting) {
+                        applyFullBallDrawableLocked();
+                    }
+                    iconFloatView.setAlpha(mIsCollecting ? 0.95f : mCurrentIconAlpha);
+                    iconFloatView.setScaleX(1f);
+                    iconFloatView.setScaleY(1f);
+                    iconFloatView.setOnTouchListener(ArcTipViewController.this);
+                    iconFloatView.setVisibility(mTemporarilyHidden ? View.INVISIBLE : View.VISIBLE);
+                    applyIconOrStopPillUi();
+                    if (addOverlayViewCompat(iconFloatView, layoutParams, true, false)) {
+                        isRemoved = false;
+                        isShowIcon = true;
+                        if (!mIsCollecting) {
+                            mainHandler.sendEmptyMessageDelayed(HIDETOEDGE, 2200);
+                        }
+                    } else {
+                        isRemoved = true;
+                        isShowIcon = false;
+                    }
+                } catch (Throwable e) {
+                    isRemoved = true;
+                    isShowIcon = false;
+                }
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            mainHandler.post(task);
+        }
+    }
+
     /**
      * Unconditionally re-attaches the floating ball to WindowManager if not currently attached.
      */
     public synchronized void forceAttachAndShow() {
-        if (!Settings.canDrawOverlays(mContext)) {
+        if (!Settings.canDrawOverlays(mContext) && !BigBangMonitorService.isServiceRunning()) {
             isRemoved = true;
             return;
         }
+        mTemporarilyHidden = false;
+        mainHandler.removeCallbacks(mTempUnhideFailsafe);
         isRemoved = false;
         showFloatImageView();
     }
@@ -572,12 +716,27 @@ public class ArcTipViewController implements View.OnTouchListener {
     }
 
     /**
-     * Temporarily hides or restores the floating overlay (used around silent OCR screenshots).
+     * Temporarily hides or restores the floating overlay (used around silent OCR screenshots),
+     * backed by a 3.5-second failsafe so the sidebar can NEVER get stuck invisible.
      */
     public void setTemporarilyHidden(final boolean hidden) {
+        mTemporarilyHidden = hidden;
+        mainHandler.removeCallbacks(mTempUnhideFailsafe);
+        if (hidden) {
+            mainHandler.postDelayed(mTempUnhideFailsafe, 3500L);
+        }
         mainHandler.post(() -> {
-            if (iconFloatView != null && !isRemoved) {
-                iconFloatView.setVisibility(hidden ? View.INVISIBLE : View.VISIBLE);
+            synchronized (ArcTipViewController.this) {
+                if (iconFloatView != null && !isRemoved && iconFloatView.isAttachedToWindow()) {
+                    iconFloatView.setVisibility(hidden ? View.INVISIBLE : View.VISIBLE);
+                    if (!hidden) {
+                        iconFloatView.setAlpha(mIsCollecting ? 0.95f : mCurrentIconAlpha);
+                        iconFloatView.setScaleX(1f);
+                        iconFloatView.setScaleY(1f);
+                    }
+                } else if (!hidden && SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
+                    ensureAttachedAndVisible();
+                }
             }
         });
     }
@@ -624,42 +783,143 @@ public class ArcTipViewController implements View.OnTouchListener {
      */
     public void refreshOverlayWindowType() {
         mainHandler.post(() -> {
-            if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
-                return;
-            }
-            if (isMoving || isMovingToEdge || !isShowIcon) {
-                return;
-            }
-            int desiredType = BigBangMonitorService.getBestOverlayWindowType();
-            if (desiredType == mCurrentOverlayType && isAnyOverlayAttached()) {
-                return;
-            }
-            if (isAnyOverlayAttached() || !isRemoved) {
-                showFloatImageView();
+            synchronized (ArcTipViewController.this) {
+                if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
+                    return;
+                }
+                if (isMoving || isMovingToEdge) {
+                    return;
+                }
+                int desiredType = BigBangMonitorService.getBestOverlayWindowType();
+                if (desiredType == mCurrentOverlayType && isReallyVisible()) {
+                    return;
+                }
+                if (isShowIcon || !isReallyVisible()) {
+                    showFloatImageView();
+                }
             }
         });
     }
 
+    private void safeDetachView(View view, WindowManager preferredWm) {
+        if (view == null) return;
+        if (!view.isAttachedToWindow() && view.getParent() == null) {
+            return;
+        }
+        WindowManager[] candidates = new WindowManager[]{
+                preferredWm,
+                mWindowManager,
+                BigBangMonitorService.getAccessibilityWindowManager()
+        };
+        for (WindowManager wm : candidates) {
+            if (wm == null) continue;
+            if (!view.isAttachedToWindow() && view.getParent() == null) {
+                return;
+            }
+            try {
+                // Synchronous immediate teardown prevents Android 14-17 "View has already been added" races!
+                wm.removeViewImmediate(view);
+                if (!view.isAttachedToWindow() && view.getParent() == null) {
+                    return;
+                }
+            } catch (Throwable ignored) {
+                try {
+                    wm.removeView(view);
+                } catch (Throwable ignored2) {
+                }
+            }
+        }
+    }
+
+    private void recreateOverlayView(boolean isIcon) {
+        if (isIcon) {
+            iconFloatView = (LinearLayout) View.inflate(mContext, R.layout.arc_float_icon, null);
+            floatImageView = iconFloatView.findViewById(R.id.float_image);
+            floatStopPill = iconFloatView.findViewById(R.id.float_stop_pill);
+            styleStopPill();
+            if (!mIsCollecting) {
+                applyFullBallDrawableLocked();
+            }
+            iconFloatView.setAlpha(mIsCollecting ? 0.95f : mCurrentIconAlpha);
+            iconFloatView.setOnTouchListener(this);
+            iconFloatView.setVisibility(mTemporarilyHidden ? View.INVISIBLE : View.VISIBLE);
+        } else {
+            acrFloatView = (RelativeLayout) View.inflate(mContext, R.layout.arc_view_float, null);
+            archMenu = acrFloatView.findViewById(R.id.arc_menu);
+            archMenu.setOnModeSeletedListener(new ArcMenu.OnModeSeletedListener() {
+                @Override
+                public void onModeSelected() {
+                    showFloatImageView();
+                }
+
+                @Override
+                public void onNothing() {
+                }
+            });
+            applySizeChange();
+            acrFloatView.setOnTouchListener(this);
+            acrFloatView.setVisibility(View.VISIBLE);
+        }
+    }
+
     private boolean addOverlayViewCompat(View view, WindowManager.LayoutParams lp, boolean isIcon, boolean isArc) {
+        if (view == null || lp == null) return false;
+        // Guarantee view is completely detached before attaching to potentially different WindowManager
+        safeDetachView(view, isIcon ? mAttachedIconWm : (isArc ? mAttachedArcWm : null));
+        View targetView = view;
+        if (targetView.isAttachedToWindow() || targetView.getParent() != null) {
+            recreateOverlayView(isIcon);
+            targetView = isIcon ? iconFloatView : acrFloatView;
+        }
+
         WindowManager a11yWm = BigBangMonitorService.getAccessibilityWindowManager();
         if (a11yWm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
             try {
                 lp.type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY;
-                a11yWm.addView(view, lp);
+                a11yWm.addView(targetView, lp);
                 mCurrentOverlayType = lp.type;
                 if (isIcon) mAttachedIconWm = a11yWm;
                 if (isArc) mAttachedArcWm = a11yWm;
                 return true;
+            } catch (IllegalStateException alreadyAdded) {
+                // View still bound to dying ViewRootImpl -> re-inflate clean View and retry once!
+                try {
+                    recreateOverlayView(isIcon);
+                    targetView = isIcon ? iconFloatView : acrFloatView;
+                    a11yWm.addView(targetView, lp);
+                    mCurrentOverlayType = lp.type;
+                    if (isIcon) mAttachedIconWm = a11yWm;
+                    if (isArc) mAttachedArcWm = a11yWm;
+                    return true;
+                } catch (Throwable ignored2) {
+                }
             } catch (Throwable ignored) {
             }
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(mContext)) {
+            return false;
+        }
         try {
             lp.type = NotificationHelper.getOverlayWindowType();
-            mWindowManager.addView(view, lp);
+            mWindowManager.addView(targetView, lp);
             mCurrentOverlayType = lp.type;
             if (isIcon) mAttachedIconWm = mWindowManager;
             if (isArc) mAttachedArcWm = mWindowManager;
             return true;
+        } catch (IllegalStateException alreadyAdded) {
+            try {
+                recreateOverlayView(isIcon);
+                targetView = isIcon ? iconFloatView : acrFloatView;
+                lp.type = NotificationHelper.getOverlayWindowType();
+                mWindowManager.addView(targetView, lp);
+                mCurrentOverlayType = lp.type;
+                if (isIcon) mAttachedIconWm = mWindowManager;
+                if (isArc) mAttachedArcWm = mWindowManager;
+                return true;
+            } catch (Throwable e2) {
+                e2.printStackTrace();
+                return false;
+            }
         } catch (Throwable e) {
             e.printStackTrace();
             return false;
@@ -1308,32 +1568,58 @@ public class ArcTipViewController implements View.OnTouchListener {
 
     private void showArcMenuView() {
         dismissModePicker();
+        final int seq = mOverlaySeq.incrementAndGet();
         // Always defer removeAllView + addView to next Looper frame so we NEVER remove iconFloatView
         // synchronously inside its own onTouch() callback (avoids Android 17 ViewRootImpl crash!)
         mainHandler.post(() -> {
             synchronized (ArcTipViewController.this) {
+                if (seq != mOverlaySeq.get()) {
+                    return;
+                }
                 try {
                     if (layoutParams == null) {
                         reuseSavedWindowMangerPosition();
                     }
-                    mSavedBallX = layoutParams.x;
                     mSavedBallY = layoutParams.y;
-                    reuseSavedWindowMangerPosition();
                     removeAllView();
+                    if (acrFloatView == null || archMenu == null) {
+                        recreateOverlayView(false);
+                    }
+                    int flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                            | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+                    mArcLayoutParams = new WindowManager.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            BigBangMonitorService.getBestOverlayWindowType(),
+                            flags,
+                            PixelFormat.TRANSLUCENT);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        mArcLayoutParams.layoutInDisplayCutoutMode =
+                                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                    }
+                    int position = getArcPostion(mArcLayoutParams);
+                    reMeasureHeight(position, mArcLayoutParams);
                     acrFloatView.setVisibility(View.VISIBLE);
                     acrFloatView.setOnTouchListener(ArcTipViewController.this);
-                    int position = getArcPostion(layoutParams);
-                    if (addOverlayViewCompat(acrFloatView, layoutParams, false, true)) {
-                        reMeasureHeight(position, layoutParams);
-                        initArcMenu(archMenu);
-                        archMenu.refreshPathMenu(position);
+                    initArcMenu(archMenu);
+                    archMenu.refreshPathMenu(position);
+                    if (addOverlayViewCompat(acrFloatView, mArcLayoutParams, false, true)) {
                         WindowManager wm = mAttachedArcWm != null ? mAttachedArcWm : mWindowManager;
-                        wm.updateViewLayout(acrFloatView, layoutParams);
+                        try {
+                            wm.updateViewLayout(acrFloatView, mArcLayoutParams);
+                        } catch (Throwable ignored) {
+                        }
                         archMenu.performClickShowMenu(position);
+                        isRemoved = false;
                         isShowIcon = false;
+                    } else {
+                        // Never leave user without a sidebar if ArcMenu overlay attach failed!
+                        showFloatImageView();
                     }
                 } catch (Throwable e) {
                     e.printStackTrace();
+                    showFloatImageView();
                 }
             }
         });
@@ -1351,23 +1637,15 @@ public class ArcTipViewController implements View.OnTouchListener {
     }
 
     private void removeAllView() {
-        if (acrFloatView == null) {
+        if (acrFloatView == null || iconFloatView == null) {
             initView();
         }
         if (mWindowManager == null) {
             mWindowManager = (WindowManager) mContext.getSystemService(Context.WINDOW_SERVICE);
         }
-        try {
-            WindowManager arcWm = mAttachedArcWm != null ? mAttachedArcWm : mWindowManager;
-            arcWm.removeView(acrFloatView);
-        } catch (Exception ignored) {
-        }
+        safeDetachView(acrFloatView, mAttachedArcWm);
         mAttachedArcWm = null;
-        try {
-            WindowManager iconWm = mAttachedIconWm != null ? mAttachedIconWm : mWindowManager;
-            iconWm.removeView(iconFloatView);
-        } catch (Exception ignored) {
-        }
+        safeDetachView(iconFloatView, mAttachedIconWm);
         mAttachedIconWm = null;
         if (archMenu != null) {
             archMenu.reset();
@@ -1377,6 +1655,7 @@ public class ArcTipViewController implements View.OnTouchListener {
             acrFloatView.setOnTouchListener(null);
         }
         if (iconFloatView != null) {
+            iconFloatView.clearAnimation();
             iconFloatView.setVisibility(View.INVISIBLE);
             iconFloatView.setOnTouchListener(null);
         }
@@ -1419,11 +1698,18 @@ public class ArcTipViewController implements View.OnTouchListener {
         if (layoutParams == null) {
             reuseSavedWindowMangerPosition();
         }
+        final int seq = mOverlaySeq.incrementAndGet();
         mainHandler.post(() -> {
             synchronized (ArcTipViewController.this) {
+                if (seq != mOverlaySeq.get()) {
+                    return;
+                }
                 mainHandler.removeMessages(HIDETOEDGE);
                 mainHandler.removeMessages(MOVETOEDGE);
+                mainHandler.removeCallbacks(longPressRunnable);
                 isMovingToEdge = false;
+                isMoving = false;
+                isLongPressed = false;
                 refreshScreenSize();
                 boolean isLand = (mScreenWidth > mScreenHeight);
                 mLastIsLandscape = isLand;
@@ -1441,10 +1727,10 @@ public class ArcTipViewController implements View.OnTouchListener {
                         applyFullBallDrawableLocked();
                     }
                     iconFloatView.setAlpha(mIsCollecting ? 0.95f : mCurrentIconAlpha);
-                    iconFloatView.setScaleX(1);
-                    iconFloatView.setScaleY(1);
+                    iconFloatView.setScaleX(1f);
+                    iconFloatView.setScaleY(1f);
                     iconFloatView.setOnTouchListener(ArcTipViewController.this);
-                    iconFloatView.setVisibility(View.VISIBLE);
+                    iconFloatView.setVisibility(mTemporarilyHidden ? View.INVISIBLE : View.VISIBLE);
                     applyIconOrStopPillUi();
                     if (addOverlayViewCompat(iconFloatView, layoutParams, true, false)) {
                         isRemoved = false;
@@ -1457,7 +1743,7 @@ public class ArcTipViewController implements View.OnTouchListener {
                         isShowIcon = false;
                     }
                 } catch (Throwable e) {
-                    // Keep isRemoved = true so subsequent show() retries after permission is granted!
+                    // Keep isRemoved = true so subsequent show() / self-heal retries cleanly!
                     isRemoved = true;
                     isShowIcon = false;
                     e.printStackTrace();
@@ -1543,7 +1829,6 @@ public class ArcTipViewController implements View.OnTouchListener {
     }
 
     public synchronized void showForSettings() {
-        isRemoved = true;
         isChangedColor = true;
         updateCurrentAlpha();
         float sizePercent = SPHelper.getFloat(ConstantUtil.FLOATVIEW_SIZE, 100) / 100f;
@@ -1551,12 +1836,13 @@ public class ArcTipViewController implements View.OnTouchListener {
         MAX_LENGTH = DEFAULT_MAX_LENGTH * sizePercent;
         MIN_LENGTH = DEFAULT_MIN_LENGTH * sizePercent;
         isStick = SPHelper.getBoolean(ConstantUtil.FLOATVIEW_IS_STICK, false);
-        remove();
-        acrFloatView = null;
-        remove();
-        showFloatImageView();
         mainHandler.removeCallbacks(removeViewRunnanble);
-        mainHandler.postDelayed(removeViewRunnanble, 3000);
+        mainHandler.removeCallbacks(showViewRunnable);
+        isRemoved = false;
+        showFloatImageView();
+        if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
+            mainHandler.postDelayed(removeViewRunnanble, 3000);
+        }
     }
 
     public synchronized void show() {
@@ -1564,22 +1850,35 @@ public class ArcTipViewController implements View.OnTouchListener {
             isRemoved = true;
             return;
         }
-        if (isRemoved || !isAnyOverlayAttached()) {
+        mainHandler.removeCallbacks(removeViewRunnanble);
+        if (isRemoved || !isReallyVisible()) {
+            isRemoved = false;
             showFloatImageView();
-        }
-        mainHandler.post(() -> {
-            synchronized (ArcTipViewController.this) {
-                if (iconFloatView != null && iconFloatView.isAttachedToWindow()) {
-                    iconFloatView.setVisibility(View.VISIBLE);
-                    onScreenOrientationChanged();
+        } else {
+            mainHandler.post(() -> {
+                synchronized (ArcTipViewController.this) {
+                    if (iconFloatView != null && iconFloatView.isAttachedToWindow()) {
+                        iconFloatView.setVisibility(mTemporarilyHidden ? View.INVISIBLE : View.VISIBLE);
+                        iconFloatView.setAlpha(mIsCollecting ? 0.95f : mCurrentIconAlpha);
+                        iconFloatView.setScaleX(1f);
+                        iconFloatView.setScaleY(1f);
+                        onScreenOrientationChanged();
+                    }
                 }
-            }
-        });
+            });
+        }
     }
 
     public synchronized void remove() {
+        mOverlaySeq.incrementAndGet();
         mainHandler.removeCallbacks(showViewRunnable);
+        mainHandler.removeCallbacks(removeViewRunnanble);
+        mainHandler.removeCallbacks(longPressRunnable);
         mainHandler.removeMessages(HIDETOEDGE);
+        mainHandler.removeMessages(MOVETOEDGE);
+        isMoving = false;
+        isMovingToEdge = false;
+        isLongPressed = false;
         dismissModePicker();
         removeAllView();
         isRemoved = true;
@@ -1667,9 +1966,22 @@ public class ArcTipViewController implements View.OnTouchListener {
                         showFloatIcon();
                     }
                     mainHandler.removeCallbacks(longPressRunnable);
+                    if (!isStick) {
+                        updateViewPosition(x - iconFloatView.getWidth() / 2f, y - iconFloatView.getHeight());
+                    }
                 }
-                if (!isStick) {
-                    updateViewPosition(x - iconFloatView.getWidth() / 2f, y - iconFloatView.getHeight());
+                break;
+            case MotionEvent.ACTION_CANCEL:
+                mainHandler.removeCallbacks(longPressRunnable);
+                boolean wasDraggedCancel = isMoving;
+                isMoving = false;
+                isLongPressed = false;
+                mTouchStartX = mTouchStartY = 0;
+                if (wasDraggedCancel) {
+                    moveToEdge();
+                } else if (!mIsCollecting && isShowIcon) {
+                    mainHandler.removeMessages(HIDETOEDGE);
+                    mainHandler.sendEmptyMessageDelayed(HIDETOEDGE, 2200);
                 }
                 break;
             case MotionEvent.ACTION_UP:

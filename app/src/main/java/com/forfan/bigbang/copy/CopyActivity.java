@@ -244,7 +244,24 @@ public class CopyActivity extends BaseActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        recreate();
+        try {
+            if (mBottomSheetDialog != null && mBottomSheetDialog.isShowing()) {
+                mBottomSheetDialog.dismiss();
+            }
+            mBottomSheetDialog = null;
+            if (mFrozenBgBitmap != null && !mFrozenBgBitmap.isRecycled()) {
+                mFrozenBgBitmap.recycle();
+                mFrozenBgBitmap = null;
+            }
+            mSelectedNodes.clear();
+            mRenderedViews.clear();
+            mBottomDockHidden = false;
+            mSimplifiedMode = true;
+            com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityOpened();
+            initCopyOverlay();
+        } catch (Throwable e) {
+            finish();
+        }
     }
 
     private void buildFloatingChrome() {
@@ -774,6 +791,13 @@ public class CopyActivity extends BaseActivity {
 
     @Override
     protected void onDestroy() {
+        try {
+            if (mBottomSheetDialog != null && mBottomSheetDialog.isShowing()) {
+                mBottomSheetDialog.dismiss();
+            }
+        } catch (Throwable ignored) {
+        }
+        mBottomSheetDialog = null;
         if (mFrozenBgBitmap != null && !mFrozenBgBitmap.isRecycled()) {
             mFrozenBgBitmap.recycle();
             mFrozenBgBitmap = null;
