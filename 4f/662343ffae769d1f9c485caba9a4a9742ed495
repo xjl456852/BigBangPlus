@@ -1,0 +1,20 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/component/service/BigBangMonitorService.java
+  h_7377e0f7ae09dc 423-429
+app/src/main/java/com/forfan/bigbang/util/ArcTipViewController.java
+  h_7377e0f7ae09dc 4,7,16,108-111,194-196,212,224-414,419-432,434-436,679-680,1337,1339,1414-1415,1417-1421,1424-1426,1486,1488-1489,1514-1519,1522-1523,1563,1704,1709-1713
+app/src/main/java/com/forfan/bigbang/util/ConstantUtil.java
+  h_7377e0f7ae09dc 60-61
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4f662343ffae769d1f9c485caba9a4a9742ed495",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
