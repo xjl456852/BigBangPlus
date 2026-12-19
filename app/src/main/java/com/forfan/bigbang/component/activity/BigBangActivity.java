@@ -85,7 +85,13 @@ public class BigBangActivity extends BaseActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        init();
+        try {
+            init();
+        } catch (Throwable e) {
+            e.printStackTrace();
+            ToastUtil.show("打开炸词失败: " + e.getMessage());
+            finish();
+        }
     }
 
     private void init() {

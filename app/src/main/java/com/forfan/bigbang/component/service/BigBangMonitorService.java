@@ -101,6 +101,24 @@ public class BigBangMonitorService extends AccessibilityService {
         return sInstance != null;
     }
 
+    public static volatile String sLastInputEventDebug = "尚未捕获输入事件";
+
+    public static boolean launchActivitySafe(Intent intent) {
+        if (intent == null) return false;
+        BigBangMonitorService svc = sInstance;
+        try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (svc != null) {
+                svc.startActivity(intent);
+                return true;
+            }
+            BigBangApp.getInstance().startActivity(intent);
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
     private static final int TYPE_VIEW_CLICKED = AccessibilityEvent.TYPE_VIEW_CLICKED;
     private static final int TYPE_VIEW_LONG_CLICKED = AccessibilityEvent.TYPE_VIEW_LONG_CLICKED;
     private static final int TYPE_VIEW_DOUBLD_CLICKED = 3;
@@ -168,6 +186,9 @@ public class BigBangMonitorService extends AccessibilityService {
     private long mLastInputTapMs = 0L;
     private String mLastInputTapPkg = "";
     private final Rect mLastInputTapRect = new Rect();
+    private int mLastInputTextLen = -1;
+    private long mLastTextChangedMs = 0L;
+    private int mLastSelectionIndex = -1;
 
     String back;
     String home;
@@ -254,17 +275,19 @@ public class BigBangMonitorService extends AccessibilityService {
                     AccessibilityEvent.TYPE_VIEW_CLICKED
                             | AccessibilityEvent.TYPE_VIEW_LONG_CLICKED
                             | AccessibilityEvent.TYPE_VIEW_FOCUSED
+                            | AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
                             | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                             | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
                             | AccessibilityEvent.TYPE_VIEW_SCROLLED;
-            info.notificationTimeout = 100;
+            info.notificationTimeout = 25;
         } else {
             info.eventTypes =
                     AccessibilityEvent.TYPE_VIEW_CLICKED
                             | AccessibilityEvent.TYPE_VIEW_LONG_CLICKED
                             | AccessibilityEvent.TYPE_VIEW_FOCUSED
+                            | AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
                             | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
-            info.notificationTimeout = 120;
+            info.notificationTimeout = 25;
         }
         try {
             setServiceInfo(info);
@@ -353,6 +376,14 @@ public class BigBangMonitorService extends AccessibilityService {
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         if (event == null) return;
+        try {
+            handleAccessibilityEventSafe(event);
+        } catch (Throwable t) {
+            Log.e(TAG, "onAccessibilityEvent guarded error", t);
+        }
+    }
+
+    private void handleAccessibilityEventSafe(AccessibilityEvent event) {
         int type = event.getEventType();
 
         // Continuous manual scroll collector (node mode only; manual-OCR uses independent visual-diff heartbeat!)
@@ -404,8 +435,10 @@ public class BigBangMonitorService extends AccessibilityService {
 
         if (!isRun) return;
 
-        // Track focused input boxes & detect rapid double-tap to pop up Quick History Overlay!
-        if (type == AccessibilityEvent.TYPE_VIEW_FOCUSED || type == TYPE_VIEW_CLICKED) {
+        // Track focused input boxes & detect rapid double-tap (including WeChat CustomTextView!)
+        if (type == AccessibilityEvent.TYPE_VIEW_FOCUSED
+                || type == TYPE_VIEW_CLICKED
+                || type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
             if (handleInputBoxEvent(event, type)) {
                 return;
             }
@@ -435,22 +468,49 @@ public class BigBangMonitorService extends AccessibilityService {
         if (TextUtils.isEmpty(evPkg) || getPackageName().equals(evPkg) || "com.android.systemui".equals(evPkg)) {
             return false;
         }
-        AccessibilityNodeInfo editable = resolveEditableInputNode(event);
+        AccessibilityNodeInfo editable = resolveEditableInputNode(event, type, evPkg);
         if (editable == null) {
             return false;
         }
         mLastEditableNode = editable;
 
-        if (type != TYPE_VIEW_CLICKED) {
-            return false;
+        long now = SystemClock.elapsedRealtime();
+        int curTextLen = readNodeTextLength(editable, event);
+        String clsStr = editable.getClassName() != null ? editable.getClassName().toString()
+                : (event.getClassName() != null ? event.getClassName().toString() : "unknown");
+        sLastInputEventDebug = evPkg + " | " + clsStr + " | ev=" + type + " | len=" + curTextLen;
+
+        // Detect actual typing/deleting so typing NEVER false-triggers the popup!
+        if (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
+            if (mLastInputTextLen >= 0 && curTextLen >= 0 && curTextLen != mLastInputTextLen) {
+                mLastInputTextLen = curTextLen;
+                mLastTextChangedMs = now;
+                mLastInputTapMs = 0L;
+                mLastSelectionIndex = event.getFromIndex();
+                return false;
+            }
+            if (now - mLastTextChangedMs < 380L) {
+                mLastInputTextLen = curTextLen;
+                mLastSelectionIndex = event.getFromIndex();
+                return false;
+            }
+            int fromIdx = event.getFromIndex();
+            int toIdx = event.getToIndex();
+            if (fromIdx != toIdx) {
+                // User is dragging a selection handle, not double-tapping
+                mLastInputTapMs = 0L;
+                return false;
+            }
+        } else {
+            mLastInputTextLen = curTextLen;
         }
+
         if (!TextVaultManager.isInputDoubleTapEnabled()
                 || QuickVaultOverlayController.getInstance().isShowing()
                 || mContinuousCollecting || mAutoScrolling || mManualOcrCollecting) {
             return false;
         }
 
-        long now = SystemClock.elapsedRealtime();
         Rect bounds = new Rect();
         try {
             editable.getBoundsInScreen(bounds);
@@ -460,38 +520,110 @@ public class BigBangMonitorService extends AccessibilityService {
         long dt = now - mLastInputTapMs;
         boolean sameArea = evPkg.equals(mLastInputTapPkg)
                 && (mLastInputTapRect.isEmpty() || bounds.isEmpty()
-                || (Math.abs(bounds.centerX() - mLastInputTapRect.centerX()) < 160
-                && Math.abs(bounds.centerY() - mLastInputTapRect.centerY()) < 160));
+                || (Math.abs(bounds.centerX() - mLastInputTapRect.centerX()) < 220
+                && Math.abs(bounds.centerY() - mLastInputTapRect.centerY()) < 220));
 
-        if (mLastInputTapMs > 0 && dt >= 45L && dt <= thresholdMs && sameArea) {
+        // Single physical tap often emits FOCUSED + CLICKED + SELECTION_CHANGED within 5..70ms -> dedup burst
+        if (mLastInputTapMs > 0 && dt < 75L && sameArea) {
+            return false;
+        }
+
+        // For SELECTION_CHANGED as Tap 2, verify cursor didn't jump far across a long paragraph
+        if (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED && mLastInputTapMs > 0) {
+            int fromIdx = event.getFromIndex();
+            if (fromIdx >= 0 && mLastSelectionIndex >= 0 && Math.abs(fromIdx - mLastSelectionIndex) > 4) {
+                mLastInputTapMs = now;
+                mLastInputTapPkg = evPkg;
+                mLastInputTapRect.set(bounds);
+                mLastSelectionIndex = fromIdx;
+                return false;
+            }
+        }
+
+        // Trigger rapid double-tap (Tap 2 must be CLICKED or collapsed SELECTION_CHANGED, never focus-only)
+        if (mLastInputTapMs > 0
+                && dt >= 75L
+                && dt <= thresholdMs
+                && sameArea
+                && type != AccessibilityEvent.TYPE_VIEW_FOCUSED) {
             mLastInputTapMs = 0L;
+            mLastSelectionIndex = -1;
             captureSystemClipboardAsync();
             QuickVaultOverlayController.getInstance().show(evPkg);
             return true;
         }
+
+        // Record Tap 1 (including TYPE_VIEW_FOCUSED when tapping an unfocused input box like WeChat!)
         mLastInputTapMs = now;
         mLastInputTapPkg = evPkg;
         mLastInputTapRect.set(bounds);
+        mLastInputTextLen = curTextLen;
+        mLastSelectionIndex = (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED)
+                ? event.getFromIndex() : -1;
         return false;
     }
 
-    private AccessibilityNodeInfo resolveEditableInputNode(AccessibilityEvent event) {
+    private int readNodeTextLength(AccessibilityNodeInfo node, AccessibilityEvent event) {
+        try {
+            CharSequence t = node != null ? node.getText() : null;
+            if (t != null) {
+                CharSequence hint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? node.getHintText() : null;
+                if (hint != null && TextUtils.equals(t, hint)) return 0;
+                return t.length();
+            }
+            List<CharSequence> list = event != null ? event.getText() : null;
+            if (list != null && !list.isEmpty()) {
+                int sum = 0;
+                for (CharSequence cs : list) {
+                    if (cs != null) sum += cs.length();
+                }
+                return sum;
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
+    }
+
+    private boolean isSoftKeyboardVisible() {
+        try {
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null) {
+                for (AccessibilityWindowInfo w : windows) {
+                    if (w != null && w.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private AccessibilityNodeInfo resolveEditableInputNode(AccessibilityEvent event, int type, String evPkg) {
+        boolean isWeChat = "com.tencent.mm".equals(evPkg);
         try {
             AccessibilityNodeInfo src = event.getSource();
             if (src != null) {
-                if (isEditableNode(src)) {
+                if (isEditableNode(src, isWeChat)) {
                     return src;
                 }
-                // Some apps (e.g. WeChat / search bars) wrap EditText inside a clickable container
-                int count = Math.min(src.getChildCount(), 4);
+                // Check direct children (WeChat ChatFooter / custom search bars often wrap the real EditText)
+                int count = Math.min(src.getChildCount(), 6);
                 for (int i = 0; i < count; i++) {
                     AccessibilityNodeInfo child = src.getChild(i);
-                    if (child != null && isEditableNode(child)) {
+                    if (child != null && isEditableNode(child, isWeChat)) {
                         return child;
                     }
                 }
+                // Check parent 1 level up
+                AccessibilityNodeInfo parent = src.getParent();
+                if (parent != null && isEditableNode(parent, isWeChat)) {
+                    return parent;
+                }
+                // Check focused input node overlapping tapped source
                 AccessibilityNodeInfo focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-                if (focused != null && isEditableNode(focused)) {
+                if (focused != null && (isEditableNode(focused, isWeChat)
+                        || type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED)) {
                     Rect sr = new Rect();
                     Rect fr = new Rect();
                     src.getBoundsInScreen(sr);
@@ -500,11 +632,25 @@ public class BigBangMonitorService extends AccessibilityService {
                         return focused;
                     }
                 }
+                // WeChat 8.0.52+ CEdit fallback: focused view in input strip while keyboard is open
+                if (isWeChat && (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
+                        || (src.isFocusable() && isSoftKeyboardVisible()))) {
+                    Rect sr = new Rect();
+                    src.getBoundsInScreen(sr);
+                    DisplayMetrics dm = getResources().getDisplayMetrics();
+                    if (!sr.isEmpty() && sr.height() > 30 && sr.height() < dm.heightPixels * 0.30f
+                            && sr.width() > dm.widthPixels * 0.25f) {
+                        return src;
+                    }
+                }
             } else {
+                // Null-source fallback (WeChat CustomTextView sometimes omits event source)
                 CharSequence cls = event.getClassName();
-                if (cls != null && cls.toString().contains("EditText")) {
+                String clsName = cls == null ? "" : cls.toString();
+                if (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
+                        || isInputClassName(clsName, isWeChat)) {
                     AccessibilityNodeInfo focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-                    if (focused != null && isEditableNode(focused)) {
+                    if (focused != null) {
                         return focused;
                     }
                 }
@@ -514,16 +660,38 @@ public class BigBangMonitorService extends AccessibilityService {
         return null;
     }
 
+    private boolean isInputClassName(String name, boolean isWeChat) {
+        if (TextUtils.isEmpty(name)) return false;
+        if (name.contains("EditText") || name.contains("AutoComplete")
+                || name.contains("CustomTextView") || name.contains("MMFlexEdit")
+                || name.contains("PasterEdit") || name.contains("ChatEdit")) {
+            return true;
+        }
+        String lower = name.toLowerCase(java.util.Locale.US);
+        return lower.contains("edittext") || (isWeChat && lower.contains("cedit"));
+    }
+
     private boolean isEditableNode(AccessibilityNodeInfo node) {
+        return isEditableNode(node, "com.tencent.mm".equals(mCurrentPackage));
+    }
+
+    private boolean isEditableNode(AccessibilityNodeInfo node, boolean isWeChat) {
         if (node == null) return false;
         try {
             if (node.isEditable()) return true;
-            CharSequence cls = node.getClassName();
-            if (cls != null) {
-                String name = cls.toString();
-                if (name.contains("EditText") || name.contains("AutoComplete")) {
-                    return node.isEnabled();
+            // Check explicit paste / setText accessibility actions (catches custom CEdit views!)
+            List<AccessibilityNodeInfo.AccessibilityAction> actions = node.getActionList();
+            if (actions != null) {
+                for (AccessibilityNodeInfo.AccessibilityAction act : actions) {
+                    int id = act.getId();
+                    if (id == AccessibilityNodeInfo.ACTION_SET_TEXT || id == AccessibilityNodeInfo.ACTION_PASTE) {
+                        return node.isEnabled();
+                    }
                 }
+            }
+            CharSequence cls = node.getClassName();
+            if (cls != null && isInputClassName(cls.toString(), isWeChat)) {
+                return node.isEnabled() && node.isFocusable();
             }
         } catch (Throwable ignored) {
         }
@@ -533,16 +701,18 @@ public class BigBangMonitorService extends AccessibilityService {
     private AccessibilityNodeInfo findActiveEditableNode() {
         try {
             AccessibilityNodeInfo focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-            if (focused != null && isEditableNode(focused)) {
+            if (focused != null) {
                 CharSequence pkg = focused.getPackageName();
-                if (pkg == null || !getPackageName().equals(pkg.toString())) {
+                String pkgStr = pkg == null ? "" : pkg.toString();
+                if (!getPackageName().equals(pkgStr)
+                        && (isEditableNode(focused, "com.tencent.mm".equals(pkgStr)) || "com.tencent.mm".equals(pkgStr))) {
                     return focused;
                 }
             }
         } catch (Throwable ignored) {
         }
         try {
-            if (mLastEditableNode != null && mLastEditableNode.refresh() && isEditableNode(mLastEditableNode)) {
+            if (mLastEditableNode != null && mLastEditableNode.refresh()) {
                 return mLastEditableNode;
             }
         } catch (Throwable ignored) {

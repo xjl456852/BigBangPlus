@@ -18,6 +18,7 @@ import android.widget.TextView;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.widget.SwitchCompat;
 
+import com.forfan.bigbang.component.service.BigBangMonitorService;
 import com.forfan.bigbang.shizuku.ShizukuBridge;
 import com.forfan.bigbang.util.ConstantUtil;
 import com.forfan.bigbang.util.ToastUtil;
@@ -192,9 +193,25 @@ public final class ClipboardSettingsDialog {
         customRow.addView(btnApplyCustom, bLp);
         root.addView(customRow, crLp);
 
-        // 6. Shizuku 1-tap background clipboard unlock helper
+        // 6. Live Accessibility & Input-Event Diagnostics + Shizuku 1-tap Recovery
+        boolean svcAlive = BigBangMonitorService.isServiceRunning();
+        TextView tvDiag = new TextView(context);
+        tvDiag.setText("无障碍双击监听：" + (svcAlive ? "运行中 ✅" : "已断开 ❌（请点下方一键恢复）")
+                + "\n最近捕获输入：" + BigBangMonitorService.sLastInputEventDebug);
+        tvDiag.setTextColor(Color.parseColor(svcAlive ? "#0F766E" : "#B91C1C"));
+        tvDiag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tvDiag.setPadding(dp(context, 10), dp(context, 8), dp(context, 10), dp(context, 8));
+        GradientDrawable diagBg = new GradientDrawable();
+        diagBg.setColor(Color.parseColor(svcAlive ? "#F0FDFA" : "#FEF2F2"));
+        diagBg.setCornerRadius(dp(context, 8));
+        tvDiag.setBackground(diagBg);
+        LinearLayout.LayoutParams diagLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        diagLp.topMargin = dp(context, 12);
+        root.addView(tvDiag, diagLp);
+
         Button btnShizukuClip = new Button(context);
-        btnShizukuClip.setText("通过 Shizuku 解锁 Android 17 后台全时剪贴板监听");
+        btnShizukuClip.setText("通过 Shizuku 一键恢复无障碍与后台剪贴板监听");
         btnShizukuClip.setTextColor(Color.WHITE);
         btnShizukuClip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         btnShizukuClip.setAllCaps(false);

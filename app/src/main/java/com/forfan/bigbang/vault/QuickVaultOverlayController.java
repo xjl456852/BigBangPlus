@@ -1,11 +1,14 @@
 package com.forfan.bigbang.vault;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Handler;
@@ -16,6 +19,7 @@ import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
+import android.view.ContextThemeWrapper;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -34,50 +38,82 @@ import android.widget.TextView;
 import androidx.core.content.FileProvider;
 
 import com.forfan.bigbang.BigBangApp;
-import com.forfan.bigbang.component.activity.BigBangActivity;
+import com.forfan.bigbang.R;
 import com.forfan.bigbang.component.activity.vault.TextVaultActivity;
+import com.forfan.bigbang.component.service.BigBangMonitorService;
 import com.forfan.bigbang.ocr.OfflineOcrEngine;
 import com.forfan.bigbang.util.ConstantUtil;
+import com.forfan.bigbang.util.LocalWordSegmenter;
 import com.forfan.bigbang.util.NotificationHelper;
 import com.forfan.bigbang.util.ToastUtil;
 
 import java.io.File;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.regex.Pattern;
 
 /**
- * Luxury Obsidian-Glass Quick History & Paste Overlay (v2.0.0).
+ * Luxury Obsidian-Glass Quick History + In-Place Jieba BigBang Paste Overlay (v2.0.1).
  *
- * Triggered by rapid double-tap inside ANY input box (EditText, WeChat input, browser search, etc.):
- * - Overlays cleanly without pausing the underlying app (preserves exact cursor position!).
- * - Auto-syncs system clipboard on focus gain (works even without Shizuku!).
- * - Live multi-keyword search + category pills (全部 / 置顶 / 文字 / 图片 / 文件 / 链接).
- * - 1-tap "直接粘贴" into active input box OR "炸词粘贴" (BigBang -> pick exact words -> auto paste back!).
- * - Supports copied Images (live thumbnail + copy/paste + 1-tap Offline PP-OCRv6 -> paste back!) and Files.
+ * Key architecture upgrades:
+ * - Zero Activity launch for "炸词粘贴" & "OCR炸词贴": runs 100% IN-PLACE inside the overlay!
+ *   Eliminates Android 15-17 BAL blocks, crashes, and task switches while preserving exact cursor position!
+ * - Built-in Jieba 350k offline word segmentation + contiguous multi-line drag selection right in the sheet!
+ * - Always defers WindowManager.removeView() via Handler.post() to avoid Android 17 ViewRootImpl dispatch crashes.
+ * - Uses ContextThemeWrapper(AppTheme) and async clipboard sync on focus gain.
  */
 public class QuickVaultOverlayController {
 
     private static volatile QuickVaultOverlayController sInstance;
+    private static final Pattern PURE_PUNCT = Pattern.compile("^[\\p{P}\\p{S}\\s]+$");
 
-    private final Context mContext;
+    private final Context mAppContext;
+    private final Context mUiContext;
     private final WindowManager mWindowManager;
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService mBgExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "BigBang-QuickOverlay-IO");
+        t.setPriority(Thread.MIN_PRIORITY);
+        return t;
+    });
 
     private View mOverlayRoot;
+    private LinearLayout mHistoryPane;
+    private LinearLayout mBangPane;
     private EditText mEtSearch;
     private TextView mTvCount;
     private LinearLayout mCatRow;
     private LinearLayout mListContainer;
+
+    // In-place BigBang state
+    private TextView mTvBangPreview;
+    private TextView mBtnBangMode;
+    private TextView mBtnDragLock;
+    private TextView mBtnPunctToggle;
+    private ScrollView mBangScrollView;
+    private InlineWordFlowLayout mWordFlow;
+    private TextView mTvBangLoading;
+    private String mBangSourceText = "";
+    private boolean mBangFineCharMode = false;
+    private boolean mBangHidePunct = false;
+    private boolean mBangDragSelectMode = true;
+    private final List<String> mBangTokens = new ArrayList<>();
+    private final List<Boolean> mBangSelected = new ArrayList<>();
+
     private String mCurrentCategory = TextVaultManager.CAT_ALL;
     private String mCurrentQuery = "";
     private String mSourcePackage = "";
-    private boolean mShowing = false;
+    private volatile boolean mShowing = false;
 
     private QuickVaultOverlayController(Context context) {
-        mContext = context.getApplicationContext();
-        mWindowManager = (WindowManager) mContext.getSystemService(Context.WINDOW_SERVICE);
+        mAppContext = context.getApplicationContext();
+        mUiContext = new ContextThemeWrapper(mAppContext, R.style.AppTheme);
+        mWindowManager = (WindowManager) mAppContext.getSystemService(Context.WINDOW_SERVICE);
     }
 
     public static QuickVaultOverlayController getInstance() {
@@ -103,8 +139,12 @@ public class QuickVaultOverlayController {
         mMainHandler.post(this::dismissInternal);
     }
 
+    private void dismissDeferred() {
+        mMainHandler.post(this::dismissInternal);
+    }
+
     private void showInternal(String sourcePackage) {
-        if (!Settings.canDrawOverlays(mContext)) {
+        if (!Settings.canDrawOverlays(mAppContext)) {
             ToastUtil.show("请先授予万能分词悬浮窗权限以启用输入框双击历史");
             return;
         }
@@ -114,15 +154,21 @@ public class QuickVaultOverlayController {
         mCurrentQuery = "";
 
         DisplayMetrics dm = new DisplayMetrics();
-        mWindowManager.getDefaultDisplay().getRealMetrics(dm);
+        try {
+            mWindowManager.getDefaultDisplay().getRealMetrics(dm);
+        } catch (Throwable ignored) {
+        }
         int screenH = dm.heightPixels > 0 ? dm.heightPixels : 2200;
 
-        // Dim backdrop + intercept Back key & outside taps cleanly
-        FrameLayout backdrop = new FrameLayout(mContext) {
+        FrameLayout backdrop = new FrameLayout(mUiContext) {
             @Override
             public boolean dispatchKeyEvent(KeyEvent event) {
                 if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {
-                    dismissInternal();
+                    if (mBangPane != null && mBangPane.getVisibility() == View.VISIBLE) {
+                        showHistoryPane();
+                    } else {
+                        dismissDeferred();
+                    }
                     return true;
                 }
                 return super.dispatchKeyEvent(event);
@@ -131,21 +177,25 @@ public class QuickVaultOverlayController {
             @Override
             public void onWindowFocusChanged(boolean hasWindowFocus) {
                 super.onWindowFocusChanged(hasWindowFocus);
-                if (hasWindowFocus) {
-                    // Android 10-17 always allows reading clipboard once our window has focus!
-                    TextVaultManager.VaultEntry synced = TextVaultManager.getInstance(mContext)
-                            .capturePrimaryClip(mContext, mSourcePackage);
-                    if (synced != null) {
-                        refreshList();
-                    }
+                if (hasWindowFocus && TextVaultManager.isClipboardCaptureEnabled()) {
+                    // Android 10-17 always permits reading clipboard when our overlay gains focus!
+                    mBgExecutor.execute(() -> {
+                        TextVaultManager.VaultEntry synced = TextVaultManager.getInstance(mAppContext)
+                                .capturePrimaryClip(mAppContext, mSourcePackage);
+                        if (synced != null) {
+                            mMainHandler.post(() -> {
+                                if (mShowing) refreshList();
+                            });
+                        }
+                    });
                 }
             }
         };
         backdrop.setBackgroundColor(Color.parseColor("#66020617"));
-        backdrop.setOnClickListener(v -> dismissInternal());
+        backdrop.setOnClickListener(v -> dismissDeferred());
 
         // Obsidian frosted-glass main sheet
-        LinearLayout sheet = new LinearLayout(mContext);
+        LinearLayout sheet = new LinearLayout(mUiContext);
         sheet.setOrientation(LinearLayout.VERTICAL);
         sheet.setPadding(dp(12), dp(12), dp(12), dp(10));
         GradientDrawable sheetBg = new GradientDrawable(
@@ -155,21 +205,72 @@ public class QuickVaultOverlayController {
         sheetBg.setStroke(dp(1.2f), Color.parseColor("#5538BDF8"));
         sheet.setBackground(sheetBg);
         sheet.setElevation(dp(12));
-        sheet.setClickable(true); // prevent clicks inside sheet from dismissing backdrop
+        sheet.setClickable(true);
 
-        // 1. Header bar
-        LinearLayout header = new LinearLayout(mContext);
+        mHistoryPane = buildHistoryPane(screenH);
+        mBangPane = buildInlineBigBangPane(screenH);
+        mBangPane.setVisibility(View.GONE);
+
+        sheet.addView(mHistoryPane, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        sheet.addView(mBangPane, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        FrameLayout.LayoutParams sheetLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        sheetLp.setMargins(dp(12), dp(36), dp(12), dp(36));
+        backdrop.addView(sheet, sheetLp);
+
+        int flags = WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+        WindowManager.LayoutParams wmLp = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                NotificationHelper.getOverlayWindowType(),
+                flags,
+                PixelFormat.TRANSLUCENT);
+        wmLp.gravity = Gravity.CENTER;
+        wmLp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN;
+
+        backdrop.setOnTouchListener((v, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_OUTSIDE) {
+                dismissDeferred();
+                return true;
+            }
+            return false;
+        });
+
+        try {
+            mWindowManager.addView(backdrop, wmLp);
+            mOverlayRoot = backdrop;
+            mShowing = true;
+            refreshList();
+        } catch (Throwable e) {
+            mShowing = false;
+            ToastUtil.show("弹出快捷历史失败: " + e.getMessage());
+        }
+    }
+
+    // ==================== Pane 1: Quick History & Live Search ====================
+
+    private LinearLayout buildHistoryPane(int screenH) {
+        LinearLayout pane = new LinearLayout(mUiContext);
+        pane.setOrientation(LinearLayout.VERTICAL);
+
+        // Header
+        LinearLayout header = new LinearLayout(mUiContext);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = new TextView(mContext);
+        TextView title = new TextView(mUiContext);
         title.setText("✨ 万能分词 · 极速历史");
         title.setTextColor(Color.WHITE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         title.getPaint().setFakeBoldText(true);
         header.addView(title);
 
-        mTvCount = new TextView(mContext);
+        mTvCount = new TextView(mUiContext);
         mTvCount.setTextColor(Color.parseColor("#5EEAD4"));
         mTvCount.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         mTvCount.setPadding(dp(8), dp(2), dp(8), dp(2));
@@ -182,30 +283,24 @@ public class QuickVaultOverlayController {
         countLp.leftMargin = dp(8);
         header.addView(mTvCount, countLp);
 
-        View spacer = new View(mContext);
-        header.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        header.addView(new View(mUiContext), new LinearLayout.LayoutParams(0, 1, 1f));
 
         TextView btnOpenCenter = makeHeaderAction("管理/设置", "#93C5FD");
         btnOpenCenter.setOnClickListener(v -> {
-            dismissInternal();
-            try {
-                Intent i = new Intent(mContext, TextVaultActivity.class);
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                mContext.startActivity(i);
-            } catch (Throwable ignored) {
-            }
+            Intent i = new Intent(mAppContext, TextVaultActivity.class);
+            BigBangMonitorService.launchActivitySafe(i);
+            mMainHandler.postDelayed(this::dismissInternal, 140);
         });
         header.addView(btnOpenCenter);
 
         TextView btnClose = makeHeaderAction("✕", "#FCA5A5");
         btnClose.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-        btnClose.setOnClickListener(v -> dismissInternal());
+        btnClose.setOnClickListener(v -> dismissDeferred());
         header.addView(btnClose);
+        pane.addView(header);
 
-        sheet.addView(header);
-
-        // 2. Live search box
-        LinearLayout searchWrap = new LinearLayout(mContext);
+        // Search box
+        LinearLayout searchWrap = new LinearLayout(mUiContext);
         searchWrap.setOrientation(LinearLayout.HORIZONTAL);
         searchWrap.setGravity(Gravity.CENTER_VERTICAL);
         searchWrap.setPadding(dp(10), dp(4), dp(8), dp(4));
@@ -215,7 +310,7 @@ public class QuickVaultOverlayController {
         searchBg.setStroke(dp(1), Color.parseColor("#33FFFFFF"));
         searchWrap.setBackground(searchBg);
 
-        mEtSearch = new EditText(mContext);
+        mEtSearch = new EditText(mUiContext);
         mEtSearch.setBackground(null);
         mEtSearch.setHint("🔍 搜索历史文字、图片、文件名（空格多词）…");
         mEtSearch.setHintTextColor(Color.parseColor("#94A3B8"));
@@ -225,7 +320,7 @@ public class QuickVaultOverlayController {
         mEtSearch.setPadding(dp(2), dp(6), dp(6), dp(6));
         searchWrap.addView(mEtSearch, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView btnClearSearch = new TextView(mContext);
+        TextView btnClearSearch = new TextView(mUiContext);
         btnClearSearch.setText("清空");
         btnClearSearch.setTextColor(Color.parseColor("#CBD5E1"));
         btnClearSearch.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
@@ -254,85 +349,556 @@ public class QuickVaultOverlayController {
         LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         searchLp.topMargin = dp(8);
-        sheet.addView(searchWrap, searchLp);
+        pane.addView(searchWrap, searchLp);
 
-        // 3. Category Filter Pills
-        HorizontalScrollView catScroll = new HorizontalScrollView(mContext);
+        // Category pills
+        HorizontalScrollView catScroll = new HorizontalScrollView(mUiContext);
         catScroll.setHorizontalScrollBarEnabled(false);
-        mCatRow = new LinearLayout(mContext);
+        mCatRow = new LinearLayout(mUiContext);
         mCatRow.setOrientation(LinearLayout.HORIZONTAL);
         catScroll.addView(mCatRow);
         LinearLayout.LayoutParams catLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         catLp.topMargin = dp(8);
-        sheet.addView(catScroll, catLp);
+        pane.addView(catScroll, catLp);
         rebuildCategoryPills();
 
-        // 4. Scrollable History Cards
-        ScrollView scrollView = new ScrollView(mContext);
-        mListContainer = new LinearLayout(mContext);
+        // Scrollable cards
+        ScrollView scrollView = new ScrollView(mUiContext);
+        mListContainer = new LinearLayout(mUiContext);
         mListContainer.setOrientation(LinearLayout.VERTICAL);
         mListContainer.setPadding(0, dp(4), 0, dp(6));
         scrollView.addView(mListContainer);
         LinearLayout.LayoutParams listLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, (int) (screenH * 0.46f));
         listLp.topMargin = dp(8);
-        sheet.addView(scrollView, listLp);
+        pane.addView(scrollView, listLp);
 
-        // Subtle footer tip
-        TextView tip = new TextView(mContext);
-        tip.setText("轻点卡片直接粘贴进输入框 · 点「炸词粘贴」精准选词后自动回填");
+        TextView tip = new TextView(mUiContext);
+        tip.setText("轻点卡片直接粘贴进输入框 · 点「炸词粘贴」原位秒选词语回填");
         tip.setTextColor(Color.parseColor("#94A3B8"));
         tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         tip.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tipLp.topMargin = dp(4);
-        sheet.addView(tip, tipLp);
+        pane.addView(tip, tipLp);
+        return pane;
+    }
 
-        FrameLayout.LayoutParams sheetLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
-        sheetLp.setMargins(dp(12), dp(36), dp(12), dp(36));
-        backdrop.addView(sheet, sheetLp);
+    // ==================== Pane 2: In-Place Jieba 350k BigBang Paste-Back ====================
 
-        int flags = WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
-                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
-        WindowManager.LayoutParams wmLp = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
-                NotificationHelper.getOverlayWindowType(),
-                flags,
-                PixelFormat.TRANSLUCENT);
-        wmLp.gravity = Gravity.CENTER;
-        wmLp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-                | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN;
+    private LinearLayout buildInlineBigBangPane(int screenH) {
+        LinearLayout pane = new LinearLayout(mUiContext);
+        pane.setOrientation(LinearLayout.VERTICAL);
 
-        backdrop.setOnTouchListener((v, event) -> {
-            if (event.getAction() == MotionEvent.ACTION_OUTSIDE) {
-                dismissInternal();
-                return true;
-            }
-            return false;
+        // Header
+        LinearLayout header = new LinearLayout(mUiContext);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView btnBack = makeHeaderAction("← 返回", "#5EEAD4");
+        btnBack.setOnClickListener(v -> showHistoryPane());
+        header.addView(btnBack);
+
+        TextView title = new TextView(mUiContext);
+        title.setText("✨ 极速炸词回填");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        title.getPaint().setFakeBoldText(true);
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tLp.leftMargin = dp(4);
+        header.addView(title, tLp);
+
+        mBtnBangMode = makePillToggle("智能分词", "#3949AB");
+        mBtnBangMode.setOnClickListener(v -> {
+            mBangFineCharMode = !mBangFineCharMode;
+            mBtnBangMode.setText(mBangFineCharMode ? "单字拆分" : "智能分词");
+            runInlineSegmentation(mBangSourceText);
         });
+        header.addView(mBtnBangMode);
 
-        try {
-            mWindowManager.addView(backdrop, wmLp);
-            mOverlayRoot = backdrop;
-            mShowing = true;
-            refreshList();
-        } catch (Throwable e) {
-            ToastUtil.show("弹出快捷历史失败: " + e.getMessage());
+        TextView btnClose = makeHeaderAction("✕", "#FCA5A5");
+        btnClose.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        btnClose.setOnClickListener(v -> dismissDeferred());
+        header.addView(btnClose);
+        pane.addView(header);
+
+        // Live selected text preview bar
+        mTvBangPreview = new TextView(mUiContext);
+        mTvBangPreview.setTextColor(Color.parseColor("#E2E8F0"));
+        mTvBangPreview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
+        mTvBangPreview.setMaxLines(2);
+        mTvBangPreview.setEllipsize(TextUtils.TruncateAt.END);
+        mTvBangPreview.setPadding(dp(10), dp(7), dp(10), dp(7));
+        GradientDrawable preBg = new GradientDrawable();
+        preBg.setColor(Color.parseColor("#2400BFA5"));
+        preBg.setCornerRadius(dp(10));
+        preBg.setStroke(dp(1), Color.parseColor("#5500BFA5"));
+        mTvBangPreview.setBackground(preBg);
+        LinearLayout.LayoutParams preLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        preLp.topMargin = dp(8);
+        pane.addView(mTvBangPreview, preLp);
+
+        // Utility toolbar row (Drag-select lock / Select All / Invert / Clear / Punct)
+        LinearLayout utilRow = new LinearLayout(mUiContext);
+        utilRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        uLp.topMargin = dp(7);
+
+        mBtnDragLock = makeSmallBtn("连续滑选:开", "#0D9488", v -> {
+            mBangDragSelectMode = !mBangDragSelectMode;
+            updateDragLockStyle();
+        });
+        utilRow.addView(mBtnDragLock);
+        utilRow.addView(makeSmallBtn("全选", "#334155", v -> setAllBangSelection(true)));
+        utilRow.addView(makeSmallBtn("反选", "#334155", v -> invertBangSelection()));
+        utilRow.addView(makeSmallBtn("清空", "#334155", v -> setAllBangSelection(false)));
+        mBtnPunctToggle = makeSmallBtn("标点:显", "#334155", v -> {
+            mBangHidePunct = !mBangHidePunct;
+            mBtnPunctToggle.setText(mBangHidePunct ? "标点:隐" : "标点:显");
+            rebuildWordChips();
+        });
+        utilRow.addView(mBtnPunctToggle);
+        pane.addView(utilRow, uLp);
+
+        // Scrollable word chip flow area
+        FrameLayout flowWrap = new FrameLayout(mUiContext);
+        mBangScrollView = new ScrollView(mUiContext);
+        mWordFlow = new InlineWordFlowLayout(mUiContext);
+        mWordFlow.setPadding(dp(2), dp(6), dp(2), dp(10));
+        mBangScrollView.addView(mWordFlow, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        flowWrap.addView(mBangScrollView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        mTvBangLoading = new TextView(mUiContext);
+        mTvBangLoading.setTextColor(Color.parseColor("#93C5FD"));
+        mTvBangLoading.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        mTvBangLoading.setGravity(Gravity.CENTER);
+        mTvBangLoading.setVisibility(View.GONE);
+        flowWrap.addView(mTvBangLoading, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout.LayoutParams flowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, (int) (screenH * 0.39f));
+        flowLp.topMargin = dp(8);
+        pane.addView(flowWrap, flowLp);
+
+        // Bottom commit bar: Copy Only vs Paste Into Input Box!
+        LinearLayout bottomBar = new LinearLayout(mUiContext);
+        bottomBar.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bLp.topMargin = dp(8);
+
+        TextView btnCopyOnly = new TextView(mUiContext);
+        btnCopyOnly.setText("仅复制");
+        btnCopyOnly.setTextColor(Color.WHITE);
+        btnCopyOnly.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        btnCopyOnly.getPaint().setFakeBoldText(true);
+        btnCopyOnly.setGravity(Gravity.CENTER);
+        btnCopyOnly.setPadding(dp(8), dp(10), dp(8), dp(10));
+        GradientDrawable copyBg = new GradientDrawable();
+        copyBg.setColor(Color.parseColor("#3949AB"));
+        copyBg.setCornerRadius(dp(11));
+        btnCopyOnly.setBackground(copyBg);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cLp.rightMargin = dp(8);
+        btnCopyOnly.setOnClickListener(v -> commitInlineBigBang(false));
+        bottomBar.addView(btnCopyOnly, cLp);
+
+        TextView btnPasteBack = new TextView(mUiContext);
+        btnPasteBack.setText("✨ 粘贴到输入框");
+        btnPasteBack.setTextColor(Color.WHITE);
+        btnPasteBack.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        btnPasteBack.getPaint().setFakeBoldText(true);
+        btnPasteBack.setGravity(Gravity.CENTER);
+        btnPasteBack.setPadding(dp(8), dp(10), dp(8), dp(10));
+        GradientDrawable pasteBg = new GradientDrawable();
+        pasteBg.setColor(Color.parseColor("#00BFA5"));
+        pasteBg.setCornerRadius(dp(11));
+        btnPasteBack.setBackground(pasteBg);
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.8f);
+        btnPasteBack.setOnClickListener(v -> commitInlineBigBang(true));
+        bottomBar.addView(btnPasteBack, pLp);
+
+        pane.addView(bottomBar, bLp);
+        return pane;
+    }
+
+    private void showHistoryPane() {
+        if (mBangPane != null) mBangPane.setVisibility(View.GONE);
+        if (mHistoryPane != null) mHistoryPane.setVisibility(View.VISIBLE);
+    }
+
+    private void openInlineBigBang(String text) {
+        if (TextUtils.isEmpty(text)) return;
+        hideSearchKeyboard();
+        mBangSourceText = text;
+        mBangFineCharMode = false;
+        mBangHidePunct = false;
+        mBangDragSelectMode = true;
+        if (mBtnBangMode != null) mBtnBangMode.setText("智能分词");
+        if (mBtnPunctToggle != null) mBtnPunctToggle.setText("标点:显");
+        updateDragLockStyle();
+
+        if (mHistoryPane != null) mHistoryPane.setVisibility(View.GONE);
+        if (mBangPane != null) mBangPane.setVisibility(View.VISIBLE);
+        runInlineSegmentation(text);
+    }
+
+    private void runInlineSegmentation(final String text) {
+        if (mWordFlow == null || mTvBangLoading == null) return;
+        mWordFlow.removeAllViews();
+        mBangTokens.clear();
+        mBangSelected.clear();
+        mTvBangLoading.setText("正在离线 Jieba 分词…");
+        mTvBangLoading.setVisibility(View.VISIBLE);
+        updateBangPreview();
+
+        if (mBangFineCharMode) {
+            mBgExecutor.execute(() -> {
+                List<String> tokens = LocalWordSegmenter.segmentFine(text);
+                mMainHandler.post(() -> applyInlineTokens(text, tokens));
+            });
+        } else {
+            LocalWordSegmenter.segmentSmartAsync(text, tokens -> applyInlineTokens(text, tokens));
         }
     }
 
-    private void dismissInternal() {
+    private void applyInlineTokens(String expectedSource, List<String> tokens) {
+        if (!mShowing || !TextUtils.equals(expectedSource, mBangSourceText)) return;
+        mTvBangLoading.setVisibility(View.GONE);
+        mBangTokens.clear();
+        mBangSelected.clear();
+        if (tokens != null) {
+            for (String t : tokens) {
+                if (t == null || "\n".equals(t) || "\r".equals(t)) continue;
+                mBangTokens.add(t);
+                mBangSelected.add(Boolean.FALSE);
+            }
+        }
+        rebuildWordChips();
+    }
+
+    private void rebuildWordChips() {
+        if (mWordFlow == null) return;
+        mWordFlow.removeAllViews();
+        for (int i = 0; i < mBangTokens.size(); i++) {
+            String tok = mBangTokens.get(i);
+            if (mBangHidePunct && PURE_PUNCT.matcher(tok).matches()) {
+                continue;
+            }
+            TextView chip = new TextView(mUiContext);
+            chip.setText(tok);
+            chip.setTag(i);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            chip.setPadding(dp(9), dp(6), dp(9), dp(6));
+            applyChipVisual(chip, Boolean.TRUE.equals(mBangSelected.get(i)));
+            mWordFlow.addView(chip);
+        }
+        updateBangPreview();
+    }
+
+    private void applyChipVisual(TextView chip, boolean selected) {
+        chip.setTextColor(selected ? Color.WHITE : Color.parseColor("#E2E8F0"));
+        chip.getPaint().setFakeBoldText(selected);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(selected ? Color.parseColor("#00BFA5") : Color.parseColor("#2E3B52"));
+        bg.setCornerRadius(dp(8));
+        bg.setStroke(dp(1), selected ? Color.parseColor("#99F6E4") : Color.parseColor("#475569"));
+        chip.setBackground(bg);
+    }
+
+    private void setAllBangSelection(boolean select) {
+        for (int i = 0; i < mBangSelected.size(); i++) {
+            mBangSelected.set(i, select);
+        }
+        syncChipVisuals();
+    }
+
+    private void invertBangSelection() {
+        for (int i = 0; i < mBangSelected.size(); i++) {
+            mBangSelected.set(i, !Boolean.TRUE.equals(mBangSelected.get(i)));
+        }
+        syncChipVisuals();
+    }
+
+    private void syncChipVisuals() {
+        if (mWordFlow == null) return;
+        for (int i = 0; i < mWordFlow.getChildCount(); i++) {
+            View child = mWordFlow.getChildAt(i);
+            if (child instanceof TextView && child.getTag() instanceof Integer) {
+                int idx = (Integer) child.getTag();
+                if (idx >= 0 && idx < mBangSelected.size()) {
+                    applyChipVisual((TextView) child, Boolean.TRUE.equals(mBangSelected.get(idx)));
+                }
+            }
+        }
+        updateBangPreview();
+    }
+
+    private String getBangSelectedText() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < mBangTokens.size() && i < mBangSelected.size(); i++) {
+            if (Boolean.TRUE.equals(mBangSelected.get(i))) {
+                String tok = mBangTokens.get(i);
+                if (mBangHidePunct && PURE_PUNCT.matcher(tok).matches()) continue;
+                sb.append(tok);
+            }
+        }
+        return sb.toString();
+    }
+
+    private void updateBangPreview() {
+        if (mTvBangPreview == null) return;
+        String sel = getBangSelectedText();
+        if (TextUtils.isEmpty(sel)) {
+            mTvBangPreview.setText("轻点或滑动手指连续选词（未选时点按钮将粘贴全文）");
+        } else {
+            mTvBangPreview.setText("已选 " + sel.length() + " 字：" + sel);
+        }
+    }
+
+    private void updateDragLockStyle() {
+        if (mBtnDragLock == null) return;
+        mBtnDragLock.setText(mBangDragSelectMode ? "连续滑选:开" : "滚动模式");
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(Color.parseColor(mBangDragSelectMode ? "#0D9488" : "#475569"));
+        d.setCornerRadius(dp(8));
+        mBtnDragLock.setBackground(d);
+    }
+
+    private void commitInlineBigBang(boolean pasteIntoInput) {
+        String chosen = getBangSelectedText();
+        if (TextUtils.isEmpty(chosen)) {
+            chosen = mBangSourceText;
+        }
+        if (TextUtils.isEmpty(chosen)) {
+            dismissDeferred();
+            return;
+        }
+        // Save the segmented selection to History
+        TextVaultManager vault = TextVaultManager.getInstance(mAppContext);
+        vault.addEntry(mSourcePackage, "炸词复制", chosen, "炸词复制");
+        vault.markSelfClipboardWrite(chosen);
+
+        if (pasteIntoInput) {
+            triggerPasteText(chosen);
+        } else {
+            try {
+                ClipboardManager cm = (ClipboardManager) mAppContext.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("WanNengFenCi", chosen));
+                }
+            } catch (Throwable ignored) {
+            }
+            ToastUtil.show("已复制并存入历史（" + chosen.length() + " 字）");
+            dismissDeferred();
+        }
+    }
+
+    /**
+     * Multi-line wrapping flow layout with smooth tap + contiguous cross-line drag range selection!
+     */
+    private class InlineWordFlowLayout extends ViewGroup {
+        private final int hGap = dp(6);
+        private final int vGap = dp(7);
+        private int dragStartChild = -1;
+        private int dragLastChild = -1;
+        private boolean dragTargetVal = true;
+        private boolean[] preDragState;
+        private boolean movedDuringDrag = false;
+        private float downX, downY;
+
+        InlineWordFlowLayout(Context ctx) {
+            super(ctx);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int maxW = MeasureSpec.getSize(widthMeasureSpec);
+            int padL = getPaddingLeft(), padR = getPaddingRight();
+            int padT = getPaddingTop(), padB = getPaddingBottom();
+            int availW = Math.max(100, maxW - padL - padR);
+            int curX = 0, curY = 0, rowH = 0;
+
+            int count = getChildCount();
+            for (int i = 0; i < count; i++) {
+                View child = getChildAt(i);
+                child.measure(
+                        MeasureSpec.makeMeasureSpec(availW, MeasureSpec.AT_MOST),
+                        MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+                int cw = child.getMeasuredWidth();
+                int ch = child.getMeasuredHeight();
+                if (curX > 0 && curX + cw > availW) {
+                    curX = 0;
+                    curY += rowH + vGap;
+                    rowH = 0;
+                }
+                curX += cw + hGap;
+                if (ch > rowH) rowH = ch;
+            }
+            int totalH = padT + padB + curY + rowH;
+            setMeasuredDimension(maxW, Math.max(dp(48), totalH));
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int padL = getPaddingLeft(), padR = getPaddingRight();
+            int availW = Math.max(100, (r - l) - padL - padR);
+            int curX = padL, curY = getPaddingTop(), rowH = 0;
+
+            int count = getChildCount();
+            for (int i = 0; i < count; i++) {
+                View child = getChildAt(i);
+                int cw = child.getMeasuredWidth();
+                int ch = child.getMeasuredHeight();
+                if (curX > padL && (curX - padL) + cw > availW) {
+                    curX = padL;
+                    curY += rowH + vGap;
+                    rowH = 0;
+                }
+                child.layout(curX, curY, curX + cw, curY + ch);
+                curX += cw + hGap;
+                if (ch > rowH) rowH = ch;
+            }
+        }
+
+        private int findChildIndexAt(float x, float y) {
+            int pad = dp(4);
+            Rect rect = new Rect();
+            int closest = -1;
+            int bestDist = Integer.MAX_VALUE;
+            for (int i = 0; i < getChildCount(); i++) {
+                View c = getChildAt(i);
+                rect.set(c.getLeft() - pad, c.getTop() - pad, c.getRight() + pad, c.getBottom() + pad);
+                if (rect.contains((int) x, (int) y)) {
+                    return i;
+                }
+                // Snap to nearest word on same row while dragging across whitespace
+                if (y >= c.getTop() - vGap && y <= c.getBottom() + vGap) {
+                    int dx = (int) Math.abs(x - (c.getLeft() + c.getRight()) * 0.5f);
+                    if (dx < bestDist) {
+                        bestDist = dx;
+                        closest = i;
+                    }
+                }
+            }
+            return movedDuringDrag ? closest : -1;
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            float x = ev.getX();
+            float y = ev.getY();
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = x;
+                    downY = y;
+                    movedDuringDrag = false;
+                    dragStartChild = findChildIndexAt(x, y);
+                    dragLastChild = dragStartChild;
+                    if (dragStartChild >= 0) {
+                        int tokIdx = getTokenIndexOfChild(dragStartChild);
+                        dragTargetVal = tokIdx >= 0 && !Boolean.TRUE.equals(mBangSelected.get(tokIdx));
+                        preDragState = new boolean[mBangSelected.size()];
+                        for (int i = 0; i < mBangSelected.size(); i++) {
+                            preDragState[i] = Boolean.TRUE.equals(mBangSelected.get(i));
+                        }
+                        if (mBangDragSelectMode && getParent() != null) {
+                            getParent().requestDisallowInterceptTouchEvent(true);
+                        }
+                        return true;
+                    }
+                    return false;
+
+                case MotionEvent.ACTION_MOVE:
+                    if (dragStartChild < 0 || !mBangDragSelectMode) return false;
+                    if (!movedDuringDrag && (Math.abs(x - downX) > dp(6) || Math.abs(y - downY) > dp(6))) {
+                        movedDuringDrag = true;
+                    }
+                    if (movedDuringDrag) {
+                        int cur = findChildIndexAt(x, y);
+                        if (cur >= 0 && cur != dragLastChild) {
+                            dragLastChild = cur;
+                            applyContiguousRange(dragStartChild, cur);
+                        }
+                    }
+                    return true;
+
+                case MotionEvent.ACTION_UP:
+                    if (dragStartChild >= 0) {
+                        if (!movedDuringDrag) {
+                            int tokIdx = getTokenIndexOfChild(dragStartChild);
+                            if (tokIdx >= 0 && tokIdx < mBangSelected.size()) {
+                                mBangSelected.set(tokIdx, dragTargetVal);
+                                syncChipVisuals();
+                            }
+                        } else if (dragLastChild >= 0) {
+                            applyContiguousRange(dragStartChild, dragLastChild);
+                        }
+                    }
+                    resetDrag();
+                    return true;
+
+                case MotionEvent.ACTION_CANCEL:
+                    resetDrag();
+                    return true;
+            }
+            return super.onTouchEvent(ev);
+        }
+
+        private void applyContiguousRange(int a, int b) {
+            if (preDragState == null) return;
+            for (int i = 0; i < preDragState.length && i < mBangSelected.size(); i++) {
+                mBangSelected.set(i, preDragState[i]);
+            }
+            int lo = Math.min(a, b);
+            int hi = Math.max(a, b);
+            for (int c = lo; c <= hi && c < getChildCount(); c++) {
+                int tokIdx = getTokenIndexOfChild(c);
+                if (tokIdx >= 0 && tokIdx < mBangSelected.size()) {
+                    mBangSelected.set(tokIdx, dragTargetVal);
+                }
+            }
+            syncChipVisuals();
+        }
+
+        private int getTokenIndexOfChild(int childIndex) {
+            if (childIndex < 0 || childIndex >= getChildCount()) return -1;
+            Object tag = getChildAt(childIndex).getTag();
+            return (tag instanceof Integer) ? (Integer) tag : -1;
+        }
+
+        private void resetDrag() {
+            dragStartChild = -1;
+            dragLastChild = -1;
+            preDragState = null;
+            movedDuringDrag = false;
+            if (getParent() != null) {
+                getParent().requestDisallowInterceptTouchEvent(false);
+            }
+        }
+    }
+
+    // ==================== Dismiss & History Card Rendering ====================
+
+    private void hideSearchKeyboard() {
         if (mEtSearch != null) {
             try {
-                InputMethodManager imm = (InputMethodManager) mContext.getSystemService(Context.INPUT_METHOD_SERVICE);
+                InputMethodManager imm = (InputMethodManager) mAppContext.getSystemService(Context.INPUT_METHOD_SERVICE);
                 if (imm != null) imm.hideSoftInputFromWindow(mEtSearch.getWindowToken(), 0);
             } catch (Throwable ignored) {
             }
         }
+    }
+
+    private void dismissInternal() {
+        hideSearchKeyboard();
         if (mOverlayRoot != null) {
             try {
                 mWindowManager.removeView(mOverlayRoot);
@@ -340,6 +906,8 @@ public class QuickVaultOverlayController {
             }
             mOverlayRoot = null;
         }
+        mHistoryPane = null;
+        mBangPane = null;
         mShowing = false;
     }
 
@@ -357,7 +925,7 @@ public class QuickVaultOverlayController {
         for (String[] pair : cats) {
             final String key = pair[0];
             boolean active = key.equals(mCurrentCategory);
-            TextView chip = new TextView(mContext);
+            TextView chip = new TextView(mUiContext);
             chip.setText(pair[1]);
             chip.setTextColor(active ? Color.WHITE : Color.parseColor("#CBD5E1"));
             chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
@@ -381,14 +949,14 @@ public class QuickVaultOverlayController {
 
     private void refreshList() {
         if (mListContainer == null) return;
-        List<TextVaultManager.VaultEntry> list = TextVaultManager.getInstance(mContext)
+        List<TextVaultManager.VaultEntry> list = TextVaultManager.getInstance(mAppContext)
                 .searchEntries(mCurrentQuery, mCurrentCategory);
         if (mTvCount != null) {
             mTvCount.setText(list.size() + " 条");
         }
         mListContainer.removeAllViews();
         if (list.isEmpty()) {
-            TextView empty = new TextView(mContext);
+            TextView empty = new TextView(mUiContext);
             empty.setText(TextUtils.isEmpty(mCurrentQuery)
                     ? "当前分类暂无历史记录\n复制文字、图片或文件后会自动出现在这里"
                     : "未找到包含「" + mCurrentQuery + "」的历史记录");
@@ -400,12 +968,12 @@ public class QuickVaultOverlayController {
             return;
         }
         SimpleDateFormat fmt = new SimpleDateFormat("MM-dd HH:mm", Locale.getDefault());
-        int renderCap = Math.min(list.size(), 80); // keep overlay silky-smooth even with 1000+ entries
+        int renderCap = Math.min(list.size(), 80);
         for (int i = 0; i < renderCap; i++) {
             mListContainer.addView(buildItemCard(list.get(i), fmt));
         }
         if (list.size() > renderCap) {
-            TextView more = new TextView(mContext);
+            TextView more = new TextView(mUiContext);
             more.setText("已展示前 " + renderCap + " 条，请输入关键词快速检索其余 " + (list.size() - renderCap) + " 条");
             more.setTextColor(Color.parseColor("#94A3B8"));
             more.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
@@ -416,7 +984,7 @@ public class QuickVaultOverlayController {
     }
 
     private View buildItemCard(final TextVaultManager.VaultEntry entry, SimpleDateFormat fmt) {
-        LinearLayout card = new LinearLayout(mContext);
+        LinearLayout card = new LinearLayout(mUiContext);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(10), dp(9), dp(10), dp(9));
         GradientDrawable bg = new GradientDrawable();
@@ -429,8 +997,7 @@ public class QuickVaultOverlayController {
         cardLp.bottomMargin = dp(7);
         card.setLayoutParams(cardLp);
 
-        // Meta row
-        TextView meta = new TextView(mContext);
+        TextView meta = new TextView(mUiContext);
         String prefix = entry.pinned ? "📌 置顶 · " : "";
         String sizeInfo = entry.isText()
                 ? ((entry.text == null ? 0 : entry.text.length()) + "字")
@@ -440,16 +1007,15 @@ public class QuickVaultOverlayController {
         meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         card.addView(meta);
 
-        // Content body
         if (entry.isImage()) {
-            LinearLayout mediaRow = new LinearLayout(mContext);
+            LinearLayout mediaRow = new LinearLayout(mUiContext);
             mediaRow.setOrientation(LinearLayout.HORIZONTAL);
             mediaRow.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams mrLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             mrLp.topMargin = dp(6);
 
-            ImageView thumb = new ImageView(mContext);
+            ImageView thumb = new ImageView(mUiContext);
             thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
             Bitmap bmp = decodeThumbnail(entry.mediaPath, dp(64));
             if (bmp != null) {
@@ -461,7 +1027,7 @@ public class QuickVaultOverlayController {
             tLp.rightMargin = dp(10);
             mediaRow.addView(thumb, tLp);
 
-            TextView info = new TextView(mContext);
+            TextView info = new TextView(mUiContext);
             info.setText("🖼️ " + (TextUtils.isEmpty(entry.fileName) ? "剪贴板图片" : entry.fileName)
                     + "\n" + TextVaultManager.formatFileSize(entry.fileSize));
             info.setTextColor(Color.WHITE);
@@ -470,7 +1036,7 @@ public class QuickVaultOverlayController {
             card.addView(mediaRow, mrLp);
             card.setOnClickListener(v -> triggerPasteEntry(entry));
         } else if (entry.isFile()) {
-            TextView info = new TextView(mContext);
+            TextView info = new TextView(mUiContext);
             info.setText("📎 " + (TextUtils.isEmpty(entry.fileName) ? entry.text : entry.fileName)
                     + "  (" + TextVaultManager.formatFileSize(entry.fileSize) + ")");
             info.setTextColor(Color.WHITE);
@@ -483,7 +1049,7 @@ public class QuickVaultOverlayController {
             card.addView(info, iLp);
             card.setOnClickListener(v -> triggerPasteEntry(entry));
         } else {
-            TextView body = new TextView(mContext);
+            TextView body = new TextView(mUiContext);
             body.setText(entry.text);
             body.setTextColor(Color.parseColor("#F1F5F9"));
             body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.2f);
@@ -493,13 +1059,10 @@ public class QuickVaultOverlayController {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             bLp.topMargin = dp(4);
             card.addView(body, bLp);
-
-            // Tapping the text card directly pastes it right into the active input box!
             card.setOnClickListener(v -> triggerPasteText(entry.text));
         }
 
-        // Action row
-        LinearLayout actions = new LinearLayout(mContext);
+        LinearLayout actions = new LinearLayout(mUiContext);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -507,21 +1070,21 @@ public class QuickVaultOverlayController {
 
         if (entry.isText()) {
             actions.addView(makeSmallBtn("直接粘贴", "#00BFA5", v -> triggerPasteText(entry.text)));
-            actions.addView(makeSmallBtn("炸词粘贴", "#3949AB", v -> launchBigBangPasteBack(entry.text)));
+            actions.addView(makeSmallBtn("炸词粘贴", "#3949AB", v -> openInlineBigBang(entry.text)));
         } else if (entry.isImage()) {
             actions.addView(makeSmallBtn("粘贴/复制图", "#00BFA5", v -> triggerPasteEntry(entry)));
-            actions.addView(makeSmallBtn("OCR炸词贴", "#8E24AA", v -> runImageOcrAndPasteBack(entry)));
+            actions.addView(makeSmallBtn("OCR炸词贴", "#8E24AA", v -> runImageOcrInline(entry)));
         } else {
             actions.addView(makeSmallBtn("复制文件", "#00BFA5", v -> triggerPasteEntry(entry)));
             actions.addView(makeSmallBtn("分享", "#3949AB", v -> shareMediaFile(entry)));
         }
 
         actions.addView(makeSmallBtn(entry.pinned ? "取消顶" : "置顶", "#D97706", v -> {
-            TextVaultManager.getInstance(mContext).togglePin(entry.id);
+            TextVaultManager.getInstance(mAppContext).togglePin(entry.id);
             refreshList();
         }));
         actions.addView(makeSmallBtn("删", "#DC2626", v -> {
-            TextVaultManager.getInstance(mContext).deleteEntry(entry.id);
+            TextVaultManager.getInstance(mAppContext).deleteEntry(entry.id);
             refreshList();
         }));
 
@@ -531,54 +1094,59 @@ public class QuickVaultOverlayController {
 
     private void triggerPasteText(String text) {
         if (TextUtils.isEmpty(text)) return;
-        dismissInternal();
-        Intent i = new Intent(ConstantUtil.VAULT_PASTE_TO_INPUT_BROADCAST);
-        i.setPackage(mContext.getPackageName());
-        i.putExtra(ConstantUtil.EXTRA_PASTE_TEXT, text);
-        mContext.sendBroadcast(i);
+        dismissDeferred();
+        mMainHandler.postDelayed(() -> {
+            Intent i = new Intent(ConstantUtil.VAULT_PASTE_TO_INPUT_BROADCAST);
+            i.setPackage(mAppContext.getPackageName());
+            i.putExtra(ConstantUtil.EXTRA_PASTE_TEXT, text);
+            mAppContext.sendBroadcast(i);
+        }, 40);
     }
 
     private void triggerPasteEntry(TextVaultManager.VaultEntry entry) {
-        dismissInternal();
-        Intent i = new Intent(ConstantUtil.VAULT_PASTE_TO_INPUT_BROADCAST);
-        i.setPackage(mContext.getPackageName());
-        i.putExtra(ConstantUtil.EXTRA_PASTE_ENTRY_ID, entry.id);
-        mContext.sendBroadcast(i);
+        dismissDeferred();
+        mMainHandler.postDelayed(() -> {
+            Intent i = new Intent(ConstantUtil.VAULT_PASTE_TO_INPUT_BROADCAST);
+            i.setPackage(mAppContext.getPackageName());
+            i.putExtra(ConstantUtil.EXTRA_PASTE_ENTRY_ID, entry.id);
+            mAppContext.sendBroadcast(i);
+        }, 40);
     }
 
-    private void launchBigBangPasteBack(String text) {
-        if (TextUtils.isEmpty(text)) return;
-        dismissInternal();
-        try {
-            Intent intent = new Intent(mContext, BigBangActivity.class);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            intent.putExtra(BigBangActivity.TO_SPLIT_STR, text);
-            intent.putExtra(BigBangActivity.EXTRA_FROM_VAULT, true);
-            intent.putExtra(BigBangActivity.EXTRA_PASTE_BACK_MODE, true);
-            mContext.startActivity(intent);
-        } catch (Throwable e) {
-            ToastUtil.show("打开炸词失败: " + e.getMessage());
-        }
-    }
-
-    private void runImageOcrAndPasteBack(TextVaultManager.VaultEntry entry) {
+    private void runImageOcrInline(TextVaultManager.VaultEntry entry) {
         if (TextUtils.isEmpty(entry.mediaPath) || !new File(entry.mediaPath).exists()) {
             ToastUtil.show("本地图片文件不存在");
             return;
         }
-        dismissInternal();
-        ToastUtil.show("PP-OCRv6 正在识别图片文字…");
+        hideSearchKeyboard();
+        if (mHistoryPane != null) mHistoryPane.setVisibility(View.GONE);
+        if (mBangPane != null) mBangPane.setVisibility(View.VISIBLE);
+        if (mWordFlow != null) mWordFlow.removeAllViews();
+        if (mTvBangLoading != null) {
+            mTvBangLoading.setText("🔍 PP-OCRv6_medium 正在离线识别图片文字…");
+            mTvBangLoading.setVisibility(View.VISIBLE);
+        }
+        if (mTvBangPreview != null) {
+            mTvBangPreview.setText("识别完成后可直接点选或滑选词语，一键粘贴进输入框");
+        }
         OfflineOcrEngine.recognizeFile(entry.mediaPath, new OfflineOcrEngine.Callback() {
             @Override
             public void onSuccess(String recognizedText) {
-                TextVaultManager.getInstance(mContext).addEntry(
+                TextVaultManager.getInstance(mAppContext).addEntry(
                         mSourcePackage, "图片OCR提取", recognizedText, "离线OCR");
-                launchBigBangPasteBack(recognizedText);
+                mMainHandler.post(() -> {
+                    if (mShowing) {
+                        openInlineBigBang(recognizedText);
+                    }
+                });
             }
 
             @Override
             public void onError(Throwable throwable) {
-                ToastUtil.show("图片识图失败: " + throwable.getMessage());
+                mMainHandler.post(() -> {
+                    ToastUtil.show("图片识图失败: " + throwable.getMessage());
+                    if (mShowing) showHistoryPane();
+                });
             }
         });
     }
@@ -588,16 +1156,15 @@ public class QuickVaultOverlayController {
             ToastUtil.show("本地文件不存在");
             return;
         }
-        dismissInternal();
         try {
-            Uri uri = FileProvider.getUriForFile(mContext, mContext.getPackageName() + ".fileprovider", new File(entry.mediaPath));
+            Uri uri = FileProvider.getUriForFile(mAppContext, mAppContext.getPackageName() + ".fileprovider", new File(entry.mediaPath));
             Intent share = new Intent(Intent.ACTION_SEND);
             share.setType(TextUtils.isEmpty(entry.mimeType) ? "*/*" : entry.mimeType);
             share.putExtra(Intent.EXTRA_STREAM, uri);
             share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
             Intent chooser = Intent.createChooser(share, "分享文件");
-            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            mContext.startActivity(chooser);
+            BigBangMonitorService.launchActivitySafe(chooser);
+            mMainHandler.postDelayed(this::dismissInternal, 140);
         } catch (Throwable e) {
             ToastUtil.show("分享失败: " + e.getMessage());
         }
@@ -623,7 +1190,7 @@ public class QuickVaultOverlayController {
     }
 
     private TextView makeHeaderAction(String label, String colorHex) {
-        TextView tv = new TextView(mContext);
+        TextView tv = new TextView(mUiContext);
         tv.setText(label);
         tv.setTextColor(Color.parseColor(colorHex));
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
@@ -632,15 +1199,29 @@ public class QuickVaultOverlayController {
         return tv;
     }
 
-    private TextView makeSmallBtn(String label, String colorHex, View.OnClickListener listener) {
-        TextView tv = new TextView(mContext);
+    private TextView makePillToggle(String label, String colorHex) {
+        TextView tv = new TextView(mUiContext);
         tv.setText(label);
         tv.setTextColor(Color.WHITE);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         tv.getPaint().setFakeBoldText(true);
+        tv.setPadding(dp(9), dp(4), dp(9), dp(4));
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(Color.parseColor(colorHex));
+        d.setCornerRadius(dp(12));
+        tv.setBackground(d);
+        return tv;
+    }
+
+    private TextView makeSmallBtn(String label, String colorHex, View.OnClickListener listener) {
+        TextView tv = new TextView(mUiContext);
+        tv.setText(label);
+        tv.setTextColor(Color.WHITE);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+        tv.getPaint().setFakeBoldText(true);
         tv.setGravity(Gravity.CENTER);
         tv.setSingleLine(true);
-        tv.setPadding(dp(8), dp(6), dp(8), dp(6));
+        tv.setPadding(dp(6), dp(6), dp(6), dp(6));
         GradientDrawable d = new GradientDrawable();
         d.setColor(Color.parseColor(colorHex));
         d.setCornerRadius(dp(8));
@@ -649,7 +1230,7 @@ public class QuickVaultOverlayController {
                 label.length() <= 2 ? ViewGroup.LayoutParams.WRAP_CONTENT : 0,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 label.length() <= 2 ? 0f : 1f);
-        lp.rightMargin = dp(5);
+        lp.rightMargin = dp(4);
         tv.setLayoutParams(lp);
         tv.setOnClickListener(listener);
         return tv;
@@ -657,6 +1238,6 @@ public class QuickVaultOverlayController {
 
     private int dp(float v) {
         return (int) TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, v, mContext.getResources().getDisplayMetrics());
+                TypedValue.COMPLEX_UNIT_DIP, v, mAppContext.getResources().getDisplayMetrics());
     }
 }

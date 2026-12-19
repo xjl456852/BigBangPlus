@@ -19,8 +19,11 @@ import androidx.viewpager.widget.ViewPager;
 
 import com.forfan.bigbang.R;
 import com.forfan.bigbang.component.base.BaseActivity;
+import com.forfan.bigbang.component.service.BigBangMonitorService;
+import com.forfan.bigbang.shizuku.ShizukuBridge;
 import com.forfan.bigbang.util.ArcTipViewController;
 import com.forfan.bigbang.util.ConstantUtil;
+import com.forfan.bigbang.util.ToastUtil;
 import com.forfan.bigbang.util.UrlCountUtil;
 import com.google.android.material.tabs.TabLayout;
 import com.shang.commonjar.contentProvider.SPHelper;
@@ -77,12 +80,26 @@ public class SettingActivity extends BaseActivity {
         SPHelper.save(ConstantUtil.SETTING_OPEN_TIMES, openTimes + 1);
     }
 
+    private static long sLastAutoHealMs = 0L;
+
     @Override
     protected void onResume() {
         super.onResume();
         if (SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)
                 && Settings.canDrawOverlays(this)) {
             ArcTipViewController.getInstance().show();
+        }
+        // Auto-heal AccessibilityService via Shizuku if Android disconnected it after update/crash
+        if (!BigBangMonitorService.isServiceRunning()
+                && ShizukuBridge.isPermissionGranted()
+                && (System.currentTimeMillis() - sLastAutoHealMs) > 10_000L) {
+            sLastAutoHealMs = System.currentTimeMillis();
+            new Thread(() -> {
+                boolean ok = ShizukuBridge.enableAccessibilityViaShizuku(getApplicationContext());
+                if (ok) {
+                    runOnUiThread(() -> ToastUtil.show("已通过 Shizuku 自动恢复无障碍与双击历史服务"));
+                }
+            }, "BigBang-AutoHeal").start();
         }
     }
 

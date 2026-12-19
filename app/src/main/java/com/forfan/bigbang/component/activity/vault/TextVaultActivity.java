@@ -126,9 +126,25 @@ public class TextVaultActivity extends BaseActivity {
         super.onDestroy();
     }
 
+    private static long sLastAutoHealMs = 0L;
+
     @Override
     protected void onResume() {
         super.onResume();
+        if (!BigBangMonitorService.isServiceRunning()
+                && ShizukuBridge.isPermissionGranted()
+                && (System.currentTimeMillis() - sLastAutoHealMs) > 10_000L) {
+            sLastAutoHealMs = System.currentTimeMillis();
+            new Thread(() -> {
+                boolean ok = ShizukuBridge.enableAccessibilityViaShizuku(getApplicationContext());
+                if (ok) {
+                    runOnUiThread(() -> {
+                        ToastUtil.show("已通过 Shizuku 自动恢复无障碍与双击历史服务");
+                        refreshUi();
+                    });
+                }
+            }, "BigBang-VaultAutoHeal").start();
+        }
         refreshUi();
     }
 
@@ -454,6 +470,15 @@ public class TextVaultActivity extends BaseActivity {
                 + "\nShizuku：" + shizukuStatus + "  |  LSPosed：" + (xposedOn ? "已激活" : "免Root模式")
                 + "\n剪贴板历史：" + clipDesc
                 + "\n离线引擎：" + engineName + timingDetail + " + Jieba 35万词";
+        // If a previous crash log exists, show a quick copy/clear diagnostic button in status
+        File crashFile = com.forfan.bigbang.BigBangApp.getLastCrashFile();
+        if (crashFile != null && crashFile.exists() && crashFile.length() > 0) {
+            status += "\n⚠️ 检测到上次异常日志（长按状态栏可查看/清除）";
+            mTvStatus.setOnLongClickListener(v -> {
+                showCrashLogDialog(crashFile);
+                return true;
+            });
+        }
         mTvStatus.setText(status);
 
         renderFilteredList();
@@ -985,6 +1010,26 @@ public class TextVaultActivity extends BaseActivity {
                 })
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    private void showCrashLogDialog(File crashFile) {
+        try {
+            byte[] buf = new byte[(int) Math.min(crashFile.length(), 16384)];
+            try (FileInputStream fis = new FileInputStream(crashFile)) {
+                int n = fis.read(buf);
+                String text = n > 0 ? new String(buf, 0, n, java.nio.charset.StandardCharsets.UTF_8) : "";
+                new AlertDialog.Builder(this)
+                        .setTitle("上次异常诊断日志")
+                        .setMessage(text)
+                        .setPositiveButton("复制日志", (d, w) -> copyToClipboard(text))
+                        .setNegativeButton("清除日志", (d, w) -> {
+                            crashFile.delete();
+                            refreshUi();
+                        })
+                        .show();
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private int dp(int v) {
