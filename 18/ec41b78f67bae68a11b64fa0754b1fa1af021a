@@ -1,0 +1,26 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/component/activity/setting/AntiBlockCollectorCard.java
+  h_7377e0f7ae09dc 101-115,139-146
+app/src/main/java/com/forfan/bigbang/component/activity/setting/FloatAndNotifySettingCard.java
+  h_7377e0f7ae09dc 22,99-111
+app/src/main/java/com/forfan/bigbang/component/activity/setting/SettingActivity.java
+  h_7377e0f7ae09dc 8,22,80-88
+app/src/main/java/com/forfan/bigbang/component/activity/vault/TextVaultActivity.java
+  h_7377e0f7ae09dc 69-76,79,438-455,478
+app/src/main/java/com/forfan/bigbang/shizuku/ShizukuBridge.java
+  h_7377e0f7ae09dc 224-225,233,235-239,242,257-276
+app/src/main/java/com/forfan/bigbang/util/ArcTipViewController.java
+  h_7377e0f7ae09dc 324-325,329,335-337,344-360,1139,1145-1147,1258-1262,1267
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "18ec41b78f67bae68a11b64fa0754b1fa1af021a",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
