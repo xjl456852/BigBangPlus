@@ -1,0 +1,38 @@
+README.md
+  h_7377e0f7ae09dc 7,47-48,50,74,86-88,127
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/component/activity/BigBangActivity.java
+  h_7377e0f7ae09dc 92,167,385
+app/src/main/java/com/forfan/bigbang/component/activity/setting/AntiBlockCollectorCard.java
+  h_7377e0f7ae09dc 84
+app/src/main/java/com/forfan/bigbang/component/activity/vault/ClipboardSettingsDialog.java
+  h_7377e0f7ae09dc 47,61
+app/src/main/java/com/forfan/bigbang/component/activity/vault/TextVaultActivity.java
+  h_7377e0f7ae09dc 659-660,790,971,1016
+app/src/main/java/com/forfan/bigbang/component/service/BigBangMonitorService.java
+  h_7377e0f7ae09dc 993,1108,1438,1455,1942-1944,1946,1948-1951,1955,1957-1960,1966-1971,1973-1977,1979-2000,2007,2014-2016,2098-2103,2150-2167
+app/src/main/java/com/forfan/bigbang/copy/CopyActivity.java
+  h_7377e0f7ae09dc 68,205,234,236,371,548-580
+app/src/main/java/com/forfan/bigbang/util/ArcTipViewController.java
+  h_7377e0f7ae09dc 75,1001,1064,1067,1104,1149,1407
+app/src/main/java/com/forfan/bigbang/vault/QuickVaultOverlayController.java
+  h_7377e0f7ae09dc 64,390,417,698,1092,1095
+app/src/main/java/com/forfan/bigbang/vault/TextVaultManager.java
+  h_7377e0f7ae09dc 1093
+app/src/main/res/values/strings.xml
+  h_7377e0f7ae09dc 27,37,48-49,72,140,165,460,471
+app/src/xposed/java/com/shang/xposed/XposedUniversalCopyHandler.java
+  h_7377e0f7ae09dc 125-141,155,179-180,198-200
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "33417a034cca047990f20f8f5a824cc9662adb6a",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
