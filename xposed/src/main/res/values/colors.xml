@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="black">#000000</color>
+    <color name="white">#FFFFFFFF</color>
+    <color name="text_color">@color/white</color>
+    <color name="primary_text">#212121</color>
+    <color name="secondary_text">#727272</color>
+    <color name="text_color_grey">#dddddd</color>
+
+    <color name="trans">#00000000</color>
+    <color name="primary">#FF283593</color>
+    <color name="primary_dark">#FF1A237E</color>
+    <color name="colorPrimaryDarkTransparent">@color/primary</color>
+    <color name="status_bar_color">@color/primary_dark</color>
+    <color name="half_trans">#CC0F172A</color>
+    <color name="divider">#E2E8F0</color>
+    <color name="quarter_transparent">#40000000</color>
+    <color name="shadow">#aa000000</color>
+    <color name="transparent">#00000000</color>
+
+    <color name="colorPrimary">#283593</color>
+    <color name="colorPrimaryDark">#1A237E</color>
+    <color name="lightPrimaryColor">#C5CAE9</color>
+    <color name="colorAccent">#00BFA5</color>
+    <color name="colorControlNormal">#FF64748B</color>
+    <color name="colorControlActivated">#00BFA5</color>
+    <color name="colorSwitchThumbNormal">#FF94A3B8</color>
+
+    <color name="colorPrimaryQuarter">#33283593</color>
+    <color name="colorPrimaryHalf">#90283593</color>
+    <color name="colorControlNormalHalf">#9064748B</color>
+    <color name="colorControlActivatedHalf">#00BFA5</color>
+    <color name="colorAccentQuarter">#3300BFA5</color>
+    <color name="colorAccentHalf">#9000BFA5</color>
+    <color name="intro_bg">#1E293B</color>
+
+</resources>

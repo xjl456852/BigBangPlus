@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="bigBang_tag_2" type="id"/>
+    <item name="bigBang_tag_1" type="id"/>
+    <item name="bigBang_tag_click" type="id"/>
+</resources>

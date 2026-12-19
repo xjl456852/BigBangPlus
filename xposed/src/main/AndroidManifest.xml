@@ -1,0 +1,29 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <activity
+            android:name=".setting.XposedAppManagerActivity"
+            android:exported="false"
+            android:theme="@style/BaseAppTheme" />
+        <activity
+            android:name=".forcetouch.ForceTouchActivity"
+            android:configChanges="keyboard|keyboardHidden"
+            android:exported="false"
+            android:theme="@style/BaseAppTheme"
+            android:windowSoftInputMode="adjustPan" />
+
+        <meta-data
+            android:name="xposedmodule"
+            android:value="true" />
+        <meta-data
+            android:name="xposeddescription"
+            android:value="万能分词 BigBangPlus (Android 17 / LSPosed)：支持在目标 App 内直接提取文本、解除防复制与防截屏限制，配合全离线 PP-OCRv6 与 Jieba 炸词。" />
+        <meta-data
+            android:name="xposedminversion"
+            android:value="93" />
+        <meta-data
+            android:name="xposedsharedprefs"
+            android:value="true" />
+    </application>
+
+</manifest>
