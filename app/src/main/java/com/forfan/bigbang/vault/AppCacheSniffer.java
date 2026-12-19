@@ -15,6 +15,7 @@ import android.os.Environment;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.text.TextUtils;
+import android.webkit.MimeTypeMap;
 
 import androidx.core.content.FileProvider;
 
@@ -440,48 +441,155 @@ public final class AppCacheSniffer {
     }
 
     /**
+     * Publishes a file to Android's system MediaStore (Downloads or Pictures) so third-party apps
+     * like WeChat (ShareImgUI -> SelectConversationUI) receive a genuine system `content://media/...`
+     * URI owned by MediaProvider — 100% immune to FileProvider multi-hop grant loss, ColorOS/Realme UI
+     * Chooser quirks, and HMA-OSS app-visibility hiding!
+     */
+    public static Uri publishToSystemMediaStore(Context context, File file, String mimeType) {
+        if (context == null || file == null || !file.exists() || file.length() <= 0) {
+            return null;
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return null;
+        }
+        try {
+            String fileName = file.getName();
+            String resolvedMime = resolveMimeFromNameOrFallback(fileName, mimeType);
+            boolean isImage = resolvedMime.startsWith("image/");
+            ContentResolver cr = context.getContentResolver();
+
+            Uri collection = isImage
+                    ? MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    : MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+            String relPath = isImage
+                    ? (Environment.DIRECTORY_PICTURES + "/WanNengFenCi_Share")
+                    : (Environment.DIRECTORY_DOWNLOADS + "/WanNengFenCi_Share");
+
+            // Clean up any previous copy with the exact same name owned by us in the share folder
+            try {
+                cr.delete(collection,
+                        MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.RELATIVE_PATH + "=?",
+                        new String[]{fileName, relPath + "/"});
+            } catch (Throwable ignored) {
+            }
+
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+            cv.put(MediaStore.MediaColumns.MIME_TYPE, resolvedMime);
+            cv.put(MediaStore.MediaColumns.RELATIVE_PATH, relPath);
+            cv.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+            Uri outUri = cr.insert(collection, cv);
+            if (outUri == null) {
+                return null;
+            }
+            try (FileInputStream fis = new FileInputStream(file);
+                 OutputStream os = cr.openOutputStream(outUri, "w")) {
+                if (os == null) {
+                    cr.delete(outUri, null, null);
+                    return null;
+                }
+                byte[] buf = new byte[32768];
+                int n;
+                while ((n = fis.read(buf)) != -1) {
+                    os.write(buf, 0, n);
+                }
+                os.flush();
+            } catch (Throwable writeErr) {
+                try {
+                    cr.delete(outUri, null, null);
+                } catch (Throwable ignored) {
+                }
+                return null;
+            }
+
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            cr.update(outUri, done, null, null);
+            return outUri;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static String resolveMimeFromNameOrFallback(String fileName, String fallbackMime) {
+        if (!TextUtils.isEmpty(fileName)) {
+            int dot = fileName.lastIndexOf('.');
+            if (dot > 0 && dot + 1 < fileName.length()) {
+                String ext = fileName.substring(dot + 1).toLowerCase(Locale.US);
+                String byExt = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+                if (!TextUtils.isEmpty(byExt)) {
+                    return byExt;
+                }
+                if ("xlsx".equals(ext)) return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+                if ("docx".equals(ext)) return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+                if ("pptx".equals(ext)) return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+                if ("md".equals(ext)) return "text/markdown";
+                if ("json".equals(ext)) return "application/json";
+            }
+        }
+        return TextUtils.isEmpty(fallbackMime) ? "application/octet-stream" : fallbackMime;
+    }
+
+    /**
      * Reliable Android 10-17 file sharing helper compatible with WeChat multi-activity handoff
-     * (ShareImgUI -> SelectConversationUI): ensures app-owned FileProvider file, attaches ClipData
-     * so Chooser propagates URI grants, and explicitly grants read permission to resolved share apps.
+     * (ShareImgUI -> SelectConversationUI): publishes via system MediaStore (`content://media/...`)
+     * first (immune to HMA-OSS & FileProvider cross-activity grant loss!), falling back to FileProvider.
      */
     public static void shareFileCompat(Context context, File file, String mimeType, String chooserTitle) {
+        sharePreparedUriCompat(context, file, null, mimeType, chooserTitle);
+    }
+
+    public static void sharePreparedUriCompat(Context context, File file, Uri prebuiltMediaUri,
+                                              String mimeType, String chooserTitle) {
         if (context == null || file == null || !file.exists() || file.length() <= 0) {
             return;
         }
-        File shareable = file;
-        // Ensure file lives under external-files-path/shared with clean readable permissions
-        try {
-            File extShared = context.getExternalFilesDir("shared");
-            if (extShared != null) {
-                if (!extShared.exists()) extShared.mkdirs();
-                String canonicalFile = file.getCanonicalPath();
-                String canonicalShared = extShared.getCanonicalPath();
-                if (!canonicalFile.startsWith(canonicalShared)) {
-                    File copy = new File(extShared, file.getName());
-                    try (FileInputStream fis = new FileInputStream(file);
-                         FileOutputStream fos = new FileOutputStream(copy)) {
-                        byte[] buf = new byte[32768];
-                        int n;
-                        while ((n = fis.read(buf)) != -1) fos.write(buf, 0, n);
-                        fos.flush();
-                    }
-                    if (copy.exists() && copy.length() > 0) {
-                        shareable = copy;
+        String resolvedMime = resolveMimeFromNameOrFallback(file.getName(), mimeType);
+        boolean isImage = resolvedMime.startsWith("image/");
+
+        Uri uri = prebuiltMediaUri;
+        if (uri == null) {
+            uri = publishToSystemMediaStore(context, file, resolvedMime);
+        }
+        if (uri == null) {
+            File shareable = file;
+            try {
+                File extShared = context.getExternalFilesDir("shared");
+                if (extShared != null) {
+                    if (!extShared.exists()) extShared.mkdirs();
+                    String canonicalFile = file.getCanonicalPath();
+                    String canonicalShared = extShared.getCanonicalPath();
+                    if (!canonicalFile.startsWith(canonicalShared)) {
+                        File copy = new File(extShared, file.getName());
+                        try (FileInputStream fis = new FileInputStream(file);
+                             FileOutputStream fos = new FileOutputStream(copy)) {
+                            byte[] buf = new byte[32768];
+                            int n;
+                            while ((n = fis.read(buf)) != -1) fos.write(buf, 0, n);
+                            fos.flush();
+                        }
+                        if (copy.exists() && copy.length() > 0) {
+                            shareable = copy;
+                        }
                     }
                 }
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable ignored) {
+            String authority = context.getPackageName() + ".fileprovider";
+            uri = FileProvider.getUriForFile(context, authority, shareable);
         }
 
-        String authority = context.getPackageName() + ".fileprovider";
-        Uri uri = FileProvider.getUriForFile(context, authority, shareable);
-        String safeMime = TextUtils.isEmpty(mimeType) ? "*/*" : mimeType;
+        // For non-image files, use exact MIME if standard (or "*/*" for octet-stream) so WeChat recognizes it as a file!
+        String intentMime = isImage ? resolvedMime
+                : ("application/octet-stream".equals(resolvedMime) ? "*/*" : resolvedMime);
 
         Intent share = new Intent(Intent.ACTION_SEND);
-        share.setType(safeMime);
+        share.setType(intentMime);
         share.putExtra(Intent.EXTRA_STREAM, uri);
-        share.putExtra(Intent.EXTRA_TITLE, shareable.getName());
-        share.setClipData(ClipData.newRawUri(shareable.getName(), uri));
+        share.putExtra(Intent.EXTRA_TITLE, file.getName());
+        share.setClipData(ClipData.newRawUri(file.getName(), uri));
         share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
 
         // Explicitly grant URI read permission to every resolved ACTION_SEND receiver (WeChat/QQ/WeWork/WPS)
@@ -501,7 +609,6 @@ public final class AppCacheSniffer {
             }
         } catch (Throwable ignored) {
         }
-        // Always explicitly pre-grant common messaging apps in case Chooser filters query results
         String[] extraTargets = new String[]{
                 "com.tencent.mm",
                 "com.tencent.wework",

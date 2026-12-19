@@ -609,6 +609,9 @@ public class AppCacheSnifferActivity extends BaseActivity {
         ToastUtil.show("正在准备分享文件…");
         mExecutor.execute(() -> {
             File staged = AppCacheSniffer.stageToTempFile(getApplicationContext(), item, mTargetAppName);
+            Uri mediaUri = (staged != null && staged.exists())
+                    ? AppCacheSniffer.publishToSystemMediaStore(getApplicationContext(), staged, item.mimeType)
+                    : null;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (staged == null || !staged.exists()) {
@@ -616,9 +619,10 @@ public class AppCacheSnifferActivity extends BaseActivity {
                     return;
                 }
                 try {
-                    AppCacheSniffer.shareFileCompat(
+                    AppCacheSniffer.sharePreparedUriCompat(
                             this,
                             staged,
+                            mediaUri,
                             TextUtils.isEmpty(item.mimeType) ? "*/*" : item.mimeType,
                             "分享或用其他应用打开");
                 } catch (Throwable e) {
