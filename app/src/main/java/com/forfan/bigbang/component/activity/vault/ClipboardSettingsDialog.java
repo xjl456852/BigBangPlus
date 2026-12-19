@@ -24,6 +24,7 @@ import com.forfan.bigbang.util.ConstantUtil;
 import com.forfan.bigbang.util.ToastUtil;
 import com.forfan.bigbang.vault.TextVaultManager;
 import com.shang.commonjar.contentProvider.SPHelper;
+import com.shang.xposed.XposedConstant;
 
 /**
  * Luxury Pro Settings Sheet for Clipboard Auto-Archive, Multimedia Backup,
@@ -58,9 +59,12 @@ public final class ClipboardSettingsDialog {
         // 3. Input-box rapid double-tap popup toggle
         SwitchCompat swDoubleTap = addToggleRow(context, root,
                 "任意输入框快速双击弹出历史窗口",
-                "在微信/浏览器/备忘录等输入框连点两下，秒弹历史搜索与直接粘贴/原位分词粘贴（也可长按侧边悬浮球「历史」随时弹出）",
+                "在微信/企业微信/浏览器等输入框连点两下，秒弹历史搜索与直接粘贴/原位分词粘贴（在 Vector 中勾选微信可实现空白输入框 100% 必弹）",
                 TextVaultManager.isInputDoubleTapEnabled(),
-                checked -> SPHelper.save(ConstantUtil.VAULT_INPUT_DOUBLE_TAP_ENABLED, checked));
+                checked -> {
+                    SPHelper.save(ConstantUtil.VAULT_INPUT_DOUBLE_TAP_ENABLED, checked);
+                    syncDoubleTapPrefsToXposed(context, checked, TextVaultManager.getInputDoubleTapIntervalMs());
+                });
 
         // 4. Double-tap speed interval slider (150ms ~ 800ms)
         int curInterval = TextVaultManager.getInputDoubleTapIntervalMs();
@@ -84,6 +88,7 @@ public final class ClipboardSettingsDialog {
                 tvInterval.setText("输入框双击判定间隔：" + ms + " 毫秒（推荐 350~450ms）");
                 if (fromUser) {
                     SPHelper.save(ConstantUtil.VAULT_INPUT_DOUBLE_TAP_INTERVAL, ms);
+                    syncDoubleTapPrefsToXposed(context, TextVaultManager.isInputDoubleTapEnabled(), ms);
                 }
             }
 
@@ -291,6 +296,16 @@ public final class ClipboardSettingsDialog {
 
         parent.addView(row, rLp);
         return sw;
+    }
+
+    private static void syncDoubleTapPrefsToXposed(Context context, boolean enabled, int intervalMs) {
+        try {
+            XposedConstant.getSafePrefs(context).edit()
+                    .putBoolean(XposedConstant.SP_INPUT_DOUBLE_TAP_ENABLED, enabled)
+                    .putInt(XposedConstant.SP_INPUT_DOUBLE_TAP_INTERVAL, intervalMs)
+                    .apply();
+        } catch (Throwable ignored) {
+        }
     }
 
     private static int dp(Context ctx, int v) {

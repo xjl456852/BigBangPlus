@@ -41,6 +41,7 @@ import com.forfan.bigbang.R;
 import com.forfan.bigbang.component.activity.BigBangActivity;
 import com.forfan.bigbang.component.activity.SettingFloatViewActivity;
 import com.forfan.bigbang.component.activity.screen.ScreenCaptureActivity;
+import com.forfan.bigbang.component.activity.vault.AppCacheSnifferActivity;
 import com.forfan.bigbang.component.activity.vault.TextVaultActivity;
 import com.forfan.bigbang.component.service.BigBangMonitorService;
 import com.forfan.bigbang.copy.CopyActivity;
@@ -997,7 +998,7 @@ public class ArcTipViewController implements View.OnTouchListener {
         String[] descriptions = new String[]{
                 "历史中心（长按弹出极速悬浮粘贴窗）",
                 "手动滚动采集（长按选自动/OCR/Shizuku）",
-                "手动框选截屏（支持保存/分享/离线OCR）",
+                "手动框选截屏（长按探测当前应用缓存文件并另存为）",
                 "全屏 PP-OCRv6 离线识图（自动存历史并分词）",
                 "增强版全局复制（精简框+零偏移）",
                 showBigBang ? "点击触发已开" : "点击触发已关"
@@ -1013,7 +1014,7 @@ public class ArcTipViewController implements View.OnTouchListener {
                 }
             };
             View.OnLongClickListener longClickListener = null;
-            if (pos == 0 || pos == 1 || pos == 3) {
+            if (pos == 0 || pos == 1 || pos == 2 || pos == 3) {
                 longClickListener = v -> {
                     handleMenuLongClick(pos);
                     return true;
@@ -1109,6 +1110,10 @@ public class ArcTipViewController implements View.OnTouchListener {
                 showFloatImageView();
                 showScrollModePicker();
                 break;
+            case 2: // 长按「截屏」-> 探测当前前台应用最近下载/缓存的文件与图片并另存为指定文件夹
+                showFloatImageView();
+                openAppCacheSniffer();
+                break;
             case 3: // 长按「OCR」-> 框选截屏（ScreenCaptureActivity）
                 showFloatImageView();
                 launchManualScreenshot();
@@ -1133,6 +1138,20 @@ public class ArcTipViewController implements View.OnTouchListener {
             mContext.startActivity(intent);
         } catch (Throwable e) {
             ToastUtil.show("打开历史记录失败: " + e.getMessage());
+        }
+    }
+
+    private void openAppCacheSniffer() {
+        try {
+            Intent intent = new Intent(mContext, AppCacheSnifferActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            String fgPkg = BigBangMonitorService.getLastForegroundPackage();
+            if (!TextUtils.isEmpty(fgPkg)) {
+                intent.putExtra(AppCacheSnifferActivity.EXTRA_TARGET_PACKAGE, fgPkg);
+            }
+            mContext.startActivity(intent);
+        } catch (Throwable e) {
+            ToastUtil.show("打开缓存探测失败: " + e.getMessage());
         }
     }
 

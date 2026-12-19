@@ -102,9 +102,39 @@ public class BigBangMonitorService extends AccessibilityService {
     }
 
     private static volatile long sLastCopyActivityOpenedMs = 0L;
+    private static volatile String sLastForegroundPackage = "";
+    private static final java.util.LinkedList<String> sRecentForegroundPackages = new java.util.LinkedList<>();
 
     public static void markCopyActivityOpened() {
         sLastCopyActivityOpenedMs = SystemClock.elapsedRealtime();
+    }
+
+    public static String getLastForegroundPackage() {
+        return sLastForegroundPackage;
+    }
+
+    public static List<String> getRecentForegroundPackages() {
+        synchronized (sRecentForegroundPackages) {
+            return new ArrayList<>(sRecentForegroundPackages);
+        }
+    }
+
+    private static void recordForegroundPackage(String ownPkg, String pkg) {
+        if (TextUtils.isEmpty(pkg) || pkg.equals(ownPkg)
+                || "com.android.systemui".equals(pkg)
+                || "android".equals(pkg)
+                || pkg.contains("inputmethod") || pkg.contains("keyboard")
+                || pkg.contains("launcher") || pkg.endsWith(".home")) {
+            return;
+        }
+        sLastForegroundPackage = pkg;
+        synchronized (sRecentForegroundPackages) {
+            sRecentForegroundPackages.remove(pkg);
+            sRecentForegroundPackages.addFirst(pkg);
+            while (sRecentForegroundPackages.size() > 10) {
+                sRecentForegroundPackages.removeLast();
+            }
+        }
     }
 
     /**
@@ -265,6 +295,7 @@ public class BigBangMonitorService extends AccessibilityService {
         intentFilter.addAction(ConstantUtil.LSPOSED_VAULT_TEXT_BROADCAST);
         intentFilter.addAction(ConstantUtil.VAULT_PASTE_TO_INPUT_BROADCAST);
         intentFilter.addAction(ConstantUtil.VAULT_SYNC_CLIPBOARD_BROADCAST);
+        intentFilter.addAction(ConstantUtil.VAULT_OPEN_QUICK_OVERLAY_BROADCAST);
         NotificationHelper.registerReceiverCompat(this, bigBangBroadcastReceiver, intentFilter, true);
 
         try {
@@ -473,6 +504,7 @@ public class BigBangMonitorService extends AccessibilityService {
             boolean pkgChanged = !newPkg.equals(mCurrentPackage);
             if (pkgChanged) {
                 mCurrentPackage = newPkg;
+                recordForegroundPackage(getPackageName(), newPkg);
                 Integer selectType = selections != null ? selections.get(mCurrentPackage) : null;
                 mCurrentType = selectType == null ? TYPE_VIEW_NONE : (selectType + 1);
                 // 🛡️ Anti-Clipboard-Hijack Shield: if user just copied from an anti-copy app that
@@ -2314,6 +2346,16 @@ public class BigBangMonitorService extends AccessibilityService {
                 pasteIntoActiveInput(pasteText, entryId);
             } else if (action.equals(ConstantUtil.VAULT_SYNC_CLIPBOARD_BROADCAST)) {
                 captureSystemClipboardAsync();
+            } else if (action.equals(ConstantUtil.VAULT_OPEN_QUICK_OVERLAY_BROADCAST)) {
+                String srcPkg = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_PKG);
+                if (TextUtils.isEmpty(srcPkg)) srcPkg = mCurrentPackage;
+                sLastInputEventDebug = "VECTOR-DOUBLE-TAP: " + srcPkg;
+                if (TextVaultManager.isInputDoubleTapEnabled()
+                        && !QuickVaultOverlayController.getInstance().isShowing()
+                        && !mContinuousCollecting && !mAutoScrolling && !mManualOcrCollecting) {
+                    captureSystemClipboardAsync();
+                    QuickVaultOverlayController.getInstance().show(srcPkg);
+                }
             } else if (action.equals(ConstantUtil.LSPOSED_VAULT_TEXT_BROADCAST)) {
                 String text = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_TEXT);
                 String pkg = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_PKG);

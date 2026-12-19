@@ -17,11 +17,16 @@ public class XposedConstant {
     // xp全局复制
     public static final String UNIVERSAL_COPY_BROADCAST_XP = "universal_copy_broadcast_xp";
 
-    // LSPosed 直接推送文字到 万能分词 归档库
+    // LSPosed / Vector 直接推送文字到 万能分词 归档库
     public static final String LSPOSED_VAULT_TEXT_BROADCAST = "com.xjl.bigbangplus.LSPOSED_VAULT_TEXT";
     public static final String EXTRA_VAULT_TEXT = "vault_text";
     public static final String EXTRA_VAULT_PKG = "vault_pkg";
     public static final String EXTRA_VAULT_METHOD = "vault_method";
+
+    // Vector / LSPosed 原生输入框双击秒弹历史列表（100% 穿透微信 CustomTextView / 企业微信 / 空白输入框）
+    public static final String VAULT_OPEN_QUICK_OVERLAY_BROADCAST = "com.xjl.bigbangplus.VAULT_OPEN_QUICK_OVERLAY";
+    public static final String SP_INPUT_DOUBLE_TAP_ENABLED = "sp_input_double_tap_enabled";
+    public static final String SP_INPUT_DOUBLE_TAP_INTERVAL = "sp_input_double_tap_interval";
 
     /**
      * Safely obtains LSPosed world-readable SharedPreferences when LSPosed is active,

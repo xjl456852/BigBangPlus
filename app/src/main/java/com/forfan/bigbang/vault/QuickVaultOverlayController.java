@@ -110,6 +110,7 @@ public class QuickVaultOverlayController {
     private String mCurrentQuery = "";
     private String mSourcePackage = "";
     private volatile boolean mShowing = false;
+    private volatile long mLastShowReqMs = 0L;
 
     private QuickVaultOverlayController(Context context) {
         mAppContext = context.getApplicationContext();
@@ -133,6 +134,11 @@ public class QuickVaultOverlayController {
     }
 
     public void show(final String sourcePackage) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (mShowing || (now - mLastShowReqMs) < 350L) {
+            return;
+        }
+        mLastShowReqMs = now;
         mMainHandler.post(() -> showInternal(sourcePackage));
     }
 

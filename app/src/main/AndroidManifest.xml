@@ -75,6 +75,13 @@
             android:theme="@style/BaseAppTheme" />
 
         <activity
+            android:name=".component.activity.vault.AppCacheSnifferActivity"
+            android:exported="false"
+            android:label="缓存文件探测与另存为"
+            android:launchMode="singleTop"
+            android:theme="@style/BaseAppTheme" />
+
+        <activity
             android:name=".test.TestActivity"
             android:exported="false" />
 

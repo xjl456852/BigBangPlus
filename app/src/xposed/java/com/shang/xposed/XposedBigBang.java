@@ -33,8 +33,11 @@ import static com.shang.xposed.XposedConstant.EXTRA_VAULT_TEXT;
 import static com.shang.xposed.XposedConstant.LSPOSED_VAULT_TEXT_BROADCAST;
 import static com.shang.xposed.XposedConstant.PACKAGE_NAME;
 import static com.shang.xposed.XposedConstant.SP_DOBLUE_CLICK;
+import static com.shang.xposed.XposedConstant.SP_INPUT_DOUBLE_TAP_ENABLED;
+import static com.shang.xposed.XposedConstant.SP_INPUT_DOUBLE_TAP_INTERVAL;
 import static com.shang.xposed.XposedConstant.SP_NAME;
 import static com.shang.xposed.XposedConstant.SP_UNLOCK_COPY_AND_SECURE;
+import static com.shang.xposed.XposedConstant.VAULT_OPEN_QUICK_OVERLAY_BROADCAST;
 import static de.robv.android.xposed.XposedHelpers.findAndHookMethod;
 
 /**
@@ -57,6 +60,16 @@ public class XposedBigBang implements IXposedHookLoadPackage {
     private String mLastMirroredClip = "";
     private volatile boolean mAppInForeground = true;
     private volatile long mLastLegitCopyMs = 0L;
+
+    // Native Activity-level input-box rapid double-tap detector (100% immune to WeChat cedit / empty EditText!)
+    private float mInputDownX = 0f;
+    private float mInputDownY = 0f;
+    private long mInputDownTime = 0L;
+    private long mLastInputTapUpTime = 0L;
+    private int mLastInputTapViewHash = 0;
+    private long mLastDoubleTapPrefReloadMs = 0L;
+    private boolean mCachedDoubleTapEnabled = true;
+    private int mCachedDoubleTapIntervalMs = 450;
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam loadPackageParam) throws Throwable {
@@ -124,10 +137,13 @@ public class XposedBigBang implements IXposedHookLoadPackage {
             Log.w(TAG, "Activity lifecycle hook failed: " + e.getMessage());
         }
 
-        // Anti-Block Hooks for apps checked in LSPosed Manager scope
+        // Anti-Block Hooks for apps checked in Vector / LSPosed Manager scope
         if (unlockCopyAndSecure) {
             hookAntiBlockProtection(pkg);
         }
+
+        // Native in-process input-box double-tap hook (penetrates WeChat CustomTextView, empty EditTexts, WeWork, etc.)
+        hookInputBoxDoubleTap(pkg);
 
         // Classic touch-trigger BigBang hooks when configured per-app
         if (type != NON_SELECTION) {
@@ -235,6 +251,157 @@ public class XposedBigBang implements IXposedHookLoadPackage {
             });
         } catch (Throwable ignored) {
         }
+    }
+
+    /**
+     * Hooks Activity.dispatchTouchEvent once per touch to detect rapid double-taps directly on ANY
+     * editable input box (including WeChat's forked CustomTextView/cedit that extends View instead of TextView,
+     * and already-focused empty EditTexts that emit zero Accessibility events on Tap 2!).
+     */
+    private void hookInputBoxDoubleTap(final String pkg) {
+        try {
+            findAndHookMethod(Activity.class, "dispatchTouchEvent", MotionEvent.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    MotionEvent ev = (MotionEvent) param.args[0];
+                    if (ev == null) return;
+                    if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                        mInputDownX = ev.getRawX();
+                        mInputDownY = ev.getRawY();
+                        mInputDownTime = ev.getEventTime();
+                    }
+                }
+
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        MotionEvent ev = (MotionEvent) param.args[0];
+                        if (ev == null || ev.getActionMasked() != MotionEvent.ACTION_UP) return;
+                        Activity activity = (Activity) param.thisObject;
+                        if (activity == null || activity.isFinishing() || isKeyBoardOrLauncher(activity, pkg)) {
+                            return;
+                        }
+                        if (!isInputDoubleTapEnabledCached()) {
+                            return;
+                        }
+                        float density = activity.getResources().getDisplayMetrics().density;
+                        float maxSlop = Math.max(24f, 28f * density);
+                        long pressDuration = ev.getEventTime() - mInputDownTime;
+                        float rawX = ev.getRawX();
+                        float rawY = ev.getRawY();
+                        double moveDist = Math.hypot(rawX - mInputDownX, rawY - mInputDownY);
+                        if (pressDuration < 0 || pressDuration > 350L || moveDist > maxSlop) {
+                            return;
+                        }
+
+                        int screenH = activity.getResources().getDisplayMetrics().heightPixels;
+                        View matchedInput = resolveTappedInputView(activity, rawX, rawY, density, screenH);
+                        if (matchedInput == null) {
+                            return;
+                        }
+
+                        long now = android.os.SystemClock.elapsedRealtime();
+                        int thresholdMs = Math.max(200, Math.min(1000, mCachedDoubleTapIntervalMs));
+                        long dt = now - mLastInputTapUpTime;
+                        int viewHash = System.identityHashCode(matchedInput);
+
+                        if (mLastInputTapUpTime > 0 && dt >= 45L && dt <= thresholdMs) {
+                            // Trigger! (Do not reject Y shift — keyboard opening between Tap 1 & Tap 2 shifts input up!)
+                            mLastInputTapUpTime = 0L;
+                            mLastInputTapViewHash = 0;
+                            Intent openIntent = new Intent(VAULT_OPEN_QUICK_OVERLAY_BROADCAST);
+                            openIntent.setPackage(PACKAGE_NAME);
+                            openIntent.putExtra(EXTRA_VAULT_PKG, pkg);
+                            activity.sendBroadcast(openIntent);
+                        } else {
+                            mLastInputTapUpTime = now;
+                            mLastInputTapViewHash = viewHash;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        } catch (Throwable e) {
+            Log.w(TAG, "hookInputBoxDoubleTap failed: " + e.getMessage());
+        }
+    }
+
+    private boolean isInputDoubleTapEnabledCached() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (appXSP != null && (now - mLastDoubleTapPrefReloadMs) > 4000L) {
+            mLastDoubleTapPrefReloadMs = now;
+            try {
+                appXSP.reload();
+                mCachedDoubleTapEnabled = appXSP.getBoolean(SP_INPUT_DOUBLE_TAP_ENABLED, true);
+                mCachedDoubleTapIntervalMs = appXSP.getInt(SP_INPUT_DOUBLE_TAP_INTERVAL, 450);
+            } catch (Throwable ignored) {
+            }
+        }
+        return mCachedDoubleTapEnabled;
+    }
+
+    private View resolveTappedInputView(Activity activity, float rawX, float rawY, float density, int screenH) {
+        int pad = Math.round(18f * density);
+        View focus = activity.getCurrentFocus();
+        if (focus != null && isLikelyInputView(focus, screenH) && isPointInsideView(focus, rawX, rawY, pad)) {
+            return focus;
+        }
+        Window win = activity.getWindow();
+        View decor = win != null ? win.getDecorView() : null;
+        if (decor != null) {
+            return findTappedInputViewRecursive(decor, rawX, rawY, pad, screenH, 0);
+        }
+        return null;
+    }
+
+    private View findTappedInputViewRecursive(View v, float rawX, float rawY, int pad, int screenH, int depth) {
+        if (v == null || depth > 22 || !v.isShown()) return null;
+        if (!isPointInsideView(v, rawX, rawY, pad)) return null;
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup vg = (android.view.ViewGroup) v;
+            for (int i = vg.getChildCount() - 1; i >= 0; i--) {
+                View hit = findTappedInputViewRecursive(vg.getChildAt(i), rawX, rawY, pad, screenH, depth + 1);
+                if (hit != null) return hit;
+            }
+        }
+        return isLikelyInputView(v, screenH) ? v : null;
+    }
+
+    private boolean isPointInsideView(View v, float rawX, float rawY, int pad) {
+        int[] loc = new int[2];
+        v.getLocationOnScreen(loc);
+        int w = v.getWidth();
+        int h = v.getHeight();
+        if (w <= 0 || h <= 0) return false;
+        return rawX >= (loc[0] - pad) && rawX <= (loc[0] + w + pad)
+                && rawY >= (loc[1] - pad) && rawY <= (loc[1] + h + pad);
+    }
+
+    private boolean isLikelyInputView(View v, int screenH) {
+        if (v == null || !v.isEnabled()) return false;
+        if (v instanceof android.widget.EditText) {
+            return true;
+        }
+        String cls = v.getClass().getName();
+        String lower = cls.toLowerCase(java.util.Locale.US);
+        // Never treat a full-screen WebView / Surface / Compose root as an input box
+        if (lower.contains("webview") || lower.contains("flutterview") || lower.contains("surfaceview")) {
+            return false;
+        }
+        if (cls.contains("CustomTextView") || cls.contains("MMFlexEdit") || cls.contains("PasterEdit")
+                || cls.contains("MMEditText") || cls.contains("ChatEdit") || lower.contains("cedit")
+                || lower.contains("edittext")) {
+            return true;
+        }
+        try {
+            if (v.onCheckIsTextEditor()) {
+                int h = v.getHeight();
+                // Compact text editor widget (not a full-screen canvas)
+                return h > 24 && (screenH <= 0 || h < screenH * 0.45f);
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     private void sendToBigBangVault(Context context, String pkg, String text, String method) {

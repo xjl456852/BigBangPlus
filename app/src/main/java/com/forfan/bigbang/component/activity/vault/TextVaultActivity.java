@@ -470,6 +470,15 @@ public class TextVaultActivity extends BaseActivity {
         rowOcr.addView(btnOcrMode);
         panel.addView(rowOcr);
 
+        LinearLayout rowSniffer = makeButtonRow();
+        Button btnCacheSniffer = makeActionButton("📂 应用缓存探测 & 另存为（定位下载文件/图片）", "#00695C", true);
+        btnCacheSniffer.setOnClickListener(v -> {
+            sheet.dismiss();
+            startActivity(new Intent(this, AppCacheSnifferActivity.class));
+        });
+        rowSniffer.addView(btnCacheSniffer);
+        panel.addView(rowSniffer);
+
         // Section 2: Export & Backup
         panel.addView(makeSectionLabel("导出与数据备份"));
 
