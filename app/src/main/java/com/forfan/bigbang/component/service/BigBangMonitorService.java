@@ -421,6 +421,13 @@ public class BigBangMonitorService extends AccessibilityService {
     }
 
     @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        ArcTipViewController.getInstance().onScreenOrientationChanged();
+        ImeQuickPillController.getInstance().hideTemporarily();
+    }
+
+    @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         if (event == null) return;
         try {

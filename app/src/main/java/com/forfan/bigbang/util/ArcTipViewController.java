@@ -1,8 +1,10 @@
 package com.forfan.bigbang.util;
 
 import android.animation.Animator;
+import android.content.ComponentCallbacks;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -11,6 +13,7 @@ import android.graphics.Point;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -102,6 +105,10 @@ public class ArcTipViewController implements View.OnTouchListener {
     private int mSavedBallX = -1;
     private int mSavedBallY = -1;
     private boolean mDockedLeft = false;
+    private boolean mIsHiddenToEdge = false;
+    private boolean mLastIsLandscape = false;
+    private int mLastScreenW = 0;
+    private int mLastScreenH = 0;
 
     // Active collection state (transforms tiny edge ball into compact crimson stop pill)
     private volatile boolean mIsCollecting = false;
@@ -184,6 +191,9 @@ public class ArcTipViewController implements View.OnTouchListener {
                             } else {
                                 isMovingToEdge = false;
                                 mDockedLeft = (desX == 0);
+                                int curH = (layoutParams.height > 0) ? layoutParams.height : ViewUtil.dp2px(MIN_LENGTH);
+                                applyEdgeDockedGravity(layoutParams, mDockedLeft, layoutParams.y, curH);
+                                updateIconLayoutSafe(layoutParams);
                                 saveCurrentPosition();
                                 if (!mIsCollecting) {
                                     mainHandler.removeMessages(HIDETOEDGE);
@@ -199,34 +209,7 @@ public class ArcTipViewController implements View.OnTouchListener {
                             if (layoutParams == null || floatImageView == null || iconFloatView == null) {
                                 break;
                             }
-                            refreshScreenSize();
-                            int hideW = Math.max(ViewUtil.dp2px(16),
-                                    (int) (ViewUtil.dp2px(DEFAULT_MIN_WIDTH_HIDE) * SPHelper.getFloat(ConstantUtil.FLOATVIEW_SIZE, 100) / 100f));
-                            int ballPxHide = ViewUtil.dp2px(MIN_LENGTH);
-                            boolean dockLeft = mDockedLeft;
-                            if (dockLeft) {
-                                floatImageView.setImageDrawable(mContext.getResources().getDrawable(R.mipmap.floatview_hide_left));
-                            } else {
-                                floatImageView.setImageDrawable(mContext.getResources().getDrawable(R.mipmap.floatview_hide_right));
-                            }
-                            floatImageView.setScaleType(ImageView.ScaleType.FIT_XY);
-                            iconFloatView.setOnTouchListener(ArcTipViewController.this);
-                            if (acrFloatView != null) {
-                                acrFloatView.setOnTouchListener(ArcTipViewController.this);
-                            }
-                            floatImageView.setContentDescription(mContext.getString(R.string.float_view_hide));
-                            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) floatImageView.getLayoutParams();
-                            lp.width = hideW;
-                            lp.height = ballPxHide;
-                            lp.gravity = Gravity.NO_GRAVITY;
-                            floatImageView.setLayoutParams(lp);
-                            floatImageView.setPadding(0, 0, 0, 0);
-                            reuseSavedWindowMangerPosition(hideW, ballPxHide);
-                            // Snap 0px flush against physical screen bezel on BOTH left & right edges!
-                            int flushX = dockLeft ? 0 : Math.max(0, mScreenWidth - hideW);
-                            layoutParams.x = flushX;
-                            mSavedBallX = dockLeft ? 0 : Math.max(0, mScreenWidth - ballPxHide);
-                            updateViewPosition(flushX, layoutParams.y);
+                            applyHiddenEdgeStripLocked();
                             break;
                     }
                 }
@@ -238,18 +221,219 @@ public class ArcTipViewController implements View.OnTouchListener {
         initView();
         applySizeChange();
         isRemoved = true;
+        registerOrientationWatchers();
+    }
+
+    private void registerOrientationWatchers() {
+        try {
+            DisplayManager dm = (DisplayManager) mContext.getSystemService(Context.DISPLAY_SERVICE);
+            if (dm != null) {
+                dm.registerDisplayListener(new DisplayManager.DisplayListener() {
+                    @Override
+                    public void onDisplayAdded(int displayId) {
+                    }
+
+                    @Override
+                    public void onDisplayRemoved(int displayId) {
+                    }
+
+                    @Override
+                    public void onDisplayChanged(int displayId) {
+                        if (displayId == android.view.Display.DEFAULT_DISPLAY) {
+                            onScreenOrientationChanged();
+                        }
+                    }
+                }, mainHandler);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            mContext.registerComponentCallbacks(new ComponentCallbacks() {
+                @Override
+                public void onConfigurationChanged(Configuration newConfig) {
+                    onScreenOrientationChanged();
+                }
+
+                @Override
+                public void onLowMemory() {
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private boolean isCurrentLandscape() {
+        refreshScreenSize();
+        return mScreenWidth > mScreenHeight;
+    }
+
+    private int getCurrentRotationSafe() {
+        try {
+            return mWindowManager.getDefaultDisplay().getRotation();
+        } catch (Throwable ignored) {
+            return Surface.ROTATION_0;
+        }
+    }
+
+    /**
+     * Locks overlay flush against the physical LEFT or RIGHT screen edge using Gravity.LEFT / Gravity.RIGHT
+     * with x = 0 — guarantees 0px drift even during native video/photo rotation animation frames!
+     */
+    private void applyEdgeDockedGravity(WindowManager.LayoutParams lp, boolean dockLeft, int yPx, int viewHeightPx) {
+        refreshScreenSize();
+        int clampedY = Math.max(0, Math.min(yPx, Math.max(0, mScreenHeight - Math.max(viewHeightPx, 1))));
+        lp.gravity = Gravity.TOP | (dockLeft ? Gravity.LEFT : Gravity.RIGHT);
+        lp.x = 0;
+        lp.y = clampedY;
+        mDockedLeft = dockLeft;
+        mSavedBallY = clampedY;
+        mSavedBallX = dockLeft ? 0 : Math.max(0, mScreenWidth - Math.max(lp.width, ViewUtil.dp2px(MIN_LENGTH)));
+    }
+
+    /**
+     * Loads the exact saved edge side & Y position for Portrait or Landscape independently.
+     * If the target orientation has never been customized yet, smoothly maps the proportional Y ratio
+     * from the previous orientation while keeping the same left/right edge side!
+     */
+    private void recallSavedPositionForOrientation(boolean isLandscape, int prevScreenH, int prevY) {
+        refreshScreenSize();
+        int ballPx = ViewUtil.dp2px(MIN_LENGTH);
+        String leftKey = isLandscape ? ConstantUtil.FLOAT_VIEW_LAND_LEFT : ConstantUtil.FLOAT_VIEW_PORT_LEFT;
+        String xKey = isLandscape ? ConstantUtil.FLOAT_VIEW_LAND_X : ConstantUtil.FLOAT_VIEW_PORT_X;
+        String yKey = isLandscape ? ConstantUtil.FLOAT_VIEW_LAND_Y : ConstantUtil.FLOAT_VIEW_PORT_Y;
+
+        int savedSide = SPHelper.getInt(leftKey, -1);
+        if (savedSide == 0 || savedSide == 1) {
+            mDockedLeft = (savedSide == 1);
+        } else {
+            int legacyX = SPHelper.getInt(xKey, -1);
+            if (legacyX >= 0) {
+                mDockedLeft = (legacyX < mScreenWidth / 2);
+            }
+        }
+
+        int savedY = SPHelper.getInt(yKey, -1);
+        int targetY;
+        if (savedY >= 0) {
+            targetY = savedY;
+        } else if (prevScreenH > 0 && prevY >= 0) {
+            float ratio = (float) prevY / Math.max(1, prevScreenH);
+            targetY = Math.round(ratio * mScreenHeight);
+        } else {
+            targetY = Math.max(0, (mScreenHeight - ballPx) / 2);
+        }
+        mSavedBallY = Math.max(0, Math.min(targetY, Math.max(0, mScreenHeight - ballPx)));
+        mSavedBallX = mDockedLeft ? 0 : Math.max(0, mScreenWidth - ballPx);
+    }
+
+    private void applyHiddenEdgeStripLocked() {
+        refreshScreenSize();
+        int hideW = Math.max(ViewUtil.dp2px(16),
+                (int) (ViewUtil.dp2px(DEFAULT_MIN_WIDTH_HIDE) * SPHelper.getFloat(ConstantUtil.FLOATVIEW_SIZE, 100) / 100f));
+        int ballPxHide = ViewUtil.dp2px(MIN_LENGTH);
+        boolean dockLeft = mDockedLeft;
+        floatImageView.setImageDrawable(mContext.getResources().getDrawable(
+                dockLeft ? R.mipmap.floatview_hide_left : R.mipmap.floatview_hide_right));
+        floatImageView.setScaleType(ImageView.ScaleType.FIT_XY);
+        iconFloatView.setOnTouchListener(ArcTipViewController.this);
+        if (acrFloatView != null) {
+            acrFloatView.setOnTouchListener(ArcTipViewController.this);
+        }
+        floatImageView.setContentDescription(mContext.getString(R.string.float_view_hide));
+        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) floatImageView.getLayoutParams();
+        lp.width = hideW;
+        lp.height = ballPxHide;
+        lp.gravity = Gravity.NO_GRAVITY;
+        floatImageView.setLayoutParams(lp);
+        floatImageView.setPadding(0, 0, 0, 0);
+        reuseSavedWindowMangerPosition(hideW, ballPxHide);
+        applyEdgeDockedGravity(layoutParams, dockLeft, mSavedBallY >= 0 ? mSavedBallY : layoutParams.y, ballPxHide);
+        mIsHiddenToEdge = true;
+        updateIconLayoutSafe(layoutParams);
+    }
+
+    /**
+     * Triggered instantly on Portrait <-> Landscape rotation (video players, photo viewers, games, etc.).
+     * Keeps the floating ball / edge strip 100% glued to the screen edge and restores the user's
+     * remembered position for that exact orientation!
+     */
+    public void onScreenOrientationChanged() {
+        mainHandler.post(() -> {
+            synchronized (ArcTipViewController.this) {
+                int oldH = mLastScreenH > 0 ? mLastScreenH : mScreenHeight;
+                int oldY = (layoutParams != null) ? layoutParams.y : mSavedBallY;
+                int newRot = getCurrentRotationSafe();
+                refreshScreenSize();
+                boolean newIsLand = (mScreenWidth > mScreenHeight);
+
+                boolean sizeOrRotChanged = (newIsLand != mLastIsLandscape)
+                        || (newRot != rotation)
+                        || (mScreenWidth != mLastScreenW)
+                        || (mScreenHeight != mLastScreenH);
+                if (!sizeOrRotChanged) {
+                    return;
+                }
+                boolean orientationSwitched = (newIsLand != mLastIsLandscape);
+                mLastIsLandscape = newIsLand;
+                mLastScreenW = mScreenWidth;
+                mLastScreenH = mScreenHeight;
+                rotation = newRot;
+
+                if (isRemoved || layoutParams == null || !isAnyOverlayAttached()) {
+                    return;
+                }
+
+                // Cancel any in-flight drag animation from the old screen dimensions
+                isMovingToEdge = false;
+                isMoving = false;
+                mainHandler.removeMessages(MOVETOEDGE);
+
+                if (orientationSwitched) {
+                    recallSavedPositionForOrientation(newIsLand, oldH, oldY);
+                }
+
+                // If ArcMenu was open during rotation, collapse cleanly back to the edge
+                if (!isShowIcon) {
+                    showFloatImageView();
+                    return;
+                }
+
+                if (mIsHiddenToEdge && !mIsCollecting) {
+                    applyHiddenEdgeStripLocked();
+                } else {
+                    int targetPx = mIsCollecting ? ViewUtil.dp2px(58) : ViewUtil.dp2px(MIN_LENGTH);
+                    reuseSavedWindowMangerPosition(targetPx, targetPx);
+                    applyEdgeDockedGravity(layoutParams, mDockedLeft, mSavedBallY, targetPx);
+                    updateIconLayoutSafe(layoutParams);
+                    if (!mIsCollecting) {
+                        mainHandler.removeMessages(HIDETOEDGE);
+                        mainHandler.sendEmptyMessageDelayed(HIDETOEDGE, 2200);
+                    }
+                }
+            }
+        });
     }
 
     private void saveCurrentPosition() {
         if (layoutParams == null) return;
-        mSavedBallX = layoutParams.x;
-        mSavedBallY = layoutParams.y;
-        if (rotation == Surface.ROTATION_0 || rotation == Surface.ROTATION_180) {
-            SPHelper.save(ConstantUtil.FLOAT_VIEW_PORT_X, layoutParams.x);
-            SPHelper.save(ConstantUtil.FLOAT_VIEW_PORT_Y, layoutParams.y);
+        refreshScreenSize();
+        boolean isLand = (mScreenWidth > mScreenHeight);
+        rotation = getCurrentRotationSafe();
+        mLastIsLandscape = isLand;
+        mLastScreenW = mScreenWidth;
+        mLastScreenH = mScreenHeight;
+        int ballPx = ViewUtil.dp2px(MIN_LENGTH);
+        int clampedY = Math.max(0, Math.min(layoutParams.y, Math.max(0, mScreenHeight - ballPx)));
+        mSavedBallY = clampedY;
+        mSavedBallX = mDockedLeft ? 0 : Math.max(0, mScreenWidth - ballPx);
+        if (!isLand) {
+            SPHelper.save(ConstantUtil.FLOAT_VIEW_PORT_LEFT, mDockedLeft ? 1 : 0);
+            SPHelper.save(ConstantUtil.FLOAT_VIEW_PORT_X, mSavedBallX);
+            SPHelper.save(ConstantUtil.FLOAT_VIEW_PORT_Y, clampedY);
         } else {
-            SPHelper.save(ConstantUtil.FLOAT_VIEW_LAND_X, layoutParams.x);
-            SPHelper.save(ConstantUtil.FLOAT_VIEW_LAND_Y, layoutParams.y);
+            SPHelper.save(ConstantUtil.FLOAT_VIEW_LAND_LEFT, mDockedLeft ? 1 : 0);
+            SPHelper.save(ConstantUtil.FLOAT_VIEW_LAND_X, mSavedBallX);
+            SPHelper.save(ConstantUtil.FLOAT_VIEW_LAND_Y, clampedY);
         }
     }
 
@@ -492,8 +676,8 @@ public class ArcTipViewController implements View.OnTouchListener {
             iconFloatView.setAlpha(0.95f);
             int pillPx = ViewUtil.dp2px(58);
             reuseSavedWindowMangerPosition(pillPx, pillPx);
-            refreshScreenSize();
-            layoutParams.x = mDockedLeft ? 0 : Math.max(0, mScreenWidth - pillPx);
+            mIsHiddenToEdge = false;
+            applyEdgeDockedGravity(layoutParams, mDockedLeft, mSavedBallY >= 0 ? mSavedBallY : layoutParams.y, pillPx);
             updateIconLayoutSafe(layoutParams);
         } else {
             floatStopPill.setVisibility(View.GONE);
@@ -1150,8 +1334,9 @@ public class ArcTipViewController implements View.OnTouchListener {
         int baseY = (mSavedBallY >= 0) ? mSavedBallY : lp.y;
         int centeredY = baseY - ViewUtil.dp2px((MAX_LENGTH - MIN_LENGTH) / 2f);
         int maxAllowedY = Math.max(0, mScreenHeight - mStatusBarHeight - maxPx);
+        lp.gravity = Gravity.TOP | (position == PathMenu.RIGHT_CENTER ? Gravity.RIGHT : Gravity.LEFT);
         lp.y = Math.max(0, Math.min(centeredY, maxAllowedY));
-        lp.x = (position == PathMenu.RIGHT_CENTER) ? mScreenWidth : 0;
+        lp.x = 0;
     }
 
     private void removeAllView() {
@@ -1226,14 +1411,19 @@ public class ArcTipViewController implements View.OnTouchListener {
         mainHandler.post(() -> {
             synchronized (ArcTipViewController.this) {
                 mainHandler.removeMessages(HIDETOEDGE);
+                mainHandler.removeMessages(MOVETOEDGE);
+                isMovingToEdge = false;
                 refreshScreenSize();
+                boolean isLand = (mScreenWidth > mScreenHeight);
+                mLastIsLandscape = isLand;
+                mLastScreenW = mScreenWidth;
+                mLastScreenH = mScreenHeight;
+                rotation = getCurrentRotationSafe();
                 int targetPx = mIsCollecting ? ViewUtil.dp2px(58) : ViewUtil.dp2px(MIN_LENGTH);
                 reuseSavedWindowMangerPosition(targetPx, targetPx);
-                layoutParams.x = mDockedLeft ? 0 : Math.max(0, mScreenWidth - targetPx);
-                if (mSavedBallY >= 0) {
-                    layoutParams.y = Math.max(0, Math.min(mSavedBallY, Math.max(0, mScreenHeight - targetPx)));
-                }
-                mSavedBallX = layoutParams.x;
+                mIsHiddenToEdge = false;
+                applyEdgeDockedGravity(layoutParams, mDockedLeft,
+                        mSavedBallY >= 0 ? mSavedBallY : layoutParams.y, targetPx);
                 removeAllView();
                 try {
                     if (!mIsCollecting) {
@@ -1293,10 +1483,10 @@ public class ArcTipViewController implements View.OnTouchListener {
                 applyFullBallDrawableLocked();
                 int ballPx = ViewUtil.dp2px(MIN_LENGTH);
                 reuseSavedWindowMangerPosition(ballPx, ballPx);
-                refreshScreenSize();
+                mIsHiddenToEdge = false;
                 if (!isMoving) {
-                    layoutParams.x = mDockedLeft ? 0 : Math.max(0, mScreenWidth - ballPx);
-                    mSavedBallX = layoutParams.x;
+                    applyEdgeDockedGravity(layoutParams, mDockedLeft,
+                            mSavedBallY >= 0 ? mSavedBallY : layoutParams.y, ballPx);
                 }
                 updateIconLayoutSafe(layoutParams);
                 if (!isMoving) {
@@ -1321,23 +1511,16 @@ public class ArcTipViewController implements View.OnTouchListener {
                     | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
             int type = NotificationHelper.getOverlayWindowType();
             refreshScreenSize();
-            rotation = mWindowManager.getDefaultDisplay().getRotation();
-            int x, y;
-            if (rotation == Surface.ROTATION_0 || rotation == Surface.ROTATION_180) {
-                x = SPHelper.getInt(ConstantUtil.FLOAT_VIEW_PORT_X, mScreenWidth);
-                y = SPHelper.getInt(ConstantUtil.FLOAT_VIEW_PORT_Y, mScreenHeight / 2);
-            } else {
-                x = SPHelper.getInt(ConstantUtil.FLOAT_VIEW_LAND_X, mScreenWidth);
-                y = SPHelper.getInt(ConstantUtil.FLOAT_VIEW_LAND_Y, mScreenHeight / 2);
-            }
-            mDockedLeft = (x < mScreenWidth / 2);
-            mSavedBallX = mDockedLeft ? 0 : Math.max(0, mScreenWidth - Math.max(widthVal, ViewUtil.dp2px(MIN_LENGTH)));
-            mSavedBallY = y;
+            rotation = getCurrentRotationSafe();
+            boolean isLand = (mScreenWidth > mScreenHeight);
+            mLastIsLandscape = isLand;
+            mLastScreenW = mScreenWidth;
+            mLastScreenH = mScreenHeight;
+            recallSavedPositionForOrientation(isLand, -1, -1);
 
             layoutParams = new WindowManager.LayoutParams(widthVal, heightVal, type, flags, PixelFormat.TRANSLUCENT);
-            layoutParams.gravity = Gravity.TOP | Gravity.LEFT;
-            layoutParams.x = mSavedBallX;
-            layoutParams.y = y;
+            applyEdgeDockedGravity(layoutParams, mDockedLeft, mSavedBallY,
+                    heightVal > 0 ? heightVal : ViewUtil.dp2px(MIN_LENGTH));
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutParams.layoutInDisplayCutoutMode =
                         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
@@ -1377,9 +1560,7 @@ public class ArcTipViewController implements View.OnTouchListener {
             synchronized (ArcTipViewController.this) {
                 if (iconFloatView != null && iconFloatView.isAttachedToWindow()) {
                     iconFloatView.setVisibility(View.VISIBLE);
-                    if (rotation != mWindowManager.getDefaultDisplay().getRotation()) {
-                        moveToEdge();
-                    }
+                    onScreenOrientationChanged();
                 }
             }
         });
@@ -1496,7 +1677,6 @@ public class ArcTipViewController implements View.OnTouchListener {
                     updateViewPosition(x - iconFloatView.getWidth() / 2f, y - iconFloatView.getHeight());
                 }
                 mTouchStartX = mTouchStartY = 0;
-                saveCurrentPosition();
                 moveToEdge();
                 break;
             case MotionEvent.ACTION_OUTSIDE:
@@ -1521,11 +1701,16 @@ public class ArcTipViewController implements View.OnTouchListener {
             isMovingToEdge = true;
             mainHandler.removeMessages(HIDETOEDGE);
             mainHandler.removeMessages(MOVETOEDGE);
-            rotation = mWindowManager.getDefaultDisplay().getRotation();
+            rotation = getCurrentRotationSafe();
             refreshScreenSize();
             int curW = (layoutParams.width > 0) ? layoutParams.width : ViewUtil.dp2px(MIN_LENGTH);
             int curH = (layoutParams.height > 0) ? layoutParams.height : ViewUtil.dp2px(MIN_LENGTH);
             layoutParams.y = Math.max(0, Math.min(layoutParams.y, Math.max(0, mScreenHeight - curH)));
+            // Convert current Gravity.RIGHT coordinates cleanly if needed before animating in TOP|LEFT space
+            if ((layoutParams.gravity & Gravity.RIGHT) == Gravity.RIGHT) {
+                layoutParams.gravity = Gravity.TOP | Gravity.LEFT;
+                layoutParams.x = Math.max(0, mScreenWidth - curW - layoutParams.x);
+            }
             int centerX = layoutParams.x + curW / 2;
             mDockedLeft = (centerX < mScreenWidth / 2);
             int desX = mDockedLeft ? 0 : Math.max(0, mScreenWidth - curW);

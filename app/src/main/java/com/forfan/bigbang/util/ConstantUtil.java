@@ -57,6 +57,8 @@ public class ConstantUtil {
     public static final String FLOAT_VIEW_LAND_Y="float_view_land_Y";
     public static final String FLOAT_VIEW_PORT_X="float_view_port_x";
     public static final String FLOAT_VIEW_PORT_Y="float_view_port_y";
+    public static final String FLOAT_VIEW_PORT_LEFT="float_view_port_left";
+    public static final String FLOAT_VIEW_LAND_LEFT="float_view_land_left";
 
 
 
