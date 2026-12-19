@@ -98,11 +98,21 @@ public class AntiBlockCollectorCard extends AbsCard {
         Button btnLaunch = makeBtn(context, "开启悬浮球", "#00BFA5", false);
         btnLaunch.setOnClickListener(v -> {
             if (!Settings.canDrawOverlays(context)) {
-                Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:" + context.getPackageName()));
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                context.startActivity(i);
-                ToastUtil.show("请先开启万能分词悬浮窗权限");
+                if (ShizukuBridge.isPermissionGranted()) {
+                    ToastUtil.show("正在通过 Shizuku 自动授予悬浮窗权限…");
+                    new Thread(() -> {
+                        ShizukuBridge.grantOverlayViaShizuku(context);
+                        postDelayed(() -> {
+                            if (Settings.canDrawOverlays(context)) {
+                                ArcTipViewController.getInstance().ensureVisibleAndEnabled();
+                            } else {
+                                openOverlaySettings(context);
+                            }
+                        }, 250);
+                    }).start();
+                    return;
+                }
+                openOverlaySettings(context);
                 return;
             }
             ArcTipViewController.getInstance().ensureVisibleAndEnabled();
@@ -124,6 +134,14 @@ public class AntiBlockCollectorCard extends AbsCard {
         btnRow.addView(btnOpenVault);
         btnRow.addView(btnDonate);
         container.addView(btnRow);
+    }
+
+    private void openOverlaySettings(Context context) {
+        Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:" + context.getPackageName()));
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        context.startActivity(i);
+        ToastUtil.show("请先开启万能分词悬浮窗权限");
     }
 
     private Button makeBtn(Context context, String label, String colorHex, boolean isLast) {

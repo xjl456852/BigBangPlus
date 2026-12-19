@@ -221,7 +221,8 @@ public final class ShizukuBridge {
     }
 
     /**
-     * Enables or restores BigBang's AccessibilityService via Shizuku (No-Root replacement for su).
+     * Grants Restricted Settings, Overlay (SYSTEM_ALERT_WINDOW), and enables BigBangPlus
+     * AccessibilityService via Shizuku in one shot (works cleanly on Android 13-17 without Root!).
      */
     public static boolean enableAccessibilityViaShizuku(Context context) {
         if (!isPermissionGranted() || context == null) {
@@ -229,11 +230,16 @@ public final class ShizukuBridge {
         }
         try {
             String pkg = context.getPackageName();
-            // Unlock Android 13-17 "Restricted Settings" for sideloaded APK automatically via Shizuku
+            // 1. Unlock Android 13-17 "Restricted Settings" & grant Overlay permission (both package & uid ops)
             try {
-                runShellForText("appops set " + pkg + " ACCESS_RESTRICTED_SETTINGS allow >/dev/null 2>&1 || true");
+                runShellForText(
+                        "appops set " + pkg + " ACCESS_RESTRICTED_SETTINGS allow >/dev/null 2>&1 || true; "
+                                + "appops set --uid " + pkg + " ACCESS_RESTRICTED_SETTINGS allow >/dev/null 2>&1 || true; "
+                                + "appops set " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true; "
+                                + "appops set --uid " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true");
             } catch (Throwable ignored) {
             }
+            // 2. Enable AccessibilityService cleanly
             String service = pkg + "/" + BigBangMonitorService.class.getCanonicalName();
             String current = runShellForText("settings get secure enabled_accessibility_services").trim();
             if ("null".equalsIgnoreCase(current) || TextUtils.isEmpty(current)) {
@@ -245,6 +251,26 @@ public final class ShizukuBridge {
             return true;
         } catch (Throwable e) {
             e.printStackTrace();
+            return false;
+        }
+    }
+
+    /**
+     * Grants SYSTEM_ALERT_WINDOW (floating overlay) + Restricted Settings directly via Shizuku.
+     */
+    public static boolean grantOverlayViaShizuku(Context context) {
+        if (!isPermissionGranted() || context == null) {
+            return false;
+        }
+        try {
+            String pkg = context.getPackageName();
+            runShellForText(
+                    "appops set " + pkg + " ACCESS_RESTRICTED_SETTINGS allow >/dev/null 2>&1 || true; "
+                            + "appops set --uid " + pkg + " ACCESS_RESTRICTED_SETTINGS allow >/dev/null 2>&1 || true; "
+                            + "appops set " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true; "
+                            + "appops set --uid " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true");
+            return true;
+        } catch (Throwable e) {
             return false;
         }
     }

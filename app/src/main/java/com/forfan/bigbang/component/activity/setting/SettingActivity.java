@@ -5,6 +5,7 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewStub;
@@ -18,6 +19,7 @@ import androidx.viewpager.widget.ViewPager;
 
 import com.forfan.bigbang.R;
 import com.forfan.bigbang.component.base.BaseActivity;
+import com.forfan.bigbang.util.ArcTipViewController;
 import com.forfan.bigbang.util.ConstantUtil;
 import com.forfan.bigbang.util.UrlCountUtil;
 import com.google.android.material.tabs.TabLayout;
@@ -73,6 +75,15 @@ public class SettingActivity extends BaseActivity {
 
         int openTimes = SPHelper.getInt(ConstantUtil.SETTING_OPEN_TIMES, 0);
         SPHelper.save(ConstantUtil.SETTING_OPEN_TIMES, openTimes + 1);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)
+                && Settings.canDrawOverlays(this)) {
+            ArcTipViewController.getInstance().show();
+        }
     }
 
     private void requestModernPermissions() {

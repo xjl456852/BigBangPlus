@@ -321,21 +321,41 @@ public class ArcTipViewController implements View.OnTouchListener {
     }
 
     /**
-     * Enables the floating ball preference and immediately shows the sleek floating ball.
+     * Enables the floating ball preference and immediately attaches/shows the floating ball.
+     * Fixes the stale isRemoved flag bug when overlay permission was granted at runtime.
      */
     public void ensureVisibleAndEnabled() {
         if (!Settings.canDrawOverlays(mContext)) {
-            ToastUtil.show("请先授予 BigBang 悬浮窗权限");
+            ToastUtil.show("请先授予万能分词悬浮窗权限");
             return;
         }
         SPHelper.save(ConstantUtil.SHOW_FLOAT_VIEW, true);
         SPHelper.save(ConstantUtil.TOTAL_SWITCH, true);
         showBigBang = true;
-        show();
+        mainHandler.removeCallbacks(removeViewRunnanble);
+        mainHandler.removeCallbacks(showViewRunnable);
+        forceAttachAndShow();
         Intent notify = new Intent(ConstantUtil.BROADCAST_BIGBANG_MONITOR_SERVICE_MODIFIED);
         notify.setPackage(mContext.getPackageName());
         mContext.sendBroadcast(notify);
         ToastUtil.show("已开启万能分词悬浮球（轻点展开：历史 · 滚动 · 截屏 · OCR · 全局 · 开关）");
+    }
+
+    private boolean isAnyOverlayAttached() {
+        return (iconFloatView != null && iconFloatView.isAttachedToWindow())
+                || (acrFloatView != null && acrFloatView.isAttachedToWindow());
+    }
+
+    /**
+     * Unconditionally re-attaches the floating ball to WindowManager if not currently attached.
+     */
+    public synchronized void forceAttachAndShow() {
+        if (!Settings.canDrawOverlays(mContext)) {
+            isRemoved = true;
+            return;
+        }
+        isRemoved = false;
+        showFloatImageView();
     }
 
     /**
@@ -1116,11 +1136,15 @@ public class ArcTipViewController implements View.OnTouchListener {
                     iconFloatView.setVisibility(View.VISIBLE);
                     applyIconOrStopPillUi();
                     mWindowManager.addView(iconFloatView, layoutParams);
+                    isRemoved = false;
                     isShowIcon = true;
                     if (!mIsCollecting) {
                         mainHandler.sendEmptyMessageDelayed(HIDETOEDGE, 2200);
                     }
                 } catch (Throwable e) {
+                    // Keep isRemoved = true so subsequent show() retries after permission is granted!
+                    isRemoved = true;
+                    isShowIcon = false;
                     e.printStackTrace();
                 }
             }
@@ -1231,13 +1255,16 @@ public class ArcTipViewController implements View.OnTouchListener {
     }
 
     public synchronized void show() {
-        if (isRemoved) {
+        if (!Settings.canDrawOverlays(mContext)) {
+            isRemoved = true;
+            return;
+        }
+        if (isRemoved || !isAnyOverlayAttached()) {
             showFloatImageView();
-            isRemoved = false;
         }
         mainHandler.post(() -> {
             synchronized (ArcTipViewController.this) {
-                if (iconFloatView != null) {
+                if (iconFloatView != null && iconFloatView.isAttachedToWindow()) {
                     iconFloatView.setVisibility(View.VISIBLE);
                     if (rotation != mWindowManager.getDefaultDisplay().getRotation()) {
                         moveToEdge();

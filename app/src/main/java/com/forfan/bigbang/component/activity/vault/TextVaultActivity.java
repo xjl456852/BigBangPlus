@@ -66,11 +66,18 @@ public class TextVaultActivity extends BaseActivity {
             (requestCode, grantResult) -> {
                 if (requestCode == ShizukuBridge.REQUEST_CODE_SHIZUKU) {
                     if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                        ToastUtil.show("Shizuku 授权成功！");
+                        ToastUtil.show("Shizuku 授权成功，正在一键放行受限设置/悬浮窗/无障碍…");
+                        new Thread(() -> {
+                            ShizukuBridge.enableAccessibilityViaShizuku(this);
+                            runOnUiThread(() -> {
+                                ToastUtil.show("已通过 Shizuku 自动放行悬浮窗并开启无障碍服务！");
+                                refreshUi();
+                            });
+                        }).start();
                     } else {
                         ToastUtil.show("Shizuku 授权被拒绝");
+                        refreshUi();
                     }
-                    refreshUi();
                 }
             };
 
@@ -428,6 +435,24 @@ public class TextVaultActivity extends BaseActivity {
 
     private void startFloatingBallAndMinimize() {
         if (!Settings.canDrawOverlays(this)) {
+            if (ShizukuBridge.isPermissionGranted()) {
+                ToastUtil.show("正在通过 Shizuku 自动授予悬浮窗权限…");
+                new Thread(() -> {
+                    ShizukuBridge.grantOverlayViaShizuku(this);
+                    runOnUiThread(() -> {
+                        if (Settings.canDrawOverlays(this)) {
+                            ArcTipViewController.getInstance().ensureVisibleAndEnabled();
+                            moveTaskToBack(true);
+                        } else {
+                            Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:" + getPackageName()));
+                            startActivity(intent);
+                            ToastUtil.show("请先允许万能分词显示在其他应用上层");
+                        }
+                    });
+                }).start();
+                return;
+            }
             Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                     Uri.parse("package:" + getPackageName()));
             startActivity(intent);
@@ -450,7 +475,7 @@ public class TextVaultActivity extends BaseActivity {
         new Thread(() -> {
             boolean ok = ShizukuBridge.enableAccessibilityViaShizuku(this);
             runOnUiThread(() -> {
-                ToastUtil.show(ok ? "已通过 Shizuku 自动开启/保活万能分词无障碍服务！" : "Shizuku 已授权就绪");
+                ToastUtil.show(ok ? "已通过 Shizuku 一键放行受限设置/悬浮窗并开启无障碍！" : "Shizuku 已授权就绪");
                 refreshUi();
             });
         }).start();

@@ -19,6 +19,7 @@ import com.forfan.bigbang.baseCard.AbsCard;
 import com.forfan.bigbang.component.activity.SettingFloatViewActivity;
 import com.forfan.bigbang.component.activity.floatviewwhitelist.FloatViewWhiteListActivity;
 import com.forfan.bigbang.component.activity.howtouse.HowToUseActivity;
+import com.forfan.bigbang.util.ArcTipViewController;
 import com.forfan.bigbang.util.ConstantUtil;
 import com.forfan.bigbang.util.NotificationCheckUtil;
 import com.forfan.bigbang.util.SnackBarUtil;
@@ -95,8 +96,19 @@ public class FloatAndNotifySettingCard extends AbsCard {
 
                 showFloatView = isChecked;
                 SPHelper.save(ConstantUtil.SHOW_FLOAT_VIEW, showFloatView);
-                mContext.sendBroadcast(new Intent(BROADCAST_CLIPBOARD_LISTEN_SERVICE_MODIFIED));
-                mContext.sendBroadcast(new Intent(BROADCAST_BIGBANG_MONITOR_SERVICE_MODIFIED));
+                Intent clipIntent = new Intent(BROADCAST_CLIPBOARD_LISTEN_SERVICE_MODIFIED);
+                clipIntent.setPackage(mContext.getPackageName());
+                mContext.sendBroadcast(clipIntent);
+                Intent monIntent = new Intent(BROADCAST_BIGBANG_MONITOR_SERVICE_MODIFIED);
+                monIntent.setPackage(mContext.getPackageName());
+                mContext.sendBroadcast(monIntent);
+                if (isChecked) {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(mContext)) {
+                        ArcTipViewController.getInstance().forceAttachAndShow();
+                    }
+                } else {
+                    ArcTipViewController.getInstance().remove();
+                }
 //                if(!SPHelper.getBoolean(IS_LONG_PREESS_TIPS_SHOW,false) && isChecked){
 //                    if(!isInFirst){
 //                        showLongClickDialog();
