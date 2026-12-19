@@ -1,0 +1,1665 @@
+package com.forfan.bigbang.component.service;
+
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.accessibilityservice.GestureDescription;
+import android.app.ActivityOptions;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.res.Resources;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.ColorSpace;
+import android.graphics.Path;
+import android.graphics.Rect;
+import android.hardware.HardwareBuffer;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Process;
+import android.os.SystemClock;
+import android.provider.Settings;
+import android.text.TextUtils;
+import android.util.DisplayMetrics;
+import android.util.Log;
+import android.view.Display;
+import android.view.KeyEvent;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+
+import androidx.annotation.NonNull;
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
+
+import com.forfan.bigbang.BigBangApp;
+import com.forfan.bigbang.R;
+import com.forfan.bigbang.component.activity.BigBangActivity;
+import com.forfan.bigbang.component.activity.setting.SettingActivity;
+import com.forfan.bigbang.component.activity.whitelist.SelectionDbHelper;
+import com.forfan.bigbang.copy.CopyActivity;
+import com.forfan.bigbang.copy.CopyNode;
+import com.forfan.bigbang.ocr.OfflineOcrEngine;
+import com.forfan.bigbang.shizuku.ShizukuBridge;
+import com.forfan.bigbang.util.ArcTipViewController;
+import com.forfan.bigbang.util.ConstantUtil;
+import com.forfan.bigbang.util.KeyPressedTipViewController;
+import com.forfan.bigbang.util.NotificationHelper;
+import com.forfan.bigbang.util.ToastUtil;
+import com.forfan.bigbang.util.UrlCountUtil;
+import com.forfan.bigbang.util.XposedEnableUtil;
+import com.forfan.bigbang.vault.TextVaultManager;
+import com.shang.commonjar.contentProvider.SPHelper;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_GENERIC;
+import static com.forfan.bigbang.component.activity.setting.MonitorSettingCard.SPINNER_ARRAY;
+
+/**
+ * BigBang 3.0 Zero-Idle-Drain Event-Driven AccessibilityService.
+ *
+ * Power & Performance Optimizations:
+ * 1. REMOVED the legacy 4-second infinite polling loop (0% CPU & 0 wakeups when idle!)
+ * 2. Dynamic Event Subscription:
+ *    - Idle mode: ONLY listens to click / long-click / window state change (no content-change floods!)
+ *    - Active Scroll-Collect mode: enables content-change + scroll events + not-important views ON DEMAND,
+ *      then immediately reverts to ultra-low-power mode when stopped.
+ * 3. Hands-free Auto-Scroll Collector via AccessibilityService.dispatchGesture() with auto-stop at bottom.
+ * 4. One-shot Shizuku keep-alive check (never loops).
+ */
+public class BigBangMonitorService extends AccessibilityService {
+
+    private static final String TAG = "BigBangMonitorService";
+    private static volatile BigBangMonitorService sInstance;
+
+    public static boolean isServiceRunning() {
+        return sInstance != null;
+    }
+
+    private static final int TYPE_VIEW_CLICKED = AccessibilityEvent.TYPE_VIEW_CLICKED;
+    private static final int TYPE_VIEW_LONG_CLICKED = AccessibilityEvent.TYPE_VIEW_LONG_CLICKED;
+    private static final int TYPE_VIEW_DOUBLD_CLICKED = 3;
+    private static final int TYPE_VIEW_NONE = 0;
+
+    public int double_click_interval = ConstantUtil.DEFAULT_DOUBLE_CLICK_INTERVAL;
+    private CharSequence mWindowClassName;
+
+    private boolean monitorClick = true;
+    private boolean showFloatView = true;
+    private boolean onlyText = true;
+    private boolean isRun;
+
+    // Continuous scroll, Auto-scroll & Seamless Producer-Consumer Continuous Scroll OCR state
+    private static final int MAX_SCROLL_OCR_FRAMES = 80;
+    private static final File SCROLL_OCR_POISON_PILL = new File("__BIGBANG_OCR_STOP__");
+
+    private volatile boolean mContinuousCollecting = false;
+    private volatile boolean mAutoScrolling = false;
+    private volatile boolean mManualOcrCollecting = false;
+    private volatile boolean mManualOcrStopRequested = false;
+    private final AtomicInteger mScrollSessionSeq = new AtomicInteger(0);
+    private final AtomicInteger mQueuedOcrPages = new AtomicInteger(0);
+    private final AtomicInteger mProcessedOcrPages = new AtomicInteger(0);
+    private final ExecutorService mScrollProducerExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "BigBang-Scroll-Producer");
+        t.setPriority(Thread.NORM_PRIORITY);
+        return t;
+    });
+    private final ExecutorService mScrollConsumerExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "BigBang-Scroll-Consumer");
+        t.setPriority(Thread.NORM_PRIORITY);
+        return t;
+    });
+    private final AtomicBoolean mUniversalCopyFallbackBusy = new AtomicBoolean(false);
+    private long mLastContinuousCaptureMs = 0L;
+    private final Runnable mTrailingContinuousCaptureRunnable = this::captureContinuousAccessibilityFrame;
+    private int mAutoScrollNoNewCount = 0;
+
+    private int qqSelection = TYPE_VIEW_LONG_CLICKED;
+    private int weixinSelection = TYPE_VIEW_LONG_CLICKED;
+    private int otherSelection = TYPE_VIEW_LONG_CLICKED;
+
+    private boolean hasShowTipToast;
+    private boolean hasShowTooShortToast;
+
+    private Handler handler;
+    private Map<String, Integer> selections;
+    private String mCurrentPackage = "";
+    private int mCurrentType;
+
+    private AccessibilityServiceInfo mAccessibilityServiceInfo;
+    private List<String> floatWhiteList;
+
+    String back;
+    String home;
+    String recent;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        sInstance = this;
+        handler = new Handler(Looper.getMainLooper());
+        back = getVitualNavigationKey(this, "accessibility_back", "com.android.systemui", "");
+        home = getVitualNavigationKey(this, "accessibility_home", "com.android.systemui", "");
+        recent = getVitualNavigationKey(this, "accessibility_recent", "com.android.systemui", "");
+        readSettingFromSp();
+
+        ArcTipViewController.getInstance().addActionListener(actionListener);
+
+        IntentFilter intentFilter = new IntentFilter();
+        intentFilter.addAction(ConstantUtil.BROADCAST_BIGBANG_MONITOR_SERVICE_MODIFIED);
+        intentFilter.addAction(ConstantUtil.REFRESH_WHITE_LIST_BROADCAST);
+        intentFilter.addAction(ConstantUtil.FLOAT_REFRESH_WHITE_LIST_BROADCAST);
+        intentFilter.addAction(ConstantUtil.UNIVERSAL_COPY_BROADCAST);
+        intentFilter.addAction(ConstantUtil.UNIVERSAL_COPY_BROADCAST_DELAY);
+        intentFilter.addAction(ConstantUtil.SCREEN_CAPTURE_OVER_BROADCAST);
+        intentFilter.addAction(ConstantUtil.EFFECT_AFTER_REBOOT_BROADCAST);
+        intentFilter.addAction(ConstantUtil.MONITOR_CLICK_BROADCAST);
+        intentFilter.addAction(ConstantUtil.VAULT_CAPTURE_ONCE_BROADCAST);
+        intentFilter.addAction(ConstantUtil.VAULT_CONTINUOUS_START_BROADCAST);
+        intentFilter.addAction(ConstantUtil.VAULT_CONTINUOUS_STOP_BROADCAST);
+        intentFilter.addAction(ConstantUtil.VAULT_AUTO_SCROLL_START_BROADCAST);
+        intentFilter.addAction(ConstantUtil.VAULT_AUTO_SCROLL_STOP_BROADCAST);
+        intentFilter.addAction(ConstantUtil.VAULT_MANUAL_OCR_START_BROADCAST);
+        intentFilter.addAction(ConstantUtil.VAULT_MANUAL_OCR_STOP_BROADCAST);
+        intentFilter.addAction(ConstantUtil.VAULT_STOP_ANY_COLLECTION_BROADCAST);
+        intentFilter.addAction(ConstantUtil.UNIVERSAL_COPY_OCR_BOXES_BROADCAST);
+        intentFilter.addAction(ConstantUtil.VAULT_OFFLINE_OCR_BROADCAST);
+        intentFilter.addAction(ConstantUtil.LSPOSED_VAULT_TEXT_BROADCAST);
+        NotificationHelper.registerReceiverCompat(this, bigBangBroadcastReceiver, intentFilter, true);
+
+        configureServiceInfo(false);
+        readWhiteList();
+        readFloatWhiteList();
+    }
+
+    /**
+     * Dynamically adjusts AccessibilityService event mask while ALWAYS keeping deep view-tree flags enabled.
+     * - Keeping FLAG_INCLUDE_NOT_IMPORTANT_VIEWS permanently ON costs 0% idle battery (no events fire when idle)
+     *   and eliminates async IPC race conditions that previously broke WeChat & instant Global Copy.
+     * - Idle mode: ONLY listens to click / long-click / window state change (zero content-change floods!).
+     * - HighPower mode: adds content-change + scroll events ONLY while actively scroll-collecting.
+     */
+    private void configureServiceInfo(boolean highPowerCapture) {
+        AccessibilityServiceInfo info = null;
+        try {
+            info = getServiceInfo();
+        } catch (Throwable ignored) {
+        }
+        if (info == null) {
+            if (mAccessibilityServiceInfo == null) {
+                mAccessibilityServiceInfo = new AccessibilityServiceInfo();
+                mAccessibilityServiceInfo.feedbackType = FEEDBACK_GENERIC;
+            }
+            info = mAccessibilityServiceInfo;
+        } else {
+            mAccessibilityServiceInfo = info;
+        }
+        int permanentFlags = AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+                | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+                | AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS;
+        info.flags = permanentFlags;
+        if (highPowerCapture) {
+            info.eventTypes =
+                    AccessibilityEvent.TYPE_VIEW_CLICKED
+                            | AccessibilityEvent.TYPE_VIEW_LONG_CLICKED
+                            | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                            | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                            | AccessibilityEvent.TYPE_VIEW_SCROLLED;
+            info.notificationTimeout = 100;
+        } else {
+            info.eventTypes =
+                    AccessibilityEvent.TYPE_VIEW_CLICKED
+                            | AccessibilityEvent.TYPE_VIEW_LONG_CLICKED
+                            | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
+            info.notificationTimeout = 120;
+        }
+        try {
+            setServiceInfo(info);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        if (sInstance == this) {
+            sInstance = null;
+        }
+        mAutoScrolling = false;
+        mContinuousCollecting = false;
+        mManualOcrCollecting = false;
+        mManualOcrStopRequested = true;
+        mScrollSessionSeq.incrementAndGet();
+        ArcTipViewController.getInstance().removeActionListener(actionListener);
+        // Do NOT remove the floating ball in onDestroy() if user has floating ball enabled —
+        // prevents the floating ball from mysteriously vanishing if Android restarts AccessibilityService!
+        if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
+            ArcTipViewController.getInstance().remove();
+        }
+        OfflineOcrEngine.release();
+        try {
+            unregisterReceiver(bigBangBroadcastReceiver);
+        } catch (Throwable ignored) {
+        }
+        if (handler != null) {
+            handler.removeCallbacksAndMessages(null);
+        }
+        super.onDestroy();
+    }
+
+    private final ArcTipViewController.ActionListener actionListener = new ArcTipViewController.ActionListener() {
+        @Override
+        public void isShow(boolean isShow) {
+            isRun = isShow;
+            ToastUtil.show(isShow ? R.string.bigbang_open : R.string.bigbang_close);
+        }
+
+        @Override
+        public boolean longPressed() {
+            Intent intent = new Intent(BigBangMonitorService.this, SettingActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+            return true;
+        }
+    };
+
+    @Override
+    protected void onServiceConnected() {
+        super.onServiceConnected();
+        sInstance = this;
+        configureServiceInfo(false);
+    }
+
+    public static String getVitualNavigationKey(Context paramContext, String paramString1, String paramString2, String paramString3) {
+        try {
+            Resources packageManager = paramContext.getPackageManager().getResourcesForApplication(paramString2);
+            int id = packageManager.getIdentifier(paramString1, "string", paramString2);
+            if (id != 0) {
+                return packageManager.getString(id);
+            }
+        } catch (Throwable ignored) {
+        }
+        return paramString3;
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (event == null) return;
+        int type = event.getEventType();
+
+        // Continuous manual scroll collector (node mode only; manual-OCR uses independent visual-diff heartbeat!)
+        if (mContinuousCollecting
+                && !mAutoScrolling
+                && !mManualOcrCollecting
+                && (type == AccessibilityEvent.TYPE_VIEW_SCROLLED
+                || type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                || type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)) {
+            CharSequence pkg = event.getPackageName();
+            if (pkg != null && !getPackageName().equals(pkg.toString())
+                    && !"com.android.systemui".equals(pkg.toString())) {
+                scheduleContinuousCapture();
+            }
+        }
+
+        if (type == TYPE_VIEW_LONG_CLICKED && "com.android.systemui".equals(event.getPackageName())) {
+            CharSequence desc = event.getContentDescription();
+            if (!TextUtils.isEmpty(desc)) {
+                if (!TextUtils.isEmpty(back) && desc.equals(back)) {
+                    KeyPressedTipViewController.getInstance().onKeyLongPress(KeyEvent.KEYCODE_BACK);
+                } else if (!TextUtils.isEmpty(home) && desc.equals(home)) {
+                    KeyPressedTipViewController.getInstance().onKeyLongPress(KeyEvent.KEYCODE_HOME);
+                } else if (!TextUtils.isEmpty(recent) && desc.equals(recent)) {
+                    KeyPressedTipViewController.getInstance().onKeyLongPress(KeyEvent.KEYCODE_APP_SWITCH);
+                }
+            }
+            return;
+        }
+
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            mWindowClassName = event.getClassName();
+            String newPkg = event.getPackageName() == null ? "" : event.getPackageName().toString();
+            if (!newPkg.equals(mCurrentPackage)) {
+                mCurrentPackage = newPkg;
+                Integer selectType = selections != null ? selections.get(mCurrentPackage) : null;
+                mCurrentType = selectType == null ? TYPE_VIEW_NONE : (selectType + 1);
+                // Event-driven float whitelist update (replaces old 4s polling!)
+                if (showFloatView && isRun && !ArcTipViewController.getInstance().isCollecting()) {
+                    if (floatWhiteList != null && floatWhiteList.contains(mCurrentPackage)) {
+                        ArcTipViewController.getInstance().remove();
+                    } else if (ArcTipViewController.getInstance().isRemoved()) {
+                        ArcTipViewController.getInstance().show();
+                    }
+                }
+            }
+            return;
+        }
+
+        if (!isRun) return;
+
+        if (type == TYPE_VIEW_CLICKED || type == TYPE_VIEW_LONG_CLICKED) {
+            getText(event);
+        }
+    }
+
+    // ==================== Seamless Producer-Consumer Continuous Scroll + PP-OCRv6 ====================
+    // Zero-pause natural scrolling:
+    // - Producer thread captures frames continuously (hybrid Accessibility + Shizuku ~460ms cadence)
+    //   with <1ms perceptual-diff filtering and immediate disk spooling, NEVER waiting for OCR!
+    // - Consumer thread runs PP-OCRv6_medium in parallel FIFO order, deduplicating & stitching into History.
+    // - Tapping red pill captures any last movement, drains remaining frames seamlessly, and opens BigBang!
+
+    private File getScrollQueueDir() {
+        File dir = new File(getCacheDir(), "scroll_ocr_queue");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private void cleanDirFiles(File dir) {
+        if (dir == null || !dir.exists()) return;
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                try {
+                    f.delete();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private void startManualOcrCollection() {
+        if (mManualOcrCollecting) return;
+        stopAutoScroll();
+        mContinuousCollecting = false;
+        handler.removeCallbacks(mTrailingContinuousCaptureRunnable);
+
+        TextVaultManager.getInstance(this).startContinuousSession();
+        cleanDirFiles(getScrollQueueDir());
+
+        final int sessionToken = mScrollSessionSeq.incrementAndGet();
+        final LinkedBlockingQueue<File> queue = new LinkedBlockingQueue<>();
+        mQueuedOcrPages.set(0);
+        mProcessedOcrPages.set(0);
+        mManualOcrStopRequested = false;
+        mManualOcrCollecting = true;
+
+        ArcTipViewController.getInstance().setCollectingStateText(true, "停", "采0 识0", 0);
+        // Note: Start toast fires AFTER Frame 1 is captured inside Producer so the toast never appears in Frame 1!
+        mScrollConsumerExecutor.execute(() -> runScrollOcrConsumer(sessionToken, queue));
+        mScrollProducerExecutor.execute(() -> runScrollOcrProducer(sessionToken, queue));
+    }
+
+    private void stopManualOcrCollection() {
+        if (!mManualOcrCollecting) return;
+        if (mManualOcrStopRequested) {
+            int rem = Math.max(0, mQueuedOcrPages.get() - mProcessedOcrPages.get());
+            ToastUtil.show(rem > 0
+                    ? "正在后台无缝完成剩余 " + rem + " 屏识图，马上自动打开炸词…"
+                    : "正在收尾合并文字，请稍候…");
+            return;
+        }
+        mManualOcrStopRequested = true;
+        int q = mQueuedOcrPages.get();
+        int p = mProcessedOcrPages.get();
+        int rem = Math.max(0, q - p);
+        ArcTipViewController.getInstance().setCollectingStateText(true, "整理", p + "/" + Math.max(1, q), p);
+        ToastUtil.show(rem > 0
+                ? "已停止抓屏，后台无缝识图剩余 " + rem + " 屏，完成后自动打开炸词…"
+                : "正在检查尾屏并保存历史，马上打开炸词…");
+    }
+
+    private void updateScrollOcrPill(boolean finishing) {
+        if (!mManualOcrCollecting) return;
+        int q = mQueuedOcrPages.get();
+        int p = mProcessedOcrPages.get();
+        if (finishing) {
+            ArcTipViewController.getInstance().setCollectingStateText(true, "整理", p + "/" + Math.max(1, q), p);
+        } else {
+            ArcTipViewController.getInstance().setCollectingStateText(true, "停", "采" + q + " 识" + p, p);
+        }
+    }
+
+    private void runScrollOcrProducer(final int sessionToken, final LinkedBlockingQueue<File> queue) {
+        File queueDir = getScrollQueueDir();
+        File tmpShizukuPng = new File(queueDir, "tmp_cap_" + sessionToken + ".png");
+        int[] lastQueuedHash = null;
+        int[] prevSampleHash = null;
+        long lastEnqueueMs = 0L;
+        long[] lastA11yShotMsRef = new long[]{0L};
+        int frameSeq = 0;
+
+        try {
+            // Brief initial settle so the floating arc menu finishes closing before Frame 1
+            sleepInterruptible(240L, sessionToken);
+            boolean startToastShown = false;
+
+            while (mManualOcrCollecting && !mManualOcrStopRequested && sessionToken == mScrollSessionSeq.get()) {
+                long loopStart = SystemClock.elapsedRealtime();
+                boolean shizukuReady = ShizukuBridge.isPermissionGranted();
+                long targetCadenceMs = shizukuReady ? 460L : 1080L;
+
+                Bitmap bmp = captureScreenBitmapBlocking(lastA11yShotMsRef, tmpShizukuPng, shizukuReady);
+                if (!startToastShown) {
+                    startToastShown = true;
+                    final boolean fastDual = shizukuReady;
+                    handler.post(() -> ToastUtil.show(fastDual
+                            ? "无缝连续滚动已启动：直接自然滑动即可，滑完点红球！"
+                            : "无缝连续滚动已启动：匀速滑动即可，滑完点红球！"));
+                }
+                if (bmp != null && !bmp.isRecycled()) {
+                    try {
+                        int[] hash = computeVisualHash(bmp);
+                        int diffFromQueued = (lastQueuedHash == null) ? 999 : computeVisualDiff(lastQueuedHash, hash);
+                        int diffFromPrev = (prevSampleHash == null) ? 999 : computeVisualDiff(prevSampleHash, hash);
+                        long now = SystemClock.elapsedRealtime();
+
+                        boolean shouldQueue = (lastQueuedHash == null)
+                                || (diffFromQueued >= 9)
+                                || (diffFromQueued >= 4 && diffFromPrev <= 2 && (now - lastEnqueueMs) >= 850L);
+                        prevSampleHash = hash;
+
+                        if (shouldQueue) {
+                            File frameFile = new File(queueDir, "f_" + sessionToken + "_" + (++frameSeq) + ".jpg");
+                            if (saveScrollFrameJpeg(bmp, frameFile)) {
+                                lastQueuedHash = hash;
+                                lastEnqueueMs = now;
+                                int qCount = mQueuedOcrPages.incrementAndGet();
+                                queue.offer(frameFile);
+                                updateScrollOcrPill(false);
+                                if (qCount >= MAX_SCROLL_OCR_FRAMES) {
+                                    mManualOcrStopRequested = true;
+                                    handler.post(() -> ToastUtil.show("已达单次最大 " + MAX_SCROLL_OCR_FRAMES + " 屏上限，正在自动收尾…"));
+                                    break;
+                                }
+                            }
+                        }
+                    } finally {
+                        if (!bmp.isRecycled()) bmp.recycle();
+                    }
+                }
+
+                long elapsed = SystemClock.elapsedRealtime() - loopStart;
+                long remain = targetCadenceMs - elapsed;
+                if (remain > 40L) {
+                    sleepInterruptible(remain, sessionToken);
+                }
+            }
+
+            // Capture 1 final check frame on stop so the user's last small scroll is never lost
+            if (sessionToken == mScrollSessionSeq.get() && mQueuedOcrPages.get() < MAX_SCROLL_OCR_FRAMES) {
+                boolean shizukuReady = ShizukuBridge.isPermissionGranted();
+                Bitmap finalBmp = captureScreenBitmapBlocking(lastA11yShotMsRef, tmpShizukuPng, shizukuReady);
+                if (finalBmp != null && !finalBmp.isRecycled()) {
+                    try {
+                        int[] hash = computeVisualHash(finalBmp);
+                        int diff = (lastQueuedHash == null) ? 999 : computeVisualDiff(lastQueuedHash, hash);
+                        if (lastQueuedHash == null || diff >= 3) {
+                            File frameFile = new File(queueDir, "f_" + sessionToken + "_" + (++frameSeq) + ".jpg");
+                            if (saveScrollFrameJpeg(finalBmp, frameFile)) {
+                                mQueuedOcrPages.incrementAndGet();
+                                queue.offer(frameFile);
+                                updateScrollOcrPill(true);
+                            }
+                        }
+                    } finally {
+                        if (!finalBmp.isRecycled()) finalBmp.recycle();
+                    }
+                }
+            }
+        } catch (Throwable e) {
+            Log.e(TAG, "Scroll OCR producer error", e);
+        } finally {
+            try {
+                if (tmpShizukuPng.exists()) tmpShizukuPng.delete();
+            } catch (Throwable ignored) {
+            }
+            queue.offer(SCROLL_OCR_POISON_PILL);
+        }
+    }
+
+    private void runScrollOcrConsumer(final int sessionToken, final LinkedBlockingQueue<File> queue) {
+        try {
+            while (true) {
+                File frame = queue.take();
+                if (frame == SCROLL_OCR_POISON_PILL) {
+                    break;
+                }
+                if (sessionToken != mScrollSessionSeq.get()) {
+                    try {
+                        frame.delete();
+                    } catch (Throwable ignored) {
+                    }
+                    continue;
+                }
+                try {
+                    String recognizedText = OfflineOcrEngine.recognizeFileSync(frame.getAbsolutePath());
+                    if (!TextUtils.isEmpty(recognizedText)) {
+                        String[] lines = recognizedText.split("\n");
+                        List<String> list = new ArrayList<>();
+                        Collections.addAll(list, lines);
+                        TextVaultManager.getInstance(BigBangMonitorService.this)
+                                .appendToContinuousSession(mCurrentPackage, list, "连续滚动+PP-OCRv6");
+                    }
+                } catch (Throwable e) {
+                    Log.w(TAG, "Scroll OCR frame failed: " + e.getMessage());
+                } finally {
+                    try {
+                        frame.delete();
+                    } catch (Throwable ignored) {
+                    }
+                    mProcessedOcrPages.incrementAndGet();
+                    updateScrollOcrPill(mManualOcrStopRequested);
+                }
+            }
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        } finally {
+            if (sessionToken == mScrollSessionSeq.get()) {
+                cleanDirFiles(getScrollQueueDir());
+                final int totalPages = mProcessedOcrPages.get();
+                handler.post(() -> {
+                    if (sessionToken == mScrollSessionSeq.get()) {
+                        finishManualOcrAndOpen(totalPages);
+                    }
+                });
+            }
+        }
+    }
+
+    private void sleepInterruptible(long ms, int sessionToken) {
+        long deadline = SystemClock.elapsedRealtime() + ms;
+        while (mManualOcrCollecting && !mManualOcrStopRequested && sessionToken == mScrollSessionSeq.get()) {
+            long left = deadline - SystemClock.elapsedRealtime();
+            if (left <= 0) break;
+            try {
+                Thread.sleep(Math.min(60L, left));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+    }
+
+    /**
+     * Hybrid synchronous frame grabber for the Producer thread:
+     * - Uses zero-overhead AccessibilityService.takeScreenshot() (~30ms) whenever >= 1080ms elapsed;
+     * - Fills in-between frames (~460ms cadence) using Shizuku screencap (zero Android rate-limit!);
+     * - Gracefully falls back between both backends so frame grabbing never stalls.
+     */
+    private Bitmap captureScreenBitmapBlocking(long[] lastA11yShotMsRef, File tmpShizukuPng, boolean shizukuReady) {
+        long now = SystemClock.elapsedRealtime();
+        boolean canUseA11y = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                && (!shizukuReady || (now - lastA11yShotMsRef[0]) >= 1080L);
+
+        if (canUseA11y) {
+            Bitmap a11yBmp = captureViaAccessibilityBlocking();
+            if (a11yBmp != null) {
+                lastA11yShotMsRef[0] = SystemClock.elapsedRealtime();
+                return a11yBmp;
+            }
+        }
+
+        if (shizukuReady) {
+            try {
+                if (ShizukuBridge.captureScreenToFile(tmpShizukuPng)) {
+                    BitmapFactory.Options opts = new BitmapFactory.Options();
+                    opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                    Bitmap bmp = BitmapFactory.decodeFile(tmpShizukuPng.getAbsolutePath(), opts);
+                    if (bmp != null) {
+                        return bmp;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        if (!canUseA11y && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bitmap a11yBmp = captureViaAccessibilityBlocking();
+            if (a11yBmp != null) {
+                lastA11yShotMsRef[0] = SystemClock.elapsedRealtime();
+                return a11yBmp;
+            }
+        }
+        return null;
+    }
+
+    private Bitmap captureViaAccessibilityBlocking() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null;
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<Bitmap> ref = new AtomicReference<>(null);
+        try {
+            takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
+                @Override
+                public void onSuccess(@NonNull ScreenshotResult screenshot) {
+                    try {
+                        HardwareBuffer buffer = screenshot.getHardwareBuffer();
+                        ColorSpace colorSpace = screenshot.getColorSpace();
+                        Bitmap hwBitmap = Bitmap.wrapHardwareBuffer(buffer, colorSpace);
+                        Bitmap softBitmap = hwBitmap != null ? hwBitmap.copy(Bitmap.Config.ARGB_8888, false) : null;
+                        buffer.close();
+                        if (hwBitmap != null) hwBitmap.recycle();
+                        ref.set(softBitmap);
+                    } catch (Throwable ignored) {
+                    } finally {
+                        latch.countDown();
+                    }
+                }
+
+                @Override
+                public void onFailure(int errorCode) {
+                    latch.countDown();
+                }
+            });
+            latch.await(1300, TimeUnit.MILLISECONDS);
+        } catch (Throwable ignored) {
+        }
+        return ref.get();
+    }
+
+    /**
+     * Crops away the top status bar (4.5%) and bottom gesture pill (3.5%), caps max side to 1440px,
+     * and writes a compact JPEG (~100KB) so RAM stays flat and OCR skips status-bar junk automatically.
+     */
+    private boolean saveScrollFrameJpeg(Bitmap src, File outFile) {
+        Bitmap cropped = null;
+        Bitmap scaled = null;
+        try {
+            int w = src.getWidth();
+            int h = src.getHeight();
+            int topCrop = Math.max(0, (int) (h * 0.045f));
+            int bottomCrop = Math.max(0, (int) (h * 0.035f));
+            int cropH = h - topCrop - bottomCrop;
+            Bitmap working = src;
+            if (cropH > 100 && (topCrop > 0 || bottomCrop > 0)) {
+                cropped = Bitmap.createBitmap(src, 0, topCrop, w, cropH);
+                working = cropped;
+            }
+            int maxSide = Math.max(working.getWidth(), working.getHeight());
+            if (maxSide > 1440) {
+                float scale = 1440f / maxSide;
+                int nw = Math.max(1, Math.round(working.getWidth() * scale));
+                int nh = Math.max(1, Math.round(working.getHeight() * scale));
+                scaled = Bitmap.createScaledBitmap(working, nw, nh, true);
+                working = scaled;
+            }
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                working.compress(Bitmap.CompressFormat.JPEG, 88, fos);
+                fos.flush();
+            }
+            return outFile.exists() && outFile.length() > 512;
+        } catch (Throwable e) {
+            return false;
+        } finally {
+            if (scaled != null && !scaled.isRecycled()) scaled.recycle();
+            if (cropped != null && !cropped.isRecycled()) cropped.recycle();
+        }
+    }
+
+    private void finishManualOcrAndOpen(int totalPages) {
+        mManualOcrCollecting = false;
+        mManualOcrStopRequested = false;
+        configureServiceInfo(false);
+        TextVaultManager.VaultEntry saved = TextVaultManager.getInstance(this).stopContinuousSession();
+        ArcTipViewController.getInstance().setCollectingState(false, null, 0);
+        if (saved != null && !TextUtils.isEmpty(saved.text)) {
+            ToastUtil.show("连续采集完成：共识别 " + totalPages + " 屏 · " + saved.text.length() + " 字，已自动存入历史！");
+            openBigBangWithText(saved.text);
+        } else {
+            ToastUtil.show("未识别到清晰文字，请确认画面包含文字后重试");
+        }
+    }
+
+    private interface BitmapCaptureCallback {
+        void onCaptured(Bitmap bitmap);
+        void onFailed(String reason);
+    }
+
+    /**
+     * Captures the current screen cleanly via AccessibilityService.takeScreenshot() (Android 11+),
+     * falling back safely to Shizuku `screencap -p` (which NEVER conflicts with AccessibilityService!).
+     */
+    private void captureScreenBitmapSafe(final BitmapCaptureCallback cb) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
+                    @Override
+                    public void onSuccess(@NonNull ScreenshotResult screenshot) {
+                        try {
+                            HardwareBuffer buffer = screenshot.getHardwareBuffer();
+                            ColorSpace colorSpace = screenshot.getColorSpace();
+                            Bitmap hwBitmap = Bitmap.wrapHardwareBuffer(buffer, colorSpace);
+                            Bitmap softBitmap = hwBitmap != null ? hwBitmap.copy(Bitmap.Config.ARGB_8888, false) : null;
+                            buffer.close();
+                            if (hwBitmap != null) hwBitmap.recycle();
+                            if (softBitmap != null) {
+                                cb.onCaptured(softBitmap);
+                            } else {
+                                fallbackShizukuScreencap(cb);
+                            }
+                        } catch (Throwable e) {
+                            fallbackShizukuScreencap(cb);
+                        }
+                    }
+
+                    @Override
+                    public void onFailure(int errorCode) {
+                        fallbackShizukuScreencap(cb);
+                    }
+                });
+                return;
+            } catch (Throwable ignored) {
+            }
+        }
+        fallbackShizukuScreencap(cb);
+    }
+
+    private void fallbackShizukuScreencap(final BitmapCaptureCallback cb) {
+        if (!ShizukuBridge.isPermissionGranted()) {
+            handler.post(() -> cb.onFailed("截屏冷却或权限受限"));
+            return;
+        }
+        new Thread(() -> {
+            try {
+                java.io.File outFile = new java.io.File(getCacheDir(), "bigbang_shizuku_cap.png");
+                boolean ok = ShizukuBridge.captureScreenToFile(outFile);
+                if (!ok) {
+                    handler.post(() -> cb.onFailed("Shizuku 截屏失败"));
+                    return;
+                }
+                Bitmap bmp = BitmapFactory.decodeFile(outFile.getAbsolutePath());
+                if (bmp != null) {
+                    handler.post(() -> cb.onCaptured(bmp));
+                } else {
+                    handler.post(() -> cb.onFailed("截屏解码失败"));
+                }
+            } catch (Throwable e) {
+                handler.post(() -> cb.onFailed("截屏异常"));
+            }
+        }, "BigBang-SafeCap").start();
+    }
+
+    private int[] computeVisualHash(Bitmap bmp) {
+        // Sample 8x8 grid in the center content zone (ignoring top status bar & bottom gesture bar)
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int[] grid = new int[64];
+        int startY = (int) (h * 0.12f);
+        int endY = (int) (h * 0.88f);
+        int spanY = Math.max(8, endY - startY);
+        int startX = (int) (w * 0.08f);
+        int endX = (int) (w * 0.92f);
+        int spanX = Math.max(8, endX - startX);
+        int idx = 0;
+        for (int gy = 0; gy < 8; gy++) {
+            int py = Math.min(h - 1, startY + (gy * spanY) / 8);
+            for (int gx = 0; gx < 8; gx++) {
+                int px = Math.min(w - 1, startX + (gx * spanX) / 8);
+                int c = bmp.getPixel(px, py);
+                int lum = (((c >> 16) & 0xFF) * 30 + ((c >> 8) & 0xFF) * 59 + (c & 0xFF) * 11) / 100;
+                grid[idx++] = lum;
+            }
+        }
+        return grid;
+    }
+
+    private int computeVisualDiff(int[] prev, int[] cur) {
+        if (prev == null || cur == null || prev.length != cur.length) return 999;
+        int totalDiff = 0;
+        for (int i = 0; i < prev.length; i++) {
+            totalDiff += Math.abs(prev[i] - cur[i]);
+        }
+        return totalDiff / prev.length;
+    }
+
+    private void stopManualScrollCollection() {
+        if (!mContinuousCollecting) return;
+        handler.removeCallbacks(mTrailingContinuousCaptureRunnable);
+        CaptureSnapshot finalSnap = captureDeepScreenTexts();
+        if (finalSnap != null && !finalSnap.texts.isEmpty()) {
+            TextVaultManager.getInstance(this)
+                    .appendToContinuousSession(finalSnap.packageName, finalSnap.texts, "手动滚动采集");
+        }
+        mContinuousCollecting = false;
+        configureServiceInfo(false);
+        TextVaultManager.VaultEntry saved = TextVaultManager.getInstance(this).stopContinuousSession();
+        ArcTipViewController.getInstance().setCollectingState(false, null, 0);
+        finalizeAndOpenCapturedEntry(saved,
+                "未提取到无障碍文字节点；请长按悬浮菜单「滚动」选用【连续滚动+PP-OCRv6识图】");
+    }
+
+    private void stopAnyCollection() {
+        if (mAutoScrolling) {
+            stopAutoScroll();
+        } else if (mManualOcrCollecting) {
+            stopManualOcrCollection();
+        } else if (mContinuousCollecting) {
+            stopManualScrollCollection();
+        } else {
+            ArcTipViewController.getInstance().setCollectingState(false, null, 0);
+        }
+    }
+
+    private void finalizeAndOpenCapturedEntry(TextVaultManager.VaultEntry saved, String emptyHint) {
+        if (saved != null && !TextUtils.isEmpty(saved.text)) {
+            ToastUtil.show("已自动存入历史记录（共 " + saved.text.length() + " 字），正在打开炸词…");
+            openBigBangWithText(saved.text);
+        } else {
+            ToastUtil.show(emptyHint);
+        }
+    }
+
+    private void openBigBangWithText(String text) {
+        if (TextUtils.isEmpty(text)) return;
+        handler.post(() -> {
+            try {
+                Intent intent = new Intent(BigBangMonitorService.this, BigBangActivity.class);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                intent.putExtra(BigBangActivity.TO_SPLIT_STR, text);
+                intent.putExtra(BigBangActivity.EXTRA_FROM_VAULT, true);
+                startActivity(intent);
+            } catch (Throwable e) {
+                ToastUtil.show("打开炸词失败: " + e.getMessage());
+            }
+        });
+    }
+
+    private void scheduleContinuousCapture() {
+        long now = System.currentTimeMillis();
+        // Trailing debounce ensures even fast nonstop scrolling never misses the final settled screen
+        handler.removeCallbacks(mTrailingContinuousCaptureRunnable);
+        handler.postDelayed(mTrailingContinuousCaptureRunnable, 240);
+        if (now - mLastContinuousCaptureMs < 200) {
+            return;
+        }
+        mLastContinuousCaptureMs = now;
+        handler.post(this::captureContinuousAccessibilityFrame);
+    }
+
+    private void captureContinuousAccessibilityFrame() {
+        if (!mContinuousCollecting) return;
+        CaptureSnapshot snap = captureDeepScreenTexts();
+        if (snap != null && !snap.texts.isEmpty() && !isWeChatShielded(snap)) {
+            int added = TextVaultManager.getInstance(this)
+                    .appendToContinuousSession(snap.packageName, snap.texts, "手动滚动采集");
+            if (added > 0) {
+                int total = TextVaultManager.getInstance(this).getActiveSessionCount();
+                ArcTipViewController.getInstance().setCollectingState(true, "停", total);
+            }
+        }
+    }
+
+    private void startManualScrollWithAutoDetect() {
+        stopAutoScroll();
+        if (mManualOcrCollecting) {
+            stopManualOcrCollection();
+        }
+        configureServiceInfo(true);
+        TextVaultManager.getInstance(this).startContinuousSession();
+        mContinuousCollecting = true;
+        mLastContinuousCaptureMs = 0L;
+        handler.postDelayed(() -> {
+            if (!mContinuousCollecting) return;
+            CaptureSnapshot snap = captureDeepScreenTexts();
+            if (isLikelyShieldedOrEmpty(snap)) {
+                // WeChat 8.0.52+ or anti-accessibility app -> NEVER call uiautomator dump (kills service)!
+                // Automatically upgrade seamlessly to zero-pause Producer-Consumer Continuous Scroll + PP-OCRv6!
+                mContinuousCollecting = false;
+                startManualOcrCollection();
+                return;
+            }
+            int added = TextVaultManager.getInstance(this)
+                    .appendToContinuousSession(snap.packageName, snap.texts, "手动滚动采集");
+            int total = TextVaultManager.getInstance(this).getActiveSessionCount();
+            ArcTipViewController.getInstance().setCollectingState(true, "停", total);
+            ToastUtil.show("已开始连续滚动采集（已采 " + total + " 段），自然滑动即可，滑完点红球！");
+        }, 200);
+    }
+
+    // ==================== Hands-Free Auto-Scroll Collector ====================
+
+    private void startAutoScroll() {
+        if (mAutoScrolling) return;
+        configureServiceInfo(true);
+        TextVaultManager.getInstance(this).startContinuousSession();
+        mAutoScrolling = true;
+        mContinuousCollecting = true;
+        mAutoScrollNoNewCount = 0;
+        ToastUtil.show("开始自动翻页采集（到达底部 3 次无新内容将自动停止）");
+        handler.postDelayed(this::autoScrollStep, 350);
+    }
+
+    private void stopAutoScroll() {
+        if (!mAutoScrolling) return;
+        mAutoScrolling = false;
+        mContinuousCollecting = false;
+        handler.removeCallbacksAndMessages(null);
+        TextVaultManager.VaultEntry saved = TextVaultManager.getInstance(this).stopContinuousSession();
+        configureServiceInfo(false);
+        ArcTipViewController.getInstance().setCollectingState(false, null, 0);
+        finalizeAndOpenCapturedEntry(saved,
+                "未提取到无障碍文字节点；请长按悬浮菜单「滚动」改用【手动滚+PP-OCRv6识图】");
+    }
+
+    private void autoScrollStep() {
+        if (!mAutoScrolling) return;
+        CaptureSnapshot snap = captureDeepScreenTexts();
+        int added = 0;
+        if (snap != null && !snap.texts.isEmpty()) {
+            added = TextVaultManager.getInstance(this)
+                    .appendToContinuousSession(snap.packageName, snap.texts, "自动翻页采集");
+            int total = TextVaultManager.getInstance(this).getActiveSessionCount();
+            ArcTipViewController.getInstance().setCollectingState(true, "自动", total);
+        }
+        if (added == 0) {
+            mAutoScrollNoNewCount++;
+            if (mAutoScrollNoNewCount >= 3) {
+                stopAutoScroll();
+                return;
+            }
+        } else {
+            mAutoScrollNoNewCount = 0;
+        }
+        performSwipeUp();
+    }
+
+    private void performSwipeUp() {
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int w = dm.widthPixels;
+        int h = dm.heightPixels;
+        float x = w * 0.5f;
+        float startY = h * 0.78f;
+        float endY = h * 0.25f;
+        Path path = new Path();
+        path.moveTo(x, startY);
+        path.lineTo(x, endY);
+        GestureDescription.StrokeDescription stroke =
+                new GestureDescription.StrokeDescription(path, 0, 320);
+        GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
+        boolean dispatched = dispatchGesture(gesture, new GestureResultCallback() {
+            @Override
+            public void onCompleted(GestureDescription gestureDescription) {
+                if (mAutoScrolling) {
+                    handler.postDelayed(BigBangMonitorService.this::autoScrollStep, 650);
+                }
+            }
+
+            @Override
+            public void onCancelled(GestureDescription gestureDescription) {
+                if (mAutoScrolling) {
+                    stopAutoScroll();
+                }
+            }
+        }, handler);
+        if (!dispatched && mAutoScrolling) {
+            stopAutoScroll();
+            ToastUtil.show("自动滑动手势被系统拦截，请改用「滚动采」手动滑动");
+        }
+    }
+
+    // ==================== Classic BigBang Trigger ====================
+
+    @Override
+    protected boolean onKeyEvent(KeyEvent paramKeyEvent) {
+        KeyPressedTipViewController.getInstance().onKeyEvent(paramKeyEvent);
+        return false;
+    }
+
+    @Override
+    public void onInterrupt() {
+        Log.e(TAG, "onInterrupt");
+    }
+
+    private synchronized void getText(AccessibilityEvent event) {
+        if (XposedEnableUtil.isEnable() || !monitorClick || event == null) {
+            return;
+        }
+        if (showFloatView && !isRun) {
+            return;
+        }
+        int type = getClickType(event);
+        CharSequence className = event.getClassName();
+        if (mWindowClassName == null || getPackageName().equals(event.getPackageName() == null ? "" : event.getPackageName().toString())) {
+            return;
+        }
+        String evPkg = event.getPackageName() == null ? "" : event.getPackageName().toString();
+        if (!mCurrentPackage.equals(evPkg) || type != mCurrentType) {
+            return;
+        }
+        if (className == null || className.equals("android.widget.EditText")) {
+            return;
+        }
+        if (onlyText && !className.equals("android.widget.TextView")) {
+            if (!hasShowTipToast) {
+                ToastUtil.show(R.string.toast_tip_content);
+                hasShowTipToast = true;
+            }
+            return;
+        }
+        AccessibilityNodeInfo info = event.getSource();
+        if (info == null) return;
+        CharSequence txt = info.getText();
+        if (TextUtils.isEmpty(txt) && !onlyText) {
+            List<CharSequence> txts = event.getText();
+            if (txts != null) {
+                StringBuilder sb = new StringBuilder();
+                for (CharSequence t : txts) sb.append(t);
+                txt = sb.toString();
+            }
+        }
+        if (!TextUtils.isEmpty(txt)) {
+            if (txt.length() <= 2) {
+                if (!hasShowTooShortToast) {
+                    ToastUtil.show(R.string.too_short_to_split);
+                    hasShowTooShortToast = true;
+                }
+                return;
+            }
+            Intent intent = new Intent(this, BigBangActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            intent.putExtra(BigBangActivity.TO_SPLIT_STR, txt.toString());
+            ArcTipViewController.getInstance().showTipViewForStartActivity(intent);
+        }
+    }
+
+    private Method getSourceNodeIdMethod;
+    private long mLastSourceNodeId;
+    private long mLastClickTime;
+
+    private long getSourceNodeId(AccessibilityEvent event) {
+        if (getSourceNodeIdMethod == null) {
+            try {
+                getSourceNodeIdMethod = AccessibilityEvent.class.getMethod("getSourceNodeId");
+            } catch (Throwable ignored) {
+            }
+        }
+        if (getSourceNodeIdMethod != null) {
+            try {
+                Object val = getSourceNodeIdMethod.invoke(event);
+                if (val instanceof Long) return (Long) val;
+            } catch (IllegalAccessException | InvocationTargetException | SecurityException ignored) {
+            }
+        }
+        return -1;
+    }
+
+    private int getClickType(AccessibilityEvent event) {
+        int type = event.getEventType();
+        long time = event.getEventTime();
+        long id = getSourceNodeId(event);
+        if (type != TYPE_VIEW_CLICKED || id == -1) {
+            mLastClickTime = time;
+            mLastSourceNodeId = -1;
+            return type;
+        }
+        if (time - mLastClickTime <= double_click_interval && id == mLastSourceNodeId) {
+            mLastClickTime = -1;
+            mLastSourceNodeId = -1;
+            return TYPE_VIEW_DOUBLD_CLICKED;
+        } else {
+            mLastClickTime = time;
+            mLastSourceNodeId = id;
+            return type;
+        }
+    }
+
+    // ==================== Deep Screen Extraction ====================
+
+    private static class CaptureSnapshot {
+        String packageName;
+        ArrayList<CopyNode> nodes;
+        List<String> texts;
+    }
+
+    private CaptureSnapshot captureDeepScreenTexts() {
+        WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+        DisplayMetrics dm = new DisplayMetrics();
+        if (wm != null) {
+            wm.getDefaultDisplay().getRealMetrics(dm);
+        }
+        int width = dm.widthPixels > 0 ? dm.widthPixels : 1080;
+        int height = dm.heightPixels > 0 ? dm.heightPixels : 2400;
+
+        ArrayList<CopyNode> allNodes = new ArrayList<>();
+        Set<String> seenKeys = new HashSet<>();
+        String detectedPkg = "";
+
+        // 1. Inspect getRootInActiveWindow() first (most reliable for focused apps like WeChat)
+        try {
+            AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
+            if (activeRoot != null) {
+                String pkg = activeRoot.getPackageName() == null ? "" : activeRoot.getPackageName().toString();
+                if (!getPackageName().equals(pkg) && !"com.android.systemui".equals(pkg)) {
+                    detectedPkg = pkg;
+                    traverseNodeDeep(AccessibilityNodeInfoCompat.wrap(activeRoot), width, height, allNodes, seenKeys);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        // 2. Also inspect all non-BigBang, non-SystemUI application windows (multi-window, popups, WeChat overlays)
+        try {
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null && !windows.isEmpty()) {
+                for (AccessibilityWindowInfo win : windows) {
+                    if (win == null) continue;
+                    int winType = win.getType();
+                    if (winType != AccessibilityWindowInfo.TYPE_APPLICATION
+                            && winType != AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER) {
+                        continue;
+                    }
+                    AccessibilityNodeInfo root = win.getRoot();
+                    if (root == null) continue;
+                    String pkg = root.getPackageName() == null ? "" : root.getPackageName().toString();
+                    if (getPackageName().equals(pkg) || "com.android.systemui".equals(pkg)) continue;
+                    if (TextUtils.isEmpty(detectedPkg)) detectedPkg = pkg;
+                    traverseNodeDeep(AccessibilityNodeInfoCompat.wrap(root), width, height, allNodes, seenKeys);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        Collections.sort(allNodes, (a, b) -> {
+            Rect ra = a.getBound();
+            Rect rb = b.getBound();
+            if (ra == null || rb == null) return 0;
+            int dy = ra.top - rb.top;
+            if (Math.abs(dy) > 20) return dy;
+            return ra.left - rb.left;
+        });
+
+        LinkedHashSet<String> orderedTexts = new LinkedHashSet<>();
+        for (CopyNode node : allNodes) {
+            String c = node.getContent();
+            if (!TextUtils.isEmpty(c)) {
+                String trimmed = c.trim();
+                if (!trimmed.isEmpty()) orderedTexts.add(trimmed);
+            }
+        }
+
+        CaptureSnapshot snap = new CaptureSnapshot();
+        snap.packageName = detectedPkg;
+        snap.nodes = allNodes;
+        snap.texts = new ArrayList<>(orderedTexts);
+        return snap;
+    }
+
+    private void traverseNodeDeep(
+            AccessibilityNodeInfoCompat nodeInfo,
+            int width,
+            int height,
+            List<CopyNode> outNodes,
+            Set<String> seenKeys) {
+        if (nodeInfo == null || nodeInfo.unwrap() == null) return;
+
+        // Note: Do NOT call nodeInfo.refresh() recursively — on Android 15-17 WeChat virtual/custom
+        // views return false or clear text on refresh().
+        String content = null;
+        CharSequence t = nodeInfo.getText();
+        CharSequence d = nodeInfo.getContentDescription();
+        if (t != null && !TextUtils.isEmpty(t.toString().trim())) {
+            content = t.toString().trim();
+        } else if (d != null && !TextUtils.isEmpty(d.toString().trim())) {
+            content = d.toString().trim();
+        }
+
+        if (!TextUtils.isEmpty(content)) {
+            Rect outBounds = new Rect();
+            nodeInfo.getBoundsInScreen(outBounds);
+            if (checkBound(outBounds, width, height) && outBounds.width() > 4 && outBounds.height() > 4) {
+                String key = outBounds.left + "," + outBounds.top + "," + outBounds.right + "," + outBounds.bottom + "|" + content;
+                if (seenKeys.add(key)) {
+                    outNodes.add(new CopyNode(outBounds, content));
+                }
+            }
+        }
+
+        int childCount = nodeInfo.getChildCount();
+        for (int i = 0; i < childCount; ++i) {
+            AccessibilityNodeInfoCompat child = nodeInfo.getChild(i);
+            if (child != null) {
+                traverseNodeDeep(child, width, height, outNodes, seenKeys);
+            }
+        }
+    }
+
+    private void sendVaultProgress(String badgeText) {
+        Intent i = new Intent(ConstantUtil.VAULT_PROGRESS_BROADCAST);
+        i.setPackage(getPackageName());
+        i.putExtra(ConstantUtil.EXTRA_VAULT_PROGRESS_TEXT, badgeText);
+        sendBroadcast(i);
+    }
+
+    private void captureCurrentScreenToVault() {
+        // Briefly elevate flags for deep capture, then drop back to idle low-power mode
+        boolean wasCollecting = mContinuousCollecting;
+        if (!wasCollecting) configureServiceInfo(true);
+        CaptureSnapshot snap = captureDeepScreenTexts();
+        if (!wasCollecting) configureServiceInfo(false);
+
+        if (snap != null && !snap.texts.isEmpty()) {
+            String merged = TextUtils.join("\n", snap.texts);
+            TextVaultManager.getInstance(this).addEntry(
+                    snap.packageName, "无障碍深度抓取", merged, "无障碍节点");
+            ToastUtil.show("已抓取 " + snap.texts.size() + " 段（" + merged.length() + " 字）并自动存入历史");
+            openBigBangWithText(merged);
+            return;
+        }
+        ToastUtil.show("当前页面无无障碍文本节点，建议点击悬浮菜单「OCR」离线识图");
+    }
+
+    private void performSilentOfflineOcr() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
+                    @Override
+                    public void onSuccess(@NonNull ScreenshotResult screenshot) {
+                        ArcTipViewController.getInstance().setTemporarilyHidden(false);
+                        try {
+                            HardwareBuffer buffer = screenshot.getHardwareBuffer();
+                            ColorSpace colorSpace = screenshot.getColorSpace();
+                            Bitmap hwBitmap = Bitmap.wrapHardwareBuffer(buffer, colorSpace);
+                            Bitmap softBitmap = hwBitmap != null ? hwBitmap.copy(Bitmap.Config.ARGB_8888, false) : null;
+                            buffer.close();
+                            if (hwBitmap != null) hwBitmap.recycle();
+                            if (softBitmap == null) {
+                                ToastUtil.show("截图转换失败，请重试");
+                                return;
+                            }
+                            ToastUtil.show("PP-OCRv6 正在离线识别…");
+                            OfflineOcrEngine.recognizeBitmap(softBitmap, new OfflineOcrEngine.Callback() {
+                                @Override
+                                public void onSuccess(String recognizedText) {
+                                    softBitmap.recycle();
+                                    TextVaultManager.getInstance(BigBangMonitorService.this).addEntry(
+                                            mCurrentPackage, "PP-OCRv6 离线识图", recognizedText, "离线OCR");
+                                    ToastUtil.show("离线OCR " + OfflineOcrEngine.STATS.lastElapsedMs
+                                            + "ms · 识别 " + recognizedText.length() + " 字，已自动存入历史");
+                                    openBigBangWithText(recognizedText);
+                                }
+
+                                @Override
+                                public void onError(Throwable throwable) {
+                                    softBitmap.recycle();
+                                    ToastUtil.show("离线 OCR 识别失败: " + throwable.getMessage());
+                                }
+                            });
+                        } catch (Throwable e) {
+                            ToastUtil.show("离线 OCR 异常: " + e.getMessage());
+                        }
+                    }
+
+                    @Override
+                    public void onFailure(int errorCode) {
+                        ArcTipViewController.getInstance().setTemporarilyHidden(false);
+                        fallbackShizukuOcr();
+                    }
+                });
+                return;
+            } catch (Throwable ignored) {
+                ArcTipViewController.getInstance().setTemporarilyHidden(false);
+            }
+        }
+        fallbackShizukuOcr();
+    }
+
+    private void fallbackShizukuOcr() {
+        if (ShizukuBridge.isPermissionGranted()) {
+            new Thread(() -> {
+                java.io.File outFile = new java.io.File(getCacheDir(), "shizuku_ocr.png");
+                boolean ok = ShizukuBridge.captureScreenToFile(outFile);
+                if (!ok) {
+                    ToastUtil.show("Shizuku 截屏失败，请重试或长按「OCR」框选截屏");
+                    return;
+                }
+                OfflineOcrEngine.recognizeFile(outFile.getAbsolutePath(), new OfflineOcrEngine.Callback() {
+                    @Override
+                    public void onSuccess(String recognizedText) {
+                        TextVaultManager.getInstance(BigBangMonitorService.this).addEntry(
+                                mCurrentPackage, "Shizuku 离线 OCR", recognizedText, "Shizuku+离线OCR");
+                        ToastUtil.show("离线OCR " + OfflineOcrEngine.STATS.lastElapsedMs
+                                + "ms · 识别 " + recognizedText.length() + " 字，已自动存入历史");
+                        openBigBangWithText(recognizedText);
+                    }
+
+                    @Override
+                    public void onError(Throwable throwable) {
+                        ToastUtil.show("离线 OCR 失败: " + throwable.getMessage());
+                    }
+                });
+            }, "BigBang-Shizuku-OCR").start();
+        } else {
+            ToastUtil.show("无障碍截屏受限，请长按悬浮菜单「OCR」使用框选截屏或授权 Shizuku");
+        }
+    }
+
+    private int retryTimes = 0;
+
+    /**
+     * Detects apps that actively blank/obfuscate Accessibility text nodes (e.g., WeChat Android 8.0.52+
+     * or custom Canvas/Flutter apps).
+     */
+    private boolean isWeChatShielded(CaptureSnapshot snap) {
+        String pkg = (snap != null && !TextUtils.isEmpty(snap.packageName)) ? snap.packageName : mCurrentPackage;
+        if (!"com.tencent.mm".equals(pkg)) return false;
+        if (snap == null || snap.nodes == null || snap.nodes.isEmpty()) return true;
+        WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+        DisplayMetrics dm = new DisplayMetrics();
+        if (wm != null) wm.getDefaultDisplay().getRealMetrics(dm);
+        int h = dm.heightPixels > 0 ? dm.heightPixels : 2400;
+        int topZone = (int) (h * 0.11f);
+        int bottomZone = (int) (h * 0.88f);
+        int realBodyNodes = 0;
+        int realBodyChars = 0;
+        for (CopyNode n : snap.nodes) {
+            if (n == null || n.getBound() == null || TextUtils.isEmpty(n.getContent())) continue;
+            Rect r = n.getBound();
+            if (r.top < topZone || r.bottom > bottomZone) continue;
+            String txt = n.getContent().trim();
+            if (txt.length() >= 2 && !"微信".equals(txt) && !"通讯录".equals(txt)
+                    && !"发现".equals(txt) && !"我".equals(txt) && !"返回".equals(txt)
+                    && !"更多".equals(txt) && !"更多功能按钮，已折叠".equals(txt)) {
+                realBodyNodes++;
+                realBodyChars += txt.length();
+            }
+        }
+        // WeChat 8.0.52+ blanks chat bubbles & list text -> almost zero body text nodes
+        return realBodyNodes < 3 || realBodyChars < 18;
+    }
+
+    private boolean isLikelyShieldedOrEmpty(CaptureSnapshot snap) {
+        if (snap == null || snap.nodes == null || snap.nodes.isEmpty() || snap.texts == null || snap.texts.isEmpty()) {
+            return true;
+        }
+        return isWeChatShielded(snap);
+    }
+
+    private void UniversalCopy() {
+        CaptureSnapshot snap = captureDeepScreenTexts();
+
+        if (isLikelyShieldedOrEmpty(snap)) {
+            if (retryTimes < 1) {
+                ++retryTimes;
+                handler.postDelayed(this::UniversalCopy, 120);
+                return;
+            }
+            retryTimes = 0;
+            // NEVER run uiautomator dump here (conflicts with AccessibilityService on Android 15-17)!
+            // Go straight to visual PP-OCRv6_medium bounding boxes — immune to WeChat 8.0.52+ obfuscation!
+            runUniversalCopyOcrBoxesFallback();
+            return;
+        }
+        retryTimes = 0;
+        launchCopyActivity(snap.nodes, snap.packageName, false, null, 0, 0);
+    }
+
+    private void launchCopyActivity(ArrayList<CopyNode> nodes, String sourcePackage, boolean isOcrMode,
+                                    String bgImagePath, int bgWidth, int bgHeight) {
+        if (nodes == null || nodes.isEmpty()) {
+            ToastUtil.show("当前屏幕未识别到可选文字");
+            return;
+        }
+        handler.post(() -> {
+            try {
+                Intent intent = new Intent(BigBangMonitorService.this, CopyActivity.class);
+                intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                intent.putParcelableArrayListExtra("copy_nodes", nodes);
+                intent.putExtra("source_package", sourcePackage == null ? "" : sourcePackage);
+                intent.putExtra(CopyActivity.EXTRA_IS_OCR_MODE, isOcrMode);
+                if (!TextUtils.isEmpty(bgImagePath)) {
+                    intent.putExtra(CopyActivity.EXTRA_BG_IMAGE_PATH, bgImagePath);
+                    intent.putExtra(CopyActivity.EXTRA_BG_WIDTH, bgWidth);
+                    intent.putExtra(CopyActivity.EXTRA_BG_HEIGHT, bgHeight);
+                }
+                startActivity(intent, ActivityOptions.makeCustomAnimation(
+                        getBaseContext(), android.R.anim.fade_in, android.R.anim.fade_out).toBundle());
+            } catch (Throwable e) {
+                ToastUtil.show("打开全局复制失败: " + e.getMessage());
+            }
+        });
+    }
+
+    private void runUniversalCopyOcrBoxesFallback() {
+        if (!mUniversalCopyFallbackBusy.compareAndSet(false, true)) {
+            return;
+        }
+
+        // Hide floating ball and capture FIRST (no Toast before screenshot, so our own Toast never gets OCR'd!)
+        ArcTipViewController.getInstance().setTemporarilyHidden(true);
+        handler.postDelayed(() -> captureScreenBitmapSafe(new BitmapCaptureCallback() {
+            @Override
+            public void onCaptured(Bitmap softBitmap) {
+                ArcTipViewController.getInstance().setTemporarilyHidden(false);
+                if (softBitmap == null || softBitmap.isRecycled()) {
+                    mUniversalCopyFallbackBusy.set(false);
+                    ToastUtil.show("截屏失败，请重试");
+                    return;
+                }
+                ToastUtil.show("已定格画面，PP-OCRv6 正在离线识别文字块…");
+                final int bmpW = softBitmap.getWidth();
+                final int bmpH = softBitmap.getHeight();
+                // Save exact captured screenshot so CopyActivity freezes it behind boxes -> 0.0px drift!
+                new Thread(() -> {
+                    String savedBgPath = null;
+                    try {
+                        File bgFile = new File(getCacheDir(), "ocr_visual_bg.jpg");
+                        try (FileOutputStream fos = new FileOutputStream(bgFile)) {
+                            softBitmap.compress(Bitmap.CompressFormat.JPEG, 92, fos);
+                            fos.flush();
+                        }
+                        if (bgFile.exists() && bgFile.length() > 1024) {
+                            savedBgPath = bgFile.getAbsolutePath();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    final String finalBgPath = savedBgPath;
+                    OfflineOcrEngine.recognizeBitmapWithBoxes(softBitmap, bmpW, bmpH,
+                            new OfflineOcrEngine.BoxCallback() {
+                                @Override
+                                public void onSuccess(ArrayList<CopyNode> nodes, String fullText) {
+                                    if (!softBitmap.isRecycled()) softBitmap.recycle();
+                                    mUniversalCopyFallbackBusy.set(false);
+                                    launchCopyActivity(nodes, mCurrentPackage, true, finalBgPath, bmpW, bmpH);
+                                }
+
+                                @Override
+                                public void onError(Throwable throwable) {
+                                    if (!softBitmap.isRecycled()) softBitmap.recycle();
+                                    mUniversalCopyFallbackBusy.set(false);
+                                    ToastUtil.show("未识别到屏幕文字: " + throwable.getMessage());
+                                }
+                            });
+                }, "BigBang-SaveOcrBg").start();
+            }
+
+            @Override
+            public void onFailed(String reason) {
+                ArcTipViewController.getInstance().setTemporarilyHidden(false);
+                mUniversalCopyFallbackBusy.set(false);
+                ToastUtil.show("截屏失败（" + reason + "），请尝试悬浮菜单「截屏」或「OCR」");
+            }
+        }), 200);
+    }
+
+    private boolean checkBound(Rect var1, int var2, int var3) {
+        return var1.bottom >= 0 && var1.right >= 0 && var1.top <= var3 && var1.left <= var2;
+    }
+
+    public static boolean isAccessibilitySettingsOn(Context mContext) {
+        int accessibilityEnabled = 0;
+        final String service = mContext.getPackageName() + "/" + BigBangMonitorService.class.getCanonicalName();
+        try {
+            accessibilityEnabled = Settings.Secure.getInt(
+                    mContext.getApplicationContext().getContentResolver(),
+                    android.provider.Settings.Secure.ACCESSIBILITY_ENABLED);
+        } catch (Settings.SettingNotFoundException ignored) {
+        }
+        TextUtils.SimpleStringSplitter splitter = new TextUtils.SimpleStringSplitter(':');
+        if (accessibilityEnabled == 1) {
+            String settingValue = Settings.Secure.getString(
+                    mContext.getApplicationContext().getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (settingValue != null) {
+                splitter.setString(settingValue);
+                while (splitter.hasNext()) {
+                    if (splitter.next().equalsIgnoreCase(service)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * One-shot non-looping keep-alive helper (only called on explicit user action or setting change).
+     */
+    public static void keepAccessibilityOpen() {
+        // Intentionally no-op polling removed for 0% idle battery drain.
+        // Users can trigger one-shot Shizuku enable in TextVaultActivity.
+    }
+
+    private synchronized void readSettingFromSp() {
+        isRun = SPHelper.getBoolean(ConstantUtil.TOTAL_SWITCH, true);
+        KeyPressedTipViewController.getInstance().updateTriggerType();
+        if (!isRun) {
+            monitorClick = false;
+            showFloatView = false;
+            onlyText = true;
+            return;
+        }
+        monitorClick = SPHelper.getBoolean(ConstantUtil.MONITOR_CLICK, true);
+        showFloatView = SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false);
+        onlyText = SPHelper.getBoolean(ConstantUtil.TEXT_ONLY, true);
+        double_click_interval = SPHelper.getInt(ConstantUtil.DOUBLE_CLICK_INTERVAL, ConstantUtil.DEFAULT_DOUBLE_CLICK_INTERVAL);
+
+        String[] spinnerArray = getResources().getStringArray(SPINNER_ARRAY);
+        String qq = SPHelper.getString(ConstantUtil.QQ_SELECTION, spinnerArray[1]);
+        String weixin = SPHelper.getString(ConstantUtil.WEIXIN_SELECTION, spinnerArray[1]);
+        String other = SPHelper.getString(ConstantUtil.OTHER_SELECTION, spinnerArray[1]);
+        if (showFloatView) {
+            ArcTipViewController.getInstance().show();
+        } else {
+            ArcTipViewController.getInstance().remove();
+        }
+        qqSelection = spinnerArrayIndex(spinnerArray, qq) + 1;
+        weixinSelection = spinnerArrayIndex(spinnerArray, weixin) + 1;
+        otherSelection = spinnerArrayIndex(spinnerArray, other) + 1;
+    }
+
+    private int spinnerArrayIndex(String[] array, String txt) {
+        for (int i = 0; i < array.length; i++) {
+            if (array[i].equals(txt)) return i;
+        }
+        return 3;
+    }
+
+    public synchronized void readWhiteList() {
+        selections = new SelectionDbHelper(this).getSelections();
+    }
+
+    public synchronized void readFloatWhiteList() {
+        int numbers = SPHelper.getInt(ConstantUtil.FLOAT_WHITE_LIST_COUNT, 0);
+        List<String> selectedPackageNames = new ArrayList<>();
+        for (int i = 0; i < numbers; i++) {
+            selectedPackageNames.add(SPHelper.getString(ConstantUtil.FLOAT_WHITE_LIST + i, ""));
+        }
+        floatWhiteList = selectedPackageNames;
+    }
+
+    private final BroadcastReceiver bigBangBroadcastReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            String action = intent.getAction();
+            if (action == null) return;
+            if (action.equals(ConstantUtil.REFRESH_WHITE_LIST_BROADCAST)) {
+                readWhiteList();
+            } else if (action.equals(ConstantUtil.FLOAT_REFRESH_WHITE_LIST_BROADCAST)) {
+                readFloatWhiteList();
+            } else if (action.equals(ConstantUtil.UNIVERSAL_COPY_BROADCAST)) {
+                if (XposedEnableUtil.isEnable()) {
+                    sendBroadcast(new Intent(ConstantUtil.UNIVERSAL_COPY_BROADCAST_XP));
+                } else {
+                    UniversalCopy();
+                }
+            } else if (action.equals(ConstantUtil.UNIVERSAL_COPY_BROADCAST_DELAY)) {
+                handler.postDelayed(() -> {
+                    if (XposedEnableUtil.isEnable()) {
+                        sendBroadcast(new Intent(ConstantUtil.UNIVERSAL_COPY_BROADCAST_XP));
+                    } else {
+                        UniversalCopy();
+                    }
+                }, 400);
+            } else if (action.equals(ConstantUtil.VAULT_CAPTURE_ONCE_BROADCAST)) {
+                captureCurrentScreenToVault();
+            } else if (action.equals(ConstantUtil.VAULT_CONTINUOUS_START_BROADCAST)) {
+                startManualScrollWithAutoDetect();
+            } else if (action.equals(ConstantUtil.VAULT_CONTINUOUS_STOP_BROADCAST)) {
+                stopManualScrollCollection();
+            } else if (action.equals(ConstantUtil.VAULT_AUTO_SCROLL_START_BROADCAST)) {
+                startAutoScroll();
+            } else if (action.equals(ConstantUtil.VAULT_AUTO_SCROLL_STOP_BROADCAST)) {
+                stopAutoScroll();
+            } else if (action.equals(ConstantUtil.VAULT_MANUAL_OCR_START_BROADCAST)) {
+                startManualOcrCollection();
+            } else if (action.equals(ConstantUtil.VAULT_MANUAL_OCR_STOP_BROADCAST)) {
+                stopManualOcrCollection();
+            } else if (action.equals(ConstantUtil.VAULT_STOP_ANY_COLLECTION_BROADCAST)) {
+                stopAnyCollection();
+            } else if (action.equals(ConstantUtil.UNIVERSAL_COPY_OCR_BOXES_BROADCAST)) {
+                runUniversalCopyOcrBoxesFallback();
+            } else if (action.equals(ConstantUtil.VAULT_OFFLINE_OCR_BROADCAST)) {
+                performSilentOfflineOcr();
+            } else if (action.equals(ConstantUtil.LSPOSED_VAULT_TEXT_BROADCAST)) {
+                String text = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_TEXT);
+                String pkg = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_PKG);
+                String method = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_METHOD);
+                if (!TextUtils.isEmpty(text)) {
+                    TextVaultManager.getInstance(BigBangMonitorService.this)
+                            .addEntry(pkg, "LSPosed 进程直取", text,
+                                    TextUtils.isEmpty(method) ? "LSPosed直取" : method);
+                    ToastUtil.show("LSPosed 已归档（" + text.length() + " 字）");
+                }
+            } else if (action.equals(ConstantUtil.EFFECT_AFTER_REBOOT_BROADCAST)) {
+                Process.killProcess(Process.myPid());
+            } else if (action.equals(ConstantUtil.MONITOR_CLICK_BROADCAST)) {
+                if (!isRun) {
+                    ToastUtil.show(R.string.open_total_switch_first);
+                    return;
+                }
+                UrlCountUtil.onEvent(UrlCountUtil.STATUS_NOFITY_CLICK, !monitorClick);
+                SPHelper.save(ConstantUtil.MONITOR_CLICK, !monitorClick);
+                readSettingFromSp();
+                ToastUtil.show(monitorClick
+                        ? (isAccessibilitySettingsOn(context) ? R.string.monitor_click_open : R.string.error_in_permission)
+                        : R.string.monitor_click_close);
+                sendBroadcast(new Intent(ConstantUtil.BROADCAST_CLIPBOARD_LISTEN_SERVICE_MODIFIED));
+            } else {
+                readSettingFromSp();
+            }
+        }
+    };
+}

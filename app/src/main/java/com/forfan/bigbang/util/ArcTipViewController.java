@@ -1,0 +1,1430 @@
+package com.forfan.bigbang.util;
+
+import android.animation.Animator;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.graphics.Point;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Message;
+import android.os.Vibrator;
+import android.provider.Settings;
+import android.text.TextUtils;
+import android.util.DisplayMetrics;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.Surface;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.view.animation.AnticipateOvershootInterpolator;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.RelativeLayout;
+import android.widget.TextView;
+
+import com.flask.colorpicker.CircleColorDrawable;
+import com.forfan.bigbang.BigBangApp;
+import com.forfan.bigbang.R;
+import com.forfan.bigbang.component.activity.BigBangActivity;
+import com.forfan.bigbang.component.activity.SettingFloatViewActivity;
+import com.forfan.bigbang.component.activity.screen.ScreenCaptureActivity;
+import com.forfan.bigbang.component.activity.vault.TextVaultActivity;
+import com.forfan.bigbang.component.service.BigBangMonitorService;
+import com.forfan.bigbang.copy.CopyActivity;
+import com.forfan.bigbang.copy.CopyNode;
+import com.forfan.bigbang.ocr.OfflineOcrEngine;
+import com.forfan.bigbang.shizuku.ShizukuBridge;
+import com.forfan.bigbang.vault.TextVaultManager;
+import com.forfan.bigbang.view.ArcMenu;
+import com.forfan.bigbang.view.PathMenu;
+import com.shang.commonjar.contentProvider.SPHelper;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Unified Sleek Floating Ball & Arc Menu Controller (v3.4.0).
+ *
+ * Replaces the old bulky top floating bar completely:
+ * - Native edge-docked BigBang floating ball auto-hides cleanly to the screen edge.
+ * - Tapping fans out 5 clear circular buttons:
+ *     0: 历史  (tap = open auto-saved History; long-press = immediately BigBang latest record)
+ *     1: 滚动  (tap = start Manual Scroll; long-press = mode picker: Manual / Auto / Manual+OCR / Shizuku)
+ *     2: OCR   (tap = silent PP-OCRv6_medium -> auto-save & BigBang; long-press = manual crop screenshot)
+ *     3: 全局  (classic Universal Copy -> auto-save & BigBang)
+ *     4: 开/关 (BigBang click trigger toggle)
+ * - During active scroll collection, the tiny edge ball itself turns into a compact crimson
+ *   "● 停 / N段" pill — tapping it stops, auto-saves to History, and immediately opens BigBang 炸词!
+ */
+public class ArcTipViewController implements View.OnTouchListener {
+    private static final String TAG = "TipViewController";
+
+    private static final int MOVETOEDGE = 10010;
+    private static final int HIDETOEDGE = 10011;
+
+    private static final float DEFAULT_MAX_LENGTH = 220;
+    private static final float DEFAULT_MIN_LENGTH = 50;
+    public static final int DEFAULT_MIN_WIDTH_HIDE = 20;
+
+    private static float MAX_LENGTH = DEFAULT_MAX_LENGTH;
+    private static float MIN_LENGTH = DEFAULT_MIN_LENGTH;
+
+    private ArcMenu archMenu;
+    private boolean isShowIcon;
+    private ImageView floatImageView;
+    private TextView floatStopPill;
+    private float mCurrentIconAlpha = 1f;
+    int padding = ViewUtil.dp2px(3);
+    int arcMenupadding = ViewUtil.dp2px(6);
+    private boolean isChangedColor;
+
+    private long floatViewLastModified = -1;
+    private Drawable floatViewLastCache;
+
+    private boolean isStick;
+    private int mScreenWidth, mScreenHeight;
+
+    // Remembered floating ball position & edge side (prevents drift & bezel gaps!)
+    private int mSavedBallX = -1;
+    private int mSavedBallY = -1;
+    private boolean mDockedLeft = false;
+
+    // Active collection state (transforms tiny edge ball into compact crimson stop pill)
+    private volatile boolean mIsCollecting = false;
+    private String mCollectingTag = "停";
+    private String mCollectingSubText = "";
+    private int mCollectingCount = 0;
+
+    // Lightweight overlay mode chooser for long-pressing "滚动"
+    private View mModePickerView;
+
+    private final ExecutorService mBgExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "BigBang-ArcFloat-BG");
+        t.setPriority(Thread.NORM_PRIORITY);
+        return t;
+    });
+
+    private static class InnerClass {
+        private static final ArcTipViewController instance = new ArcTipViewController(BigBangApp.getInstance());
+    }
+
+    public static ArcTipViewController getInstance() {
+        return InnerClass.instance;
+    }
+
+    private WindowManager mWindowManager;
+    private final Context mContext;
+    private ViewGroup acrFloatView;
+    private LinearLayout iconFloatView;
+
+    private final Handler mainHandler;
+    private WindowManager.LayoutParams layoutParams;
+    private float mTouchStartX, mTouchStartY;
+    private int rotation;
+    private boolean isMovingToEdge = false;
+    private float density = 0;
+    private boolean showBigBang = true;
+    private boolean isMoving = false;
+    private boolean isLongPressed = false;
+    private int mScaledTouchSlop;
+
+    private boolean isRemoved = false;
+    private boolean isTempAdd = false;
+
+    private final List<ActionListener> mActionListener;
+    private int mStatusBarHeight = 0;
+
+    private ArcTipViewController(Context application) {
+        mContext = application;
+        mWindowManager = (WindowManager) application.getSystemService(Context.WINDOW_SERVICE);
+
+        float sizePercent = SPHelper.getFloat(ConstantUtil.FLOATVIEW_SIZE, 100) / 100f;
+        MAX_LENGTH = DEFAULT_MAX_LENGTH * sizePercent;
+        MIN_LENGTH = DEFAULT_MIN_LENGTH * sizePercent;
+
+        int resourceId = application.getResources().getIdentifier("status_bar_height", "dimen", "android");
+        if (resourceId > 0) {
+            mStatusBarHeight = application.getResources().getDimensionPixelSize(resourceId);
+        }
+
+        mainHandler = new Handler(Looper.getMainLooper()) {
+            @Override
+            public void handleMessage(Message msg) {
+                synchronized (ArcTipViewController.this) {
+                    switch (msg.what) {
+                        case MOVETOEDGE:
+                            int desX = (int) msg.obj;
+                            int step = Math.max(12, (int) (density * 14));
+                            if (layoutParams.x > desX) {
+                                layoutParams.x = Math.max(desX, layoutParams.x - step);
+                            } else if (layoutParams.x < desX) {
+                                layoutParams.x = Math.min(desX, layoutParams.x + step);
+                            }
+                            updateViewPosition(layoutParams.x, layoutParams.y);
+                            if (layoutParams.x != desX) {
+                                mainHandler.sendMessageDelayed(mainHandler.obtainMessage(MOVETOEDGE, desX), 10);
+                            } else {
+                                isMovingToEdge = false;
+                                mDockedLeft = (desX == 0);
+                                saveCurrentPosition();
+                                if (!mIsCollecting) {
+                                    mainHandler.removeMessages(HIDETOEDGE);
+                                    mainHandler.sendEmptyMessageDelayed(HIDETOEDGE, 2200);
+                                }
+                            }
+                            break;
+                        case HIDETOEDGE:
+                            // Never collapse to thin strip while actively collecting (keep red stop pill easy to tap)
+                            if (mIsCollecting || isMoving || isMovingToEdge || !isShowIcon) {
+                                break;
+                            }
+                            if (layoutParams == null || floatImageView == null || iconFloatView == null) {
+                                break;
+                            }
+                            refreshScreenSize();
+                            int hideW = Math.max(ViewUtil.dp2px(16),
+                                    (int) (ViewUtil.dp2px(DEFAULT_MIN_WIDTH_HIDE) * SPHelper.getFloat(ConstantUtil.FLOATVIEW_SIZE, 100) / 100f));
+                            int ballPxHide = ViewUtil.dp2px(MIN_LENGTH);
+                            boolean dockLeft = mDockedLeft;
+                            if (dockLeft) {
+                                floatImageView.setImageDrawable(mContext.getResources().getDrawable(R.mipmap.floatview_hide_left));
+                            } else {
+                                floatImageView.setImageDrawable(mContext.getResources().getDrawable(R.mipmap.floatview_hide_right));
+                            }
+                            floatImageView.setScaleType(ImageView.ScaleType.FIT_XY);
+                            iconFloatView.setOnTouchListener(ArcTipViewController.this);
+                            if (acrFloatView != null) {
+                                acrFloatView.setOnTouchListener(ArcTipViewController.this);
+                            }
+                            floatImageView.setContentDescription(mContext.getString(R.string.float_view_hide));
+                            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) floatImageView.getLayoutParams();
+                            lp.width = hideW;
+                            lp.height = ballPxHide;
+                            lp.gravity = Gravity.NO_GRAVITY;
+                            floatImageView.setLayoutParams(lp);
+                            floatImageView.setPadding(0, 0, 0, 0);
+                            reuseSavedWindowMangerPosition(hideW, ballPxHide);
+                            // Snap 0px flush against physical screen bezel on BOTH left & right edges!
+                            int flushX = dockLeft ? 0 : Math.max(0, mScreenWidth - hideW);
+                            layoutParams.x = flushX;
+                            mSavedBallX = dockLeft ? 0 : Math.max(0, mScreenWidth - ballPxHide);
+                            updateViewPosition(flushX, layoutParams.y);
+                            break;
+                    }
+                }
+            }
+        };
+
+        mActionListener = new ArrayList<>();
+        mScaledTouchSlop = (int) (ViewUtil.dp2px(DEFAULT_MIN_WIDTH_HIDE) * sizePercent);
+        initView();
+        applySizeChange();
+        isRemoved = true;
+    }
+
+    private void saveCurrentPosition() {
+        if (layoutParams == null) return;
+        mSavedBallX = layoutParams.x;
+        mSavedBallY = layoutParams.y;
+        if (rotation == Surface.ROTATION_0 || rotation == Surface.ROTATION_180) {
+            SPHelper.save(ConstantUtil.FLOAT_VIEW_PORT_X, layoutParams.x);
+            SPHelper.save(ConstantUtil.FLOAT_VIEW_PORT_Y, layoutParams.y);
+        } else {
+            SPHelper.save(ConstantUtil.FLOAT_VIEW_LAND_X, layoutParams.x);
+            SPHelper.save(ConstantUtil.FLOAT_VIEW_LAND_Y, layoutParams.y);
+        }
+    }
+
+    private void initView() {
+        showBigBang = SPHelper.getBoolean(ConstantUtil.TOTAL_SWITCH, true);
+        isStick = SPHelper.getBoolean(ConstantUtil.FLOATVIEW_IS_STICK, false);
+
+        refreshScreenSize();
+        updateCurrentAlpha();
+
+        iconFloatView = (LinearLayout) View.inflate(mContext, R.layout.arc_float_icon, null);
+        floatImageView = iconFloatView.findViewById(R.id.float_image);
+        floatStopPill = iconFloatView.findViewById(R.id.float_stop_pill);
+        styleStopPill();
+
+        acrFloatView = (RelativeLayout) View.inflate(mContext, R.layout.arc_view_float, null);
+        archMenu = acrFloatView.findViewById(R.id.arc_menu);
+        archMenu.setOnModeSeletedListener(new ArcMenu.OnModeSeletedListener() {
+            @Override
+            public void onModeSelected() {
+                showFloatImageView();
+            }
+
+            @Override
+            public void onNothing() {
+            }
+        });
+        acrFloatView.setOnTouchListener(this);
+        iconFloatView.setOnTouchListener(this);
+    }
+
+    private void styleStopPill() {
+        if (floatStopPill == null) return;
+        GradientDrawable pillBg = new GradientDrawable();
+        pillBg.setShape(GradientDrawable.OVAL);
+        pillBg.setColor(Color.parseColor("#E6D32F2F"));
+        pillBg.setStroke(ViewUtil.dp2px(1.5f), Color.parseColor("#CCFFFFFF"));
+        floatStopPill.setBackground(pillBg);
+    }
+
+    private void refreshScreenSize() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                android.graphics.Rect bounds = mWindowManager.getMaximumWindowMetrics().getBounds();
+                if (bounds.width() > 0 && bounds.height() > 0) {
+                    mScreenWidth = bounds.width();
+                    mScreenHeight = bounds.height();
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        DisplayMetrics dm = new DisplayMetrics();
+        mWindowManager.getDefaultDisplay().getRealMetrics(dm);
+        if (dm.widthPixels > 0 && dm.heightPixels > 0) {
+            mScreenWidth = dm.widthPixels;
+            mScreenHeight = dm.heightPixels;
+        } else {
+            Point point = new Point();
+            mWindowManager.getDefaultDisplay().getSize(point);
+            mScreenWidth = point.x;
+            mScreenHeight = point.y;
+        }
+    }
+
+    private void updateCurrentAlpha() {
+        int alphaSetting = SPHelper.getInt(ConstantUtil.FLOATVIEW_ALPHA, 85);
+        if (alphaSetting < 50) alphaSetting = 70;
+        if (showBigBang) {
+            mCurrentIconAlpha = alphaSetting / 100f;
+        } else {
+            mCurrentIconAlpha = 0.65f * alphaSetting / 100f;
+        }
+    }
+
+    /**
+     * Enables the floating ball preference and immediately shows the sleek floating ball.
+     */
+    public void ensureVisibleAndEnabled() {
+        if (!Settings.canDrawOverlays(mContext)) {
+            ToastUtil.show("请先授予 BigBang 悬浮窗权限");
+            return;
+        }
+        SPHelper.save(ConstantUtil.SHOW_FLOAT_VIEW, true);
+        SPHelper.save(ConstantUtil.TOTAL_SWITCH, true);
+        showBigBang = true;
+        show();
+        Intent notify = new Intent(ConstantUtil.BROADCAST_BIGBANG_MONITOR_SERVICE_MODIFIED);
+        notify.setPackage(mContext.getPackageName());
+        mContext.sendBroadcast(notify);
+        ToastUtil.show("已开启万能分词悬浮球（轻点展开：历史 · 滚动 · 截屏 · OCR · 全局 · 开关）");
+    }
+
+    /**
+     * Toggles the native floating ball visibility (for Quick Settings Tile).
+     */
+    public void toggleFloatBall() {
+        if (isRemoved) {
+            ensureVisibleAndEnabled();
+        } else {
+            if (mIsCollecting) {
+                stopActiveCollection();
+            }
+            SPHelper.save(ConstantUtil.SHOW_FLOAT_VIEW, false);
+            remove();
+            ToastUtil.show("已隐藏万能分词悬浮球");
+        }
+    }
+
+    /**
+     * Temporarily hides or restores the floating overlay (used around silent OCR screenshots).
+     */
+    public void setTemporarilyHidden(final boolean hidden) {
+        mainHandler.post(() -> {
+            if (iconFloatView != null && !isRemoved) {
+                iconFloatView.setVisibility(hidden ? View.INVISIBLE : View.VISIBLE);
+            }
+        });
+    }
+
+    /**
+     * Updates the compact edge stop pill while Manual Scroll / Auto Scroll / Seamless Scroll OCR is running.
+     */
+    public void setCollectingState(final boolean collecting, final String shortTag, final int count) {
+        setCollectingStateText(collecting, shortTag, count + "段", count);
+    }
+
+    public void setCollectingStateText(final boolean collecting, final String shortTag, final String subText, final int count) {
+        mIsCollecting = collecting;
+        if (!TextUtils.isEmpty(shortTag)) {
+            mCollectingTag = shortTag;
+        }
+        mCollectingSubText = subText == null ? "" : subText;
+        mCollectingCount = count;
+        mainHandler.post(() -> {
+            synchronized (ArcTipViewController.this) {
+                dismissModePicker();
+                if (collecting) {
+                    mainHandler.removeMessages(HIDETOEDGE);
+                    if (isRemoved) {
+                        showFloatImageView();
+                        isRemoved = false;
+                    } else if (!isShowIcon) {
+                        showFloatImageView();
+                    }
+                    applyIconOrStopPillUi();
+                } else {
+                    applyIconOrStopPillUi();
+                    if (!isRemoved && isShowIcon) {
+                        showFloatIcon();
+                    }
+                }
+            }
+        });
+    }
+
+    private void applyIconOrStopPillUi() {
+        if (floatImageView == null || floatStopPill == null || iconFloatView == null) return;
+        if (mIsCollecting) {
+            floatImageView.setVisibility(View.GONE);
+            floatStopPill.setVisibility(View.VISIBLE);
+            String tag = TextUtils.isEmpty(mCollectingTag) ? "停" : mCollectingTag;
+            String sub = TextUtils.isEmpty(mCollectingSubText) ? (mCollectingCount + "段") : mCollectingSubText;
+            floatStopPill.setText("● " + tag + "\n" + sub);
+            iconFloatView.setAlpha(0.95f);
+            int pillPx = ViewUtil.dp2px(58);
+            reuseSavedWindowMangerPosition(pillPx, pillPx);
+            refreshScreenSize();
+            layoutParams.x = mDockedLeft ? 0 : Math.max(0, mScreenWidth - pillPx);
+            try {
+                mWindowManager.updateViewLayout(iconFloatView, layoutParams);
+            } catch (Throwable ignored) {
+            }
+        } else {
+            floatStopPill.setVisibility(View.GONE);
+            floatImageView.setVisibility(View.VISIBLE);
+            iconFloatView.setAlpha(mCurrentIconAlpha);
+        }
+    }
+
+    public boolean isCollecting() {
+        return mIsCollecting;
+    }
+
+    private void initArcMenu(ArcMenu menu) {
+        float persent = SPHelper.getFloat(ConstantUtil.FLOATVIEW_SIZE, 100.0f) / 100f;
+        menu.removeAllItemViews();
+        applySizeChange();
+
+        int bgColor = SPHelper.getInt(ConstantUtil.FLOATVIEW_DIY_BG_COLOR, Color.parseColor("#283593"));
+        float menuAlpha = Math.max(0.85f, SPHelper.getInt(ConstantUtil.FLOATVIEW_ALPHA, 90) / 100f);
+
+        if (archMenu != null) {
+            CircleColorDrawable hintDrawable = new CircleColorDrawable(bgColor);
+            archMenu.getHintView().setBackgroundDrawable(hintDrawable);
+            archMenu.getHintView().setAlpha(menuAlpha);
+            archMenu.getHintView().setContentDescription(mContext.getString(R.string.float_view_to_hide));
+        }
+        updateCurrentAlpha();
+
+        // 6 crystal-clear labeled circular menu items (zero guesswork!)
+        String[] labels = new String[]{
+                "历史",
+                "滚动",
+                "截屏",
+                "OCR",
+                "全局",
+                showBigBang ? "开" : "关"
+        };
+        String[] colors = new String[]{
+                "#43A047",
+                "#1E88E5",
+                "#FB8C00",
+                "#8E24AA",
+                "#00897B",
+                showBigBang ? "#37474F" : "#78909C"
+        };
+        String[] descriptions = new String[]{
+                "历史记录（长按直达最新炸词）",
+                "手动滚动采集（长按选自动/OCR/Shizuku）",
+                "手动框选截屏（支持保存/分享/离线OCR）",
+                "全屏 PP-OCRv6 离线识图（自动存历史并炸词）",
+                "增强版全局复制（精简框+零偏移）",
+                showBigBang ? "点击触发已开" : "点击触发已关"
+        };
+
+        for (int i = 0; i < labels.length; i++) {
+            TextView item = makeArcCircleItem(labels[i], colors[i], descriptions[i], menuAlpha);
+            final int pos = i;
+            View.OnClickListener clickListener = v -> {
+                handleMenuClick(pos);
+                if (pos != 1) { // scroll mode already transitions into red stop pill
+                    showFloatImageView();
+                }
+            };
+            View.OnLongClickListener longClickListener = null;
+            if (pos == 0 || pos == 1 || pos == 3) {
+                longClickListener = v -> {
+                    handleMenuLongClick(pos);
+                    return true;
+                };
+            }
+            menu.addItem(item, clickListener, longClickListener);
+        }
+    }
+
+    private TextView makeArcCircleItem(String label, String hexColor, String contentDesc, float alpha) {
+        TextView tv = new TextView(acrFloatView.getContext());
+        tv.setText(label);
+        tv.setTextColor(Color.WHITE);
+        tv.setGravity(Gravity.CENTER);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, label.length() >= 3 ? 11.5f : 12.5f);
+        tv.getPaint().setFakeBoldText(true);
+        tv.setContentDescription(contentDesc);
+        tv.setAlpha(alpha);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(Color.parseColor(hexColor));
+        bg.setStroke(ViewUtil.dp2px(1.2f), Color.parseColor("#88FFFFFF"));
+        tv.setBackground(bg);
+        return tv;
+    }
+
+    private void applySizeChange() {
+        float persent = SPHelper.getFloat(ConstantUtil.FLOATVIEW_SIZE, 100.0f) / 100f;
+        padding = (int) (ViewUtil.dp2px(3) * persent);
+        arcMenupadding = (int) (ViewUtil.dp2px(6) * persent);
+        RelativeLayout.LayoutParams lp = (RelativeLayout.LayoutParams) archMenu.getLayoutParams();
+        if (lp != null) {
+            lp.width = ViewUtil.dp2px(MAX_LENGTH);
+            lp.height = ViewUtil.dp2px(MAX_LENGTH);
+            archMenu.setLayoutParams(lp);
+        }
+        archMenu.applySizeChange(persent);
+    }
+
+    private void handleMenuClick(int position) {
+        switch (position) {
+            case 0: // 历史记录与导出
+                openHistoryCenter();
+                break;
+            case 1: // 手动滚动采集（一键开启，浮球变红点停）
+                startManualScrollMode();
+                break;
+            case 2: // 1-tap 手动框选截屏（支持保存 / 分享 / 离线 OCR / 炸词）
+                launchManualScreenshot();
+                break;
+            case 3: // 静默离线 PP-OCRv6_medium -> 自动保存历史 + 立即打开炸词
+                triggerSilentOfflineOcr();
+                break;
+            case 4: // 增强版全局复制（延迟 120ms 等悬浮菜单彻底收起，确保精准抓取微信等底层 App！）
+                UrlCountUtil.onEvent(UrlCountUtil.CLICK_TIPVIEW_COPY);
+                mainHandler.postDelayed(this::triggerUniversalCopySmart, 120);
+                break;
+            case 5: // 总开关
+                UrlCountUtil.onEvent(UrlCountUtil.CLICK_TIPVIEW_SWITCH);
+                showBigBang = !showBigBang;
+                SPHelper.save(ConstantUtil.TOTAL_SWITCH, showBigBang);
+                for (ActionListener listener : mActionListener) {
+                    listener.isShow(showBigBang);
+                }
+                initArcMenu(archMenu);
+                break;
+        }
+    }
+
+    private void launchManualScreenshot() {
+        UrlCountUtil.onEvent(UrlCountUtil.CLICK_TIPVIEW_SCREEN);
+        setTemporarilyHidden(true);
+        mainHandler.postDelayed(() -> {
+            setTemporarilyHidden(false);
+            try {
+                Intent intent = new Intent(mContext, ScreenCaptureActivity.class);
+                intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                mContext.startActivity(intent);
+            } catch (Throwable e) {
+                ToastUtil.show("启动手动截屏失败: " + e.getMessage());
+            }
+        }, 120);
+    }
+
+    private void handleMenuLongClick(int position) {
+        vibrateShort();
+        switch (position) {
+            case 0: // 长按「历史」-> 直接把最新一条历史记录打开到 BigBang 炸词
+                showFloatImageView();
+                List<TextVaultManager.VaultEntry> entries = TextVaultManager.getInstance(mContext).loadEntries();
+                if (entries.isEmpty()) {
+                    ToastUtil.show("暂无历史记录");
+                    openHistoryCenter();
+                } else {
+                    openBigBangWithText(entries.get(0).text, true);
+                }
+                break;
+            case 1: // 长按「滚动」-> 弹出采集模式选择器（手动滚 / 自动翻页 / 手动滚+OCR / Shizuku 强抓）
+                showFloatImageView();
+                showScrollModePicker();
+                break;
+            case 3: // 长按「OCR」-> 框选截屏（ScreenCaptureActivity）
+                showFloatImageView();
+                launchManualScreenshot();
+                break;
+        }
+    }
+
+    private void vibrateShort() {
+        try {
+            Vibrator vibrator = (Vibrator) mContext.getSystemService(Context.VIBRATOR_SERVICE);
+            if (vibrator != null) {
+                vibrator.vibrate(15);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void openHistoryCenter() {
+        try {
+            Intent intent = new Intent(mContext, TextVaultActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            mContext.startActivity(intent);
+        } catch (Throwable e) {
+            ToastUtil.show("打开历史记录失败: " + e.getMessage());
+        }
+    }
+
+    private void openBigBangWithText(String text, boolean fromVault) {
+        if (TextUtils.isEmpty(text)) return;
+        mainHandler.post(() -> {
+            try {
+                Intent intent = new Intent(mContext, BigBangActivity.class);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                intent.putExtra(BigBangActivity.TO_SPLIT_STR, text);
+                intent.putExtra(BigBangActivity.EXTRA_FROM_VAULT, fromVault);
+                mContext.startActivity(intent);
+            } catch (Throwable e) {
+                ToastUtil.show("打开炸词失败: " + e.getMessage());
+            }
+        });
+    }
+
+    private boolean ensureMonitorServiceAlive(String featureName) {
+        if (BigBangMonitorService.isServiceRunning()) {
+            return true;
+        }
+        if (ShizukuBridge.isPermissionGranted()) {
+            ToastUtil.show("无障碍服务正在唤醒，请 1 秒后再试「" + featureName + "」…");
+            mBgExecutor.execute(() -> ShizukuBridge.enableAccessibilityViaShizuku(mContext));
+        } else {
+            ToastUtil.show("「" + featureName + "」需要开启无障碍服务（可在「历史」中心用 Shizuku 一键开启）");
+        }
+        return false;
+    }
+
+    private void triggerUniversalCopySmart() {
+        if (BigBangMonitorService.isServiceRunning()) {
+            Intent copyIntent = new Intent(ConstantUtil.UNIVERSAL_COPY_BROADCAST);
+            copyIntent.setPackage(mContext.getPackageName());
+            mContext.sendBroadcast(copyIntent);
+        } else if (ShizukuBridge.isPermissionGranted()) {
+            // Accessibility service not bound yet -> run Shizuku screencap + PP-OCRv6 boxes directly!
+            runShizukuOcrBoxesCopy();
+        } else {
+            ToastUtil.show("请先开启无障碍服务或授权 Shizuku");
+        }
+    }
+
+    private void triggerOcrBoxesCopy() {
+        if (BigBangMonitorService.isServiceRunning()) {
+            Intent ocrBoxIntent = new Intent(ConstantUtil.UNIVERSAL_COPY_OCR_BOXES_BROADCAST);
+            ocrBoxIntent.setPackage(mContext.getPackageName());
+            mContext.sendBroadcast(ocrBoxIntent);
+        } else if (ShizukuBridge.isPermissionGranted()) {
+            runShizukuOcrBoxesCopy();
+        } else {
+            ToastUtil.show("请先开启无障碍服务或授权 Shizuku");
+        }
+    }
+
+    private void runShizukuOcrBoxesCopy() {
+        setTemporarilyHidden(true);
+        // Capture cleanly FIRST before showing any Toast so our Toast never gets OCR'd!
+        mainHandler.postDelayed(() -> mBgExecutor.execute(() -> {
+            File outFile = new File(mContext.getCacheDir(), "shizuku_uc_ocr.png");
+            boolean ok = ShizukuBridge.captureScreenToFile(outFile);
+            setTemporarilyHidden(false);
+            if (!ok) {
+                ToastUtil.show("截屏失败，请检查 Shizuku 状态");
+                return;
+            }
+            ToastUtil.show("已定格画面，PP-OCRv6 正在离线识别文字块…");
+            Bitmap bmp = BitmapFactory.decodeFile(outFile.getAbsolutePath());
+            if (bmp == null) {
+                ToastUtil.show("截屏解码失败");
+                return;
+            }
+            int sw = bmp.getWidth();
+            int sh = bmp.getHeight();
+            OfflineOcrEngine.recognizeBitmapWithBoxes(bmp, sw, sh, new OfflineOcrEngine.BoxCallback() {
+                @Override
+                public void onSuccess(ArrayList<CopyNode> nodes, String fullText) {
+                    bmp.recycle();
+                    Intent intent = new Intent(mContext, CopyActivity.class);
+                    intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    intent.putParcelableArrayListExtra("copy_nodes", nodes);
+                    intent.putExtra("source_package", "ocr_visual");
+                    intent.putExtra(CopyActivity.EXTRA_IS_OCR_MODE, true);
+                    intent.putExtra(CopyActivity.EXTRA_BG_IMAGE_PATH, outFile.getAbsolutePath());
+                    intent.putExtra(CopyActivity.EXTRA_BG_WIDTH, sw);
+                    intent.putExtra(CopyActivity.EXTRA_BG_HEIGHT, sh);
+                    mContext.startActivity(intent);
+                }
+
+                @Override
+                public void onError(Throwable throwable) {
+                    bmp.recycle();
+                    ToastUtil.show("未识别到屏幕文字: " + throwable.getMessage());
+                }
+            });
+        }), 200);
+    }
+
+    private void startManualScrollMode() {
+        if (!ensureMonitorServiceAlive("滚动采集")) {
+            showFloatImageView();
+            return;
+        }
+        setCollectingState(true, "停", 0);
+        Intent intent = new Intent(ConstantUtil.VAULT_CONTINUOUS_START_BROADCAST);
+        intent.setPackage(mContext.getPackageName());
+        mContext.sendBroadcast(intent);
+    }
+
+    private void startAutoScrollMode() {
+        if (!ensureMonitorServiceAlive("自动翻页采集")) {
+            return;
+        }
+        setCollectingState(true, "自动", 0);
+        Intent intent = new Intent(ConstantUtil.VAULT_AUTO_SCROLL_START_BROADCAST);
+        intent.setPackage(mContext.getPackageName());
+        mContext.sendBroadcast(intent);
+    }
+
+    private void startManualOcrScrollMode() {
+        if (!ensureMonitorServiceAlive("手动滚+PP-OCRv6")) {
+            return;
+        }
+        setCollectingState(true, "识图", 0);
+        Intent intent = new Intent(ConstantUtil.VAULT_MANUAL_OCR_START_BROADCAST);
+        intent.setPackage(mContext.getPackageName());
+        mContext.sendBroadcast(intent);
+    }
+
+    private void stopActiveCollection() {
+        if (!BigBangMonitorService.isServiceRunning()) {
+            setCollectingState(false, null, 0);
+            ToastUtil.show("无障碍服务未连接，请前往「历史」中心重新开启");
+            return;
+        }
+        Intent intent = new Intent(ConstantUtil.VAULT_STOP_ANY_COLLECTION_BROADCAST);
+        intent.setPackage(mContext.getPackageName());
+        mContext.sendBroadcast(intent);
+    }
+
+    private void triggerSilentOfflineOcr() {
+        setTemporarilyHidden(true);
+        mainHandler.postDelayed(() -> {
+            if (BigBangMonitorService.isServiceRunning()) {
+                Intent intent = new Intent(ConstantUtil.VAULT_OFFLINE_OCR_BROADCAST);
+                intent.setPackage(mContext.getPackageName());
+                mContext.sendBroadcast(intent);
+                mainHandler.postDelayed(() -> setTemporarilyHidden(false), 600);
+            } else if (ShizukuBridge.isPermissionGranted()) {
+                runShizukuScreenOcr();
+            } else {
+                setTemporarilyHidden(false);
+                Intent intent = new Intent(mContext, ScreenCaptureActivity.class);
+                intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                mContext.startActivity(intent);
+            }
+        }, 140);
+    }
+
+    private void runShizukuScreenOcr() {
+        mBgExecutor.execute(() -> {
+            File outFile = new File(mContext.getCacheDir(), "shizuku_ocr.png");
+            boolean ok = ShizukuBridge.captureScreenToFile(outFile);
+            setTemporarilyHidden(false);
+            if (!ok) {
+                ToastUtil.show("Shizuku 截屏失败，请检查 Shizuku 状态");
+                return;
+            }
+            ToastUtil.show("已截屏，PP-OCRv6 正在离线识别…");
+            OfflineOcrEngine.recognizeFile(outFile.getAbsolutePath(), new OfflineOcrEngine.Callback() {
+                @Override
+                public void onSuccess(String recognizedText) {
+                    TextVaultManager.getInstance(mContext)
+                            .addEntry("shizuku_screen", "Shizuku 离线 OCR", recognizedText, "Shizuku+离线OCR");
+                    ToastUtil.show("PP-OCRv6 识别 " + recognizedText.length() + " 字（"
+                            + OfflineOcrEngine.STATS.lastElapsedMs + "ms），已自动存入历史");
+                    openBigBangWithText(recognizedText, true);
+                }
+
+                @Override
+                public void onError(Throwable throwable) {
+                    ToastUtil.show("离线 OCR 失败: " + throwable.getMessage());
+                }
+            });
+        });
+    }
+
+    private void triggerShizukuDump() {
+        if (!ShizukuBridge.isPermissionGranted()) {
+            ToastUtil.show("请先在「历史」中心授予 Shizuku 权限");
+            return;
+        }
+        ToastUtil.show("正在通过 Shizuku 深度抓取当前屏…");
+        mBgExecutor.execute(() -> {
+            try {
+                List<String> texts = ShizukuBridge.dumpUiTexts();
+                if (texts.isEmpty()) {
+                    ToastUtil.show("Shizuku 未发现文本节点，建议改用「OCR」离线识图");
+                    return;
+                }
+                String merged = TextUtils.join("\n", texts);
+                TextVaultManager.getInstance(mContext)
+                        .addEntry("shizuku_ui", "Shizuku 深度抓取", merged, "Shizuku UI树");
+                ToastUtil.show("Shizuku 已抓取 " + merged.length() + " 字并存入历史");
+                openBigBangWithText(merged, true);
+            } catch (Throwable e) {
+                ToastUtil.show("Shizuku 抓取失败: " + e.getMessage());
+            }
+        });
+    }
+
+    /**
+     * Compact dark-glass overlay chooser when long-pressing "滚动" in the floating menu.
+     */
+    private void showScrollModePicker() {
+        mainHandler.post(() -> {
+            dismissModePicker();
+            LinearLayout panel = new LinearLayout(mContext);
+            panel.setOrientation(LinearLayout.VERTICAL);
+            int p = ViewUtil.dp2px(12);
+            panel.setPadding(p, p, p, p);
+
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.parseColor("#F01E2633"));
+            bg.setCornerRadius(ViewUtil.dp2px(14));
+            bg.setStroke(ViewUtil.dp2px(1), Color.parseColor("#44FFFFFF"));
+            panel.setBackground(bg);
+
+            TextView title = new TextView(mContext);
+            title.setText("选择采集模式（自动保存并炸词）");
+            title.setTextColor(Color.parseColor("#90CAF9"));
+            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            title.setPadding(ViewUtil.dp2px(4), 0, ViewUtil.dp2px(4), ViewUtil.dp2px(8));
+            panel.addView(title);
+
+            panel.addView(makePickerOption("无缝连续滚动（微信自动切识图）", "#1E88E5", () -> {
+                dismissModePicker();
+                startManualScrollMode();
+            }));
+            panel.addView(makePickerOption("自动翻页采集（解放双手）", "#00ACC1", () -> {
+                dismissModePicker();
+                startAutoScrollMode();
+            }));
+            panel.addView(makePickerOption("连续滚动 + PP-OCRv6 识图（无需停顿）", "#8E24AA", () -> {
+                dismissModePicker();
+                startManualOcrScrollMode();
+            }));
+            panel.addView(makePickerOption("PP-OCRv6 视觉框选（全局识图）", "#F4511E", () -> {
+                dismissModePicker();
+                triggerOcrBoxesCopy();
+            }));
+            panel.addView(makePickerOption("取消", "#455A64", this::dismissModePicker));
+
+            int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    NotificationHelper.getOverlayWindowType(),
+                    flags,
+                    PixelFormat.TRANSLUCENT);
+            lp.gravity = Gravity.CENTER;
+
+            panel.setOnTouchListener((v, event) -> {
+                if (event.getAction() == MotionEvent.ACTION_OUTSIDE) {
+                    dismissModePicker();
+                    return true;
+                }
+                return false;
+            });
+
+            try {
+                mWindowManager.addView(panel, lp);
+                mModePickerView = panel;
+            } catch (Throwable e) {
+                ToastUtil.show("无法弹出采集模式选择器");
+            }
+        });
+    }
+
+    private TextView makePickerOption(String label, String colorHex, Runnable action) {
+        TextView tv = new TextView(mContext);
+        tv.setText(label);
+        tv.setTextColor(Color.WHITE);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(ViewUtil.dp2px(16), ViewUtil.dp2px(10), ViewUtil.dp2px(16), ViewUtil.dp2px(10));
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(Color.parseColor(colorHex));
+        d.setCornerRadius(ViewUtil.dp2px(8));
+        tv.setBackground(d);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = ViewUtil.dp2px(6);
+        tv.setLayoutParams(lp);
+        tv.setOnClickListener(v -> action.run());
+        return tv;
+    }
+
+    private void dismissModePicker() {
+        if (mModePickerView != null) {
+            try {
+                mWindowManager.removeView(mModePickerView);
+            } catch (Throwable ignored) {
+            }
+            mModePickerView = null;
+        }
+    }
+
+    public void showTipViewForStartActivity(Intent intent) {
+        boolean floatTrigger = SPHelper.getBoolean(ConstantUtil.USE_FLOAT_VIEW_TRIGGER, true);
+        if (!floatTrigger) {
+            try {
+                mContext.startActivity(intent);
+            } catch (Throwable ignored) {
+            }
+            return;
+        }
+        if (floatTrigger || acrFloatView == null || isRemoved || isTempAdd) {
+            isTempAdd = true;
+            showFloatImageView();
+            mainHandler.post(() -> {
+                synchronized (ArcTipViewController.this) {
+                    if (iconFloatView == null) return;
+                    iconFloatView.clearAnimation();
+                    iconFloatView.setOnTouchListener(null);
+                    iconFloatView.setAlpha(0);
+                    iconFloatView.setScaleX(0);
+                    iconFloatView.setScaleY(0);
+                    iconFloatView.animate().alpha(1).scaleX(1.0f).scaleY(1.0f).setDuration(600)
+                            .setInterpolator(new AnticipateOvershootInterpolator())
+                            .setListener(new Animator.AnimatorListener() {
+                                @Override
+                                public void onAnimationStart(Animator animation) {
+                                }
+
+                                @Override
+                                public void onAnimationEnd(Animator animation) {
+                                    isTempAdd = false;
+                                }
+
+                                @Override
+                                public void onAnimationCancel(Animator animation) {
+                                }
+
+                                @Override
+                                public void onAnimationRepeat(Animator animation) {
+                                }
+                            }).start();
+                    iconFloatView.setOnClickListener(v -> {
+                        try {
+                            mContext.startActivity(intent);
+                        } catch (Throwable e) {
+                            e.printStackTrace();
+                        }
+                        removeViewRunnanble.run();
+                        isTempAdd = false;
+                    });
+                }
+            });
+            mainHandler.removeCallbacks(showViewRunnable);
+            mainHandler.removeCallbacks(removeViewRunnanble);
+            mainHandler.postDelayed(removeViewRunnanble, 3000);
+        } else {
+            try {
+                mContext.startActivity(intent);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public void syncStates() {
+        showBigBang = SPHelper.getBoolean(ConstantUtil.TOTAL_SWITCH, true);
+        initArcMenu(archMenu);
+        if (iconFloatView != null && !mIsCollecting) {
+            iconFloatView.setAlpha(mCurrentIconAlpha);
+        }
+    }
+
+    private void showArcMenuView() {
+        dismissModePicker();
+        if (layoutParams == null) {
+            reuseSavedWindowMangerPosition();
+        }
+        // Snapshot ball position before expanding the 204dp arc menu so closing never drifts upward
+        mSavedBallX = layoutParams.x;
+        mSavedBallY = layoutParams.y;
+
+        reuseSavedWindowMangerPosition();
+        removeAllView();
+        mainHandler.post(() -> {
+            synchronized (ArcTipViewController.this) {
+                try {
+                    acrFloatView.setVisibility(View.VISIBLE);
+                    acrFloatView.setOnTouchListener(ArcTipViewController.this);
+                    int position = getArcPostion(layoutParams);
+                    mWindowManager.addView(acrFloatView, layoutParams);
+                    reMeasureHeight(position, layoutParams);
+                    initArcMenu(archMenu);
+                    archMenu.refreshPathMenu(position);
+                    mWindowManager.updateViewLayout(acrFloatView, layoutParams);
+                    archMenu.performClickShowMenu(position);
+                    isShowIcon = false;
+                } catch (Throwable e) {
+                    e.printStackTrace();
+                }
+            }
+        });
+    }
+
+    private void reMeasureHeight(int position, WindowManager.LayoutParams lp) {
+        refreshScreenSize();
+        int maxPx = ViewUtil.dp2px(MAX_LENGTH);
+        int baseY = (mSavedBallY >= 0) ? mSavedBallY : lp.y;
+        int centeredY = baseY - ViewUtil.dp2px((MAX_LENGTH - MIN_LENGTH) / 2f);
+        int maxAllowedY = Math.max(0, mScreenHeight - mStatusBarHeight - maxPx);
+        lp.y = Math.max(0, Math.min(centeredY, maxAllowedY));
+        lp.x = (position == PathMenu.RIGHT_CENTER) ? mScreenWidth : 0;
+    }
+
+    private void removeAllView() {
+        if (acrFloatView == null) {
+            initView();
+        }
+        if (mWindowManager == null) {
+            mWindowManager = (WindowManager) mContext.getSystemService(Context.WINDOW_SERVICE);
+        }
+        try {
+            mWindowManager.removeView(acrFloatView);
+        } catch (Exception ignored) {
+        }
+        try {
+            mWindowManager.removeView(iconFloatView);
+        } catch (Exception ignored) {
+        }
+        if (archMenu != null) {
+            archMenu.reset();
+        }
+        if (acrFloatView != null) {
+            acrFloatView.setVisibility(View.GONE);
+            acrFloatView.setOnTouchListener(null);
+        }
+        if (iconFloatView != null) {
+            iconFloatView.setVisibility(View.INVISIBLE);
+            iconFloatView.setOnTouchListener(null);
+        }
+    }
+
+    /**
+     * Always expands cleanly as a full 180-degree semicircle inward (LEFT_CENTER or RIGHT_CENTER)
+     * so all 5 labeled circular buttons have plenty of room and never clip off screen corners.
+     */
+    private int getArcPostion(WindowManager.LayoutParams lp) {
+        refreshScreenSize();
+        return mDockedLeft ? PathMenu.LEFT_CENTER : PathMenu.RIGHT_CENTER;
+    }
+
+    private void applyFullBallDrawableLocked() {
+        File floatViewImage = new File(SettingFloatViewActivity.FLOATVIEW_IMAGE_PATH);
+        if (floatViewImage.exists()) {
+            if (floatViewImage.lastModified() != floatViewLastModified) {
+                floatViewLastCache = new BitmapDrawable(SettingFloatViewActivity.FLOATVIEW_IMAGE_PATH);
+                floatViewLastModified = floatViewImage.lastModified();
+            }
+        } else {
+            if (floatViewLastModified != 0 || floatViewLastCache == null) {
+                floatViewLastCache = mContext.getResources().getDrawable(R.drawable.float_view_bg);
+                floatViewLastModified = 0;
+            }
+        }
+        int ballPx = ViewUtil.dp2px(MIN_LENGTH);
+        floatImageView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        floatImageView.setImageDrawable(floatViewLastCache);
+        floatImageView.setContentDescription(mContext.getString(R.string.float_view));
+        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) floatImageView.getLayoutParams();
+        lp.width = ballPx;
+        lp.height = ballPx;
+        floatImageView.setLayoutParams(lp);
+        floatImageView.setPadding(padding, padding, padding, padding);
+    }
+
+    private void showFloatImageView() {
+        if (layoutParams == null) {
+            reuseSavedWindowMangerPosition();
+        }
+        mainHandler.post(() -> {
+            synchronized (ArcTipViewController.this) {
+                mainHandler.removeMessages(HIDETOEDGE);
+                refreshScreenSize();
+                int targetPx = mIsCollecting ? ViewUtil.dp2px(58) : ViewUtil.dp2px(MIN_LENGTH);
+                reuseSavedWindowMangerPosition(targetPx, targetPx);
+                layoutParams.x = mDockedLeft ? 0 : Math.max(0, mScreenWidth - targetPx);
+                if (mSavedBallY >= 0) {
+                    layoutParams.y = Math.max(0, Math.min(mSavedBallY, Math.max(0, mScreenHeight - targetPx)));
+                }
+                mSavedBallX = layoutParams.x;
+                removeAllView();
+                try {
+                    if (!mIsCollecting) {
+                        applyFullBallDrawableLocked();
+                    }
+                    iconFloatView.setAlpha(mIsCollecting ? 0.95f : mCurrentIconAlpha);
+                    iconFloatView.setScaleX(1);
+                    iconFloatView.setScaleY(1);
+                    iconFloatView.setOnTouchListener(ArcTipViewController.this);
+                    iconFloatView.setVisibility(View.VISIBLE);
+                    applyIconOrStopPillUi();
+                    mWindowManager.addView(iconFloatView, layoutParams);
+                    isShowIcon = true;
+                    if (!mIsCollecting) {
+                        mainHandler.sendEmptyMessageDelayed(HIDETOEDGE, 2200);
+                    }
+                } catch (Throwable e) {
+                    e.printStackTrace();
+                }
+            }
+        });
+    }
+
+    public void showHideFloatImageView() {
+        if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
+            return;
+        }
+        if (layoutParams == null) {
+            reuseSavedWindowMangerPosition();
+        }
+        if (isRemoved) {
+            isRemoved = false;
+            showFloatImageView();
+        }
+        if (!mIsCollecting) {
+            mainHandler.removeMessages(HIDETOEDGE);
+            mainHandler.post(() -> mainHandler.sendEmptyMessage(HIDETOEDGE));
+        }
+    }
+
+    private void showFloatIcon() {
+        mainHandler.post(() -> {
+            synchronized (ArcTipViewController.this) {
+                mainHandler.removeMessages(HIDETOEDGE);
+                if (mIsCollecting) {
+                    applyIconOrStopPillUi();
+                    return;
+                }
+                applyFullBallDrawableLocked();
+                int ballPx = ViewUtil.dp2px(MIN_LENGTH);
+                reuseSavedWindowMangerPosition(ballPx, ballPx);
+                refreshScreenSize();
+                if (!isMoving) {
+                    layoutParams.x = mDockedLeft ? 0 : Math.max(0, mScreenWidth - ballPx);
+                    mSavedBallX = layoutParams.x;
+                }
+                try {
+                    mWindowManager.updateViewLayout(iconFloatView, layoutParams);
+                } catch (Throwable ignored) {
+                }
+                if (!isMoving) {
+                    mainHandler.sendEmptyMessageDelayed(HIDETOEDGE, 2200);
+                }
+            }
+        });
+    }
+
+    private void reuseSavedWindowMangerPosition() {
+        reuseSavedWindowMangerPosition(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    }
+
+    private void reuseSavedWindowMangerPosition(int widthVal, int heightVal) {
+        if (layoutParams == null) {
+            DisplayMetrics displayMetrics = new DisplayMetrics();
+            mWindowManager.getDefaultDisplay().getMetrics(displayMetrics);
+            density = displayMetrics.density;
+
+            int flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                    | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+            int type = NotificationHelper.getOverlayWindowType();
+            refreshScreenSize();
+            rotation = mWindowManager.getDefaultDisplay().getRotation();
+            int x, y;
+            if (rotation == Surface.ROTATION_0 || rotation == Surface.ROTATION_180) {
+                x = SPHelper.getInt(ConstantUtil.FLOAT_VIEW_PORT_X, mScreenWidth);
+                y = SPHelper.getInt(ConstantUtil.FLOAT_VIEW_PORT_Y, mScreenHeight / 2);
+            } else {
+                x = SPHelper.getInt(ConstantUtil.FLOAT_VIEW_LAND_X, mScreenWidth);
+                y = SPHelper.getInt(ConstantUtil.FLOAT_VIEW_LAND_Y, mScreenHeight / 2);
+            }
+            mDockedLeft = (x < mScreenWidth / 2);
+            mSavedBallX = mDockedLeft ? 0 : Math.max(0, mScreenWidth - Math.max(widthVal, ViewUtil.dp2px(MIN_LENGTH)));
+            mSavedBallY = y;
+
+            layoutParams = new WindowManager.LayoutParams(widthVal, heightVal, type, flags, PixelFormat.TRANSLUCENT);
+            layoutParams.gravity = Gravity.TOP | Gravity.LEFT;
+            layoutParams.x = mSavedBallX;
+            layoutParams.y = y;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutParams.layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            }
+        } else {
+            layoutParams.width = widthVal;
+            layoutParams.height = heightVal;
+        }
+    }
+
+    public synchronized void showForSettings() {
+        isRemoved = true;
+        isChangedColor = true;
+        updateCurrentAlpha();
+        float sizePercent = SPHelper.getFloat(ConstantUtil.FLOATVIEW_SIZE, 100) / 100f;
+        mScaledTouchSlop = (int) (ViewUtil.dp2px(DEFAULT_MIN_WIDTH_HIDE) * sizePercent);
+        MAX_LENGTH = DEFAULT_MAX_LENGTH * sizePercent;
+        MIN_LENGTH = DEFAULT_MIN_LENGTH * sizePercent;
+        isStick = SPHelper.getBoolean(ConstantUtil.FLOATVIEW_IS_STICK, false);
+        remove();
+        acrFloatView = null;
+        remove();
+        showFloatImageView();
+        mainHandler.removeCallbacks(removeViewRunnanble);
+        mainHandler.postDelayed(removeViewRunnanble, 3000);
+    }
+
+    public synchronized void show() {
+        if (isRemoved) {
+            showFloatImageView();
+            isRemoved = false;
+        }
+        mainHandler.post(() -> {
+            synchronized (ArcTipViewController.this) {
+                if (iconFloatView != null) {
+                    iconFloatView.setVisibility(View.VISIBLE);
+                    if (rotation != mWindowManager.getDefaultDisplay().getRotation()) {
+                        moveToEdge();
+                    }
+                }
+            }
+        });
+    }
+
+    public synchronized void remove() {
+        mainHandler.removeCallbacks(showViewRunnable);
+        mainHandler.removeMessages(HIDETOEDGE);
+        dismissModePicker();
+        removeAllView();
+        isRemoved = true;
+    }
+
+    public boolean isRemoved() {
+        return isRemoved;
+    }
+
+    Runnable removeViewRunnanble = new Runnable() {
+        @Override
+        public void run() {
+            synchronized (ArcTipViewController.this) {
+                if (iconFloatView == null) return;
+                iconFloatView.setOnClickListener(null);
+                iconFloatView.animate().alpha(0).scaleX(0).scaleY(0).setDuration(600)
+                        .setInterpolator(new AnticipateOvershootInterpolator())
+                        .setListener(new Animator.AnimatorListener() {
+                            @Override
+                            public void onAnimationStart(Animator animation) {
+                            }
+
+                            @Override
+                            public void onAnimationEnd(Animator animation) {
+                                if (!isTempAdd) {
+                                    remove();
+                                    isTempAdd = false;
+                                    mainHandler.removeCallbacks(showViewRunnable);
+                                    mainHandler.removeCallbacks(removeViewRunnanble);
+                                    mainHandler.postDelayed(showViewRunnable, 1000);
+                                }
+                            }
+
+                            @Override
+                            public void onAnimationCancel(Animator animation) {
+                            }
+
+                            @Override
+                            public void onAnimationRepeat(Animator animation) {
+                            }
+                        }).start();
+            }
+        }
+    };
+
+    Runnable showViewRunnable = this::showHideFloatImageView;
+
+    @Override
+    public boolean onTouch(View v, MotionEvent event) {
+        if (!isShowIcon) {
+            showFloatImageView();
+            return false;
+        }
+        if (isMovingToEdge) {
+            return true;
+        }
+        float x = event.getRawX();
+        float y = event.getRawY();
+        switch (event.getAction()) {
+            case MotionEvent.ACTION_DOWN:
+                mTouchStartX = x;
+                mTouchStartY = y;
+                isMoving = false;
+                isLongPressed = false;
+                mainHandler.removeMessages(HIDETOEDGE);
+                if (isShowIcon && !mIsCollecting) {
+                    mainHandler.postDelayed(longPressRunnable, 500);
+                }
+                break;
+            case MotionEvent.ACTION_MOVE:
+                if (isMoving || Math.abs(x - mTouchStartX) > mScaledTouchSlop
+                        || Math.abs(y - mTouchStartY) > mScaledTouchSlop) {
+                    boolean wasMoving = isMoving;
+                    isMoving = true;
+                    if (!mIsCollecting && !wasMoving) {
+                        showFloatIcon();
+                    }
+                    mainHandler.removeCallbacks(longPressRunnable);
+                }
+                if (!isStick) {
+                    updateViewPosition(x - iconFloatView.getWidth() / 2f, y - iconFloatView.getHeight());
+                }
+                break;
+            case MotionEvent.ACTION_UP:
+                boolean dragged = isMoving || Math.abs(x - mTouchStartX) > mScaledTouchSlop
+                        || Math.abs(y - mTouchStartY) > mScaledTouchSlop;
+                if (dragged) {
+                    mainHandler.removeCallbacks(longPressRunnable);
+                } else {
+                    if (!isLongPressed) {
+                        mainHandler.removeCallbacks(longPressRunnable);
+                        UrlCountUtil.onEvent(UrlCountUtil.CLICK_TIPVIEW_IMAAGEVIEW);
+                        if (!isMoving) {
+                            if (mIsCollecting) {
+                                stopActiveCollection();
+                            } else {
+                                showArcMenuView();
+                            }
+                            mTouchStartX = mTouchStartY = 0;
+                            return true;
+                        }
+                    }
+                }
+                isMoving = false;
+                if (!isStick) {
+                    updateViewPosition(x - iconFloatView.getWidth() / 2f, y - iconFloatView.getHeight());
+                }
+                mTouchStartX = mTouchStartY = 0;
+                saveCurrentPosition();
+                moveToEdge();
+                break;
+            case MotionEvent.ACTION_OUTSIDE:
+                if (!isShowIcon) {
+                    showFloatImageView();
+                }
+                break;
+        }
+        return true;
+    }
+
+    private synchronized void updateViewPosition(float x, float y) {
+        layoutParams.x = Math.max(0, (int) x);
+        layoutParams.y = Math.max(0, (int) y);
+        layoutParams.gravity = Gravity.TOP | Gravity.LEFT;
+        try {
+            mWindowManager.updateViewLayout(iconFloatView, layoutParams);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void moveToEdge() {
+        mainHandler.post(() -> {
+            if (layoutParams == null) return;
+            isMovingToEdge = true;
+            mainHandler.removeMessages(HIDETOEDGE);
+            mainHandler.removeMessages(MOVETOEDGE);
+            rotation = mWindowManager.getDefaultDisplay().getRotation();
+            refreshScreenSize();
+            int curW = (layoutParams.width > 0) ? layoutParams.width : ViewUtil.dp2px(MIN_LENGTH);
+            int curH = (layoutParams.height > 0) ? layoutParams.height : ViewUtil.dp2px(MIN_LENGTH);
+            layoutParams.y = Math.max(0, Math.min(layoutParams.y, Math.max(0, mScreenHeight - curH)));
+            int centerX = layoutParams.x + curW / 2;
+            mDockedLeft = (centerX < mScreenWidth / 2);
+            int desX = mDockedLeft ? 0 : Math.max(0, mScreenWidth - curW);
+            mainHandler.sendMessage(mainHandler.obtainMessage(MOVETOEDGE, desX));
+        });
+    }
+
+    public synchronized void addActionListener(ActionListener actionListener) {
+        if (!mActionListener.contains(actionListener)) {
+            mActionListener.add(actionListener);
+        }
+    }
+
+    public synchronized void removeActionListener(ActionListener actionListener) {
+        mActionListener.remove(actionListener);
+    }
+
+    public interface ActionListener {
+        void isShow(boolean isShow);
+
+        boolean longPressed();
+    }
+
+    private final Runnable longPressRunnable = new Runnable() {
+        @Override
+        public void run() {
+            isLongPressed = true;
+            vibrateShort();
+            for (ActionListener listener : mActionListener) {
+                if (listener.longPressed()) {
+                    UrlCountUtil.onEvent(UrlCountUtil.CLICK_TIPVIEW_SETTING_ACTICITY);
+                    break;
+                }
+            }
+        }
+    };
+}

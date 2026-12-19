@@ -1,0 +1,374 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+
+    <application
+        android:name=".BigBangApp"
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme"
+        tools:replace="android:allowBackup,android:theme,android:roundIcon">
+
+        <!-- Shizuku Provider -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <!-- FileProvider for safely sharing exported TXT/MD/images on Android 7-17 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+        <activity
+            android:name=".component.activity.setting.SettingActivity"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:theme="@style/AppTheme"
+            android:windowSoftInputMode="adjustPan" />
+
+        <activity
+            android:name=".component.activity.PreSettingActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:theme="@style/PreSettingTheme"
+            android:windowSoftInputMode="adjustPan" />
+
+        <activity
+            android:name=".component.activity.vault.TextVaultActivity"
+            android:exported="true"
+            android:label="万能分词 · 历史与导出"
+            android:launchMode="singleTop"
+            android:theme="@style/BaseAppTheme" />
+
+        <activity
+            android:name=".test.TestActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".component.activity.screen.CaptureResultActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:theme="@style/BigBangTheme" />
+
+        <activity
+            android:name=".component.activity.BigBangActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleInstance"
+            android:theme="@style/BigBangTheme">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".component.activity.XposedBigBangActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleInstance"
+            android:theme="@style/ScreenCaptureTheme">
+            <intent-filter>
+                <category android:name="android.intent.category.DEFAULT" />
+                <action android:name="android.intent.action.VIEW" />
+                <data android:scheme="bigbangplus" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".copy.CopyActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:theme="@style/OverlayTheme" />
+
+        <service
+            android:name=".component.service.BigBangMonitorService"
+            android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility" />
+        </service>
+
+        <service
+            android:name=".component.service.ListenClipboardService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Quick text extraction notification bar and clipboard assist" />
+        </service>
+
+        <service
+            android:name=".component.service.MediaProjectionForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <service
+            android:name=".component.service.JobService"
+            android:enabled="false"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <service
+            android:name=".component.service.GetAwayNotificationListenerService"
+            android:enabled="false"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <activity
+            android:name=".component.activity.SplashActivity"
+            android:exported="true"
+            android:theme="@style/ColorTranslucentTheme">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="notify_universal_copy_broadcast" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".component.activity.IntroActivity"
+            android:autoRemoveFromRecents="true"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:theme="@style/ColorTranslucentTheme" />
+
+        <activity
+            android:name=".component.activity.OcrActivity"
+            android:exported="true"
+            android:theme="@style/BaseAppTheme">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".component.activity.SettingBigBangActivity"
+            android:exported="false"
+            android:theme="@style/BaseAppTheme" />
+
+        <activity
+            android:name=".component.activity.SettingFloatViewActivity"
+            android:exported="false"
+            android:theme="@style/BaseAppTheme" />
+
+        <activity
+            android:name=".component.activity.searchengine.SearchEngineActivity"
+            android:exported="false"
+            android:theme="@style/SearchEngineAppTheme" />
+
+        <activity
+            android:name=".component.activity.WebActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:theme="@style/WebActivityTheme" />
+
+        <activity
+            android:name=".component.activity.whitelist.WhiteListActivity"
+            android:exported="false"
+            android:theme="@style/BaseAppTheme" />
+
+        <activity
+            android:name=".component.activity.floatviewwhitelist.FloatViewWhiteListActivity"
+            android:exported="false"
+            android:theme="@style/BaseAppTheme" />
+
+        <activity
+            android:name=".component.activity.screen.ScreenCaptureActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleInstance"
+            android:theme="@style/ScreenCaptureTheme" />
+
+        <activity
+            android:name=".component.activity.DonateActivity"
+            android:exported="false"
+            android:theme="@style/BaseAppTheme" />
+
+        <receiver
+            android:name=".component.WakeUpBroadcastReceiver"
+            android:enabled="false"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.xjl.bigbangplus.wake" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <activity
+            android:name=".component.activity.DiyOcrKeyActivity"
+            android:exported="false"
+            android:theme="@style/DiyOcrKeyAppTheme" />
+
+        <activity
+            android:name=".cropper.handler.CropImageActivity"
+            android:exported="false"
+            android:theme="@style/BaseAppTheme" />
+
+        <service
+            android:name=".component.service.voiceInteraction.BBVoiceInteractionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <meta-data
+                android:name="android.voice_interaction"
+                android:resource="@xml/assist_service" />
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".component.service.voiceInteraction.BBVoiceInteractionSessionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
+
+        <activity
+            android:name=".component.activity.howtouse.HowToUseActivity"
+            android:exported="false"
+            android:theme="@style/BaseAppTheme" />
+
+        <activity
+            android:name=".component.activity.share.ShareAppManagerActivity"
+            android:exported="false"
+            android:theme="@style/BaseAppTheme" />
+
+        <activity
+            android:name=".component.activity.setting.XposedAppManagerActivity"
+            android:exported="false"
+            android:theme="@style/BaseAppTheme" />
+
+        <activity
+            android:name=".component.activity.FeedbackActivity"
+            android:exported="false"
+            android:theme="@style/BaseAppTheme" />
+
+        <activity
+            android:name=".component.activity.UniversalCopyActivity"
+            android:autoRemoveFromRecents="true"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:theme="@style/ScreenCaptureTheme" />
+
+        <activity
+            android:name=".component.activity.TotalSwitchActivity"
+            android:autoRemoveFromRecents="true"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:theme="@style/ScreenCaptureTheme" />
+
+        <service
+            android:name=".quicksetting.GlobalCopyTile"
+            android:exported="true"
+            android:icon="@drawable/notify_copy"
+            android:label="@string/notify_copy_title"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".quicksetting.ScreenCaptureTile"
+            android:exported="true"
+            android:icon="@drawable/notify_screen"
+            android:label="@string/notify_srceen_cap"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".quicksetting.TotleSwitchTile"
+            android:exported="true"
+            android:icon="@drawable/notify_on"
+            android:label="@string/notify_total_switch_on"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".quicksetting.ScrollCollectorTile"
+            android:exported="true"
+            android:icon="@drawable/notify_copy"
+            android:label="万能分词悬浮球"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <activity
+            android:name=".component.activity.KeepAliveActivity"
+            android:autoRemoveFromRecents="true"
+            android:enabled="false"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:finishOnTaskLaunch="true"
+            android:launchMode="singleInstance"
+            android:noHistory="true"
+            android:theme="@style/KeepAliveActivtyTheme" />
+    </application>
+
+</manifest>

@@ -1,0 +1,112 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace "com.forfan.bigbang"
+    compileSdk 35
+    buildToolsVersion "36.0.0"
+
+    defaultConfig {
+        applicationId "com.xjl.bigbangplus"
+        minSdk 29
+        targetSdk 35
+        versionCode 100
+        versionName "1.0.0"
+        manifestPlaceholders = [UMENG_CHANNEL_VALUE: "bigbangplus"]
+        buildConfigField "String", "OCR_MODEL_TIER", "\"PP-OCRv6_medium\""
+        buildConfigField "long", "OCR_DET_MIN_BYTES", "50000000L"
+        buildConfigField "long", "OCR_REC_MIN_BYTES", "60000000L"
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig true
+        aidl true
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs += ['src/xposed/java']
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+            shrinkResources false
+            debuggable true
+        }
+        release {
+            minifyEnabled false
+            shrinkResources false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            debuggable false
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+        resources {
+            excludes += ['META-INF/DEPENDENCIES', 'META-INF/LICENSE', 'META-INF/NOTICE']
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'com.google.android.material:material:1.12.0'
+    implementation 'androidx.recyclerview:recyclerview:1.3.2'
+    implementation 'androidx.cardview:cardview:1.0.0'
+    implementation 'androidx.core:core:1.15.0'
+    implementation 'androidx.localbroadcastmanager:localbroadcastmanager:1.1.0'
+    implementation 'androidx.constraintlayout:constraintlayout:2.2.0'
+
+    // RxJava1 kept for existing BigBang network/timer logic
+    implementation 'io.reactivex:rxandroid:1.2.1'
+    implementation 'io.reactivex:rxjava:1.3.8'
+
+    // OkHttp3 + Retrofit2 + Gson
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'com.squareup.okhttp3:logging-interceptor:4.12.0'
+    implementation 'com.squareup.retrofit2:retrofit:2.11.0'
+    implementation 'com.squareup.retrofit2:adapter-rxjava:2.9.0'
+    implementation 'com.squareup.retrofit2:converter-gson:2.11.0'
+    implementation 'com.google.code.gson:gson:2.11.0'
+
+    // Shizuku (No-Root shell UI dump & accessibility keep-alive)
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
+
+    // 100% 16KB Page-Size Native Offline Chinese OCR (Android 15-17 compliant, zero 4KB warnings):
+    // PaddleOCR PP-OCRv6_medium (34.5M, 50 languages) on ONNX Runtime 1.24.3 + OpenCV 4.12.0
+    implementation('io.github.hzkitty:rapidocr4j-android:1.0.0') {
+        exclude group: 'com.microsoft.onnxruntime', module: 'onnxruntime-android'
+        exclude group: 'org.opencv', module: 'opencv'
+    }
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.24.3'
+    implementation 'org.opencv:opencv:4.12.0'
+
+    // 100% Offline Chinese Word Segmentation (349,045-word DAG + HMM Viterbi)
+    implementation 'com.huaban:jieba-analysis:1.0.2'
+
+    // LSPosed / Xposed API
+    compileOnly 'de.robv.android.xposed:api:82'
+
+    // Local modules
+    implementation project(':xposed')
+    implementation project(':commonjar')
+    implementation project(':colorpicker')
+}
