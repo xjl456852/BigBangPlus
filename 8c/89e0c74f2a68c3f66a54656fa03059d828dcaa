@@ -1,0 +1,32 @@
+.gitattributes
+  h_7377e0f7ae09dc 1-17
+.gitignore
+  h_7377e0f7ae09dc 1-17
+COPYING.WTFPL
+  h_7377e0f7ae09dc 1-13
+README.md
+  h_7377e0f7ae09dc 1-156
+build.gradle
+  h_7377e0f7ae09dc 1-25
+gradle.properties
+  h_7377e0f7ae09dc 1-5
+gradle/wrapper/gradle-wrapper.properties
+  h_7377e0f7ae09dc 1-5
+gradlew
+  h_7377e0f7ae09dc 1-160
+gradlew.bat
+  h_7377e0f7ae09dc 1-90
+settings.gradle
+  h_7377e0f7ae09dc 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8c89e0c74f2a68c3f66a54656fa03059d828dcaa",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
