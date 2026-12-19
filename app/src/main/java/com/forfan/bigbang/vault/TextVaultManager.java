@@ -296,7 +296,7 @@ public class TextVaultManager {
             if (fp.isEmpty() || mSessionFingerprints.contains(fp)) continue;
 
             // Smart scroll-overlap boundary dedup:
-            // 1) Skip incoming fragment if a recent line already contains it completely (top-clipped line)
+            // 1) Skip incoming fragment if a recent line already contains it OR is >= 82% similar (OCR 1-char jitter)
             int listSize = mSessionFpList.size();
             boolean coveredByRecent = false;
             int recentStart = Math.max(0, listSize - 18);
@@ -304,6 +304,10 @@ public class TextVaultManager {
                 for (int i = listSize - 1; i >= recentStart; i--) {
                     String prevFp = mSessionFpList.get(i);
                     if (prevFp.length() > fp.length() && prevFp.contains(fp)) {
+                        coveredByRecent = true;
+                        break;
+                    }
+                    if (fp.length() >= 6 && prevFp.length() >= 6 && isNearDuplicate(prevFp, fp)) {
                         coveredByRecent = true;
                         break;
                     }
@@ -412,14 +416,45 @@ public class TextVaultManager {
                 .replace('？', '?');
     }
 
+    /**
+     * Lightweight character-multiset similarity check for overlapping scroll OCR frames
+     * (catches 1-char OCR jitter like "王靖" vs "土靖" or missing separator without false positives).
+     */
+    private boolean isNearDuplicate(String a, String b) {
+        int la = a.length();
+        int lb = b.length();
+        if (Math.max(la, lb) > Math.min(la, lb) * 1.25f) return false;
+        int[] used = new int[lb];
+        int matches = 0;
+        for (int i = 0; i < la; i++) {
+            char ca = a.charAt(i);
+            for (int j = 0; j < lb; j++) {
+                if (used[j] == 0 && b.charAt(j) == ca) {
+                    used[j] = 1;
+                    matches++;
+                    break;
+                }
+            }
+        }
+        float ratio = (2.0f * matches) / (la + lb);
+        return ratio >= 0.84f;
+    }
+
     private boolean isNoiseLine(String s) {
         if (NOISE_UI_LABELS.contains(s)) return true;
         if (NOISE_TIME.matcher(s).matches()) return true;
         if (NOISE_BATTERY.matcher(s).matches()) return true;
         if (NOISE_NET_SPEED.matcher(s).matches()) return true;
         if (NOISE_STOP_PILL.matcher(s).matches()) return true;
-        return s.contains("PP-OCRv6 正在视觉定位") || s.contains("已定格画面，PP-OCRv6")
-                || s.contains("无缝连续滚动已启动");
+        return s.contains("PP-OCRv6")
+                || s.contains("已定格画面")
+                || s.contains("无缝连续滚动")
+                || s.contains("已停止抓屏")
+                || s.contains("后台无缝识图")
+                || s.contains("完成后自动打开炸词")
+                || s.contains("正在整理剩余")
+                || s.contains("正在检查尾屏")
+                || s.contains("正在视觉定位屏幕文字块");
     }
 
     public synchronized String buildAllContent(boolean asMarkdown) {

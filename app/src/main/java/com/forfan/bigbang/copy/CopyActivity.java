@@ -15,7 +15,9 @@ import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
@@ -66,9 +68,11 @@ public class CopyActivity extends BaseActivity {
     private ImageView mOcrBgImage;
     private View mOcrBgScrim;
     private Bitmap mFrozenBgBitmap;
-    private LinearLayout mTopPill;
+    private DraggableDockLayout mTopPill;
     private TextView mTvHint;
-    private LinearLayout mBottomDock;
+    private TextView mBtnToggleDock;
+    private DraggableDockLayout mBottomDock;
+    private boolean mBottomDockHidden = false;
     private TextView mBtnSimplify;
     private TextView mBtnSelectAll;
     private TextView mBtnEdit;
@@ -204,11 +208,11 @@ public class CopyActivity extends BaseActivity {
     }
 
     private void buildFloatingChrome() {
-        // 1. Compact top status pill safely BELOW the system status bar
-        mTopPill = new LinearLayout(this);
+        // 1. Draggable top status pill safely BELOW the system status bar (drag up/down freely to uncover text!)
+        mTopPill = new DraggableDockLayout(this);
         mTopPill.setOrientation(LinearLayout.HORIZONTAL);
         mTopPill.setGravity(Gravity.CENTER_VERTICAL);
-        mTopPill.setPadding(dp(14), dp(8), dp(10), dp(8));
+        mTopPill.setPadding(dp(10), dp(8), dp(10), dp(8));
         GradientDrawable topBg = new GradientDrawable();
         topBg.setColor(Color.parseColor("#E61C2430"));
         topBg.setCornerRadius(dp(22));
@@ -216,23 +220,45 @@ public class CopyActivity extends BaseActivity {
         mTopPill.setBackground(topBg);
         mTopPill.setElevation(dp(6));
 
+        TextView gripIcon = new TextView(this);
+        gripIcon.setText("≡");
+        gripIcon.setTextColor(Color.parseColor("#90CAF9"));
+        gripIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        gripIcon.setPadding(dp(2), 0, dp(8), 0);
+        mTopPill.addView(gripIcon);
+
         mTvHint = new TextView(this);
         mTvHint.setTextColor(Color.WHITE);
         mTvHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         mTvHint.setSingleLine(true);
         mTvHint.setEllipsize(TextUtils.TruncateAt.END);
-        mTvHint.setText("点击方框选中文字");
+        mTvHint.setText("上下拖动工具栏 · 点选文字");
         LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         mTopPill.addView(mTvHint, hintLp);
 
+        mBtnToggleDock = new TextView(this);
+        mBtnToggleDock.setText("隐栏");
+        mBtnToggleDock.setTextColor(Color.parseColor("#80CBC4"));
+        mBtnToggleDock.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        mBtnToggleDock.getPaint().setFakeBoldText(true);
+        mBtnToggleDock.setPadding(dp(8), dp(4), dp(6), dp(4));
+        mBtnToggleDock.setOnClickListener(v -> {
+            mBottomDockHidden = !mBottomDockHidden;
+            if (mBottomDock != null) {
+                mBottomDock.setVisibility(mBottomDockHidden ? View.GONE : View.VISIBLE);
+            }
+            mBtnToggleDock.setText(mBottomDockHidden ? "显栏" : "隐栏");
+        });
+        mTopPill.addView(mBtnToggleDock);
+
         if (!mIsOcrMode) {
             TextView ocrSwitchBtn = new TextView(this);
-            ocrSwitchBtn.setText("识图框");
+            ocrSwitchBtn.setText("识图");
             ocrSwitchBtn.setTextColor(Color.parseColor("#CE93D8"));
-            ocrSwitchBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            ocrSwitchBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
             ocrSwitchBtn.getPaint().setFakeBoldText(true);
-            ocrSwitchBtn.setPadding(dp(10), dp(4), dp(8), dp(4));
+            ocrSwitchBtn.setPadding(dp(6), dp(4), dp(6), dp(4));
             ocrSwitchBtn.setOnClickListener(v -> {
                 final Context appCtx = getApplicationContext();
                 finish();
@@ -248,9 +274,9 @@ public class CopyActivity extends BaseActivity {
         TextView closeBtn = new TextView(this);
         closeBtn.setText("关闭 ✕");
         closeBtn.setTextColor(Color.parseColor("#FFAB91"));
-        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         closeBtn.getPaint().setFakeBoldText(true);
-        closeBtn.setPadding(dp(10), dp(4), dp(6), dp(4));
+        closeBtn.setPadding(dp(6), dp(4), dp(4), dp(4));
         closeBtn.setOnClickListener(v -> finish());
         mTopPill.addView(closeBtn);
 
@@ -259,17 +285,31 @@ public class CopyActivity extends BaseActivity {
         topLp.setMargins(dp(12), mStatusBarInset + dp(8), dp(12), 0);
         mRootOverlay.addView(mTopPill, topLp);
 
-        // 2. Thumb-friendly floating bottom dock safely ABOVE gesture bar
-        mBottomDock = new LinearLayout(this);
-        mBottomDock.setOrientation(LinearLayout.HORIZONTAL);
-        mBottomDock.setGravity(Gravity.CENTER_VERTICAL);
-        mBottomDock.setPadding(dp(8), dp(8), dp(8), dp(8));
+        // 2. Draggable floating bottom dock safely ABOVE gesture bar (drag up/down freely to uncover bottom text!)
+        mBottomDock = new DraggableDockLayout(this);
+        mBottomDock.setOrientation(LinearLayout.VERTICAL);
+        mBottomDock.setGravity(Gravity.CENTER_HORIZONTAL);
+        mBottomDock.setPadding(dp(8), dp(6), dp(8), dp(8));
         GradientDrawable dockBg = new GradientDrawable();
         dockBg.setColor(Color.parseColor("#EE1C2430"));
         dockBg.setCornerRadius(dp(16));
         dockBg.setStroke(dp(1), Color.parseColor("#44FFFFFF"));
         mBottomDock.setBackground(dockBg);
         mBottomDock.setElevation(dp(8));
+
+        // Sleek centered drag handle indicator
+        View dragBar = new View(this);
+        GradientDrawable handleBg = new GradientDrawable();
+        handleBg.setColor(Color.parseColor("#66FFFFFF"));
+        handleBg.setCornerRadius(dp(2));
+        dragBar.setBackground(handleBg);
+        LinearLayout.LayoutParams handleLp = new LinearLayout.LayoutParams(dp(38), dp(4));
+        handleLp.bottomMargin = dp(6);
+        mBottomDock.addView(dragBar, handleLp);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(Gravity.CENTER_VERTICAL);
 
         mBtnSimplify = makeDockBtn("精简框", "#00897B");
         mBtnSimplify.setOnClickListener(v -> toggleSimplifyMode());
@@ -292,16 +332,90 @@ public class CopyActivity extends BaseActivity {
         mBtnCopy = makeDockBtn("复制", "#43A047");
         mBtnCopy.setOnClickListener(v -> copySelectionDirectly(null));
 
-        mBottomDock.addView(mBtnSimplify);
-        mBottomDock.addView(mBtnSelectAll);
-        mBottomDock.addView(mBtnEdit);
-        mBottomDock.addView(mBtnBigBang);
-        mBottomDock.addView(mBtnCopy);
+        btnRow.addView(mBtnSimplify);
+        btnRow.addView(mBtnSelectAll);
+        btnRow.addView(mBtnEdit);
+        btnRow.addView(mBtnBigBang);
+        btnRow.addView(mBtnCopy);
+        mBottomDock.addView(btnRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         FrameLayout.LayoutParams bottomLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
         bottomLp.setMargins(dp(10), 0, dp(10), mNavBarInset + dp(12));
         mRootOverlay.addView(mBottomDock, bottomLp);
+    }
+
+    /**
+     * Smoothly draggable floating toolbar container:
+     * - Normal taps pass straight through to child buttons with zero delay;
+     * - Vertical drags anywhere on the bar slide the entire bar smoothly up/down to uncover text underneath!
+     */
+    private class DraggableDockLayout extends LinearLayout {
+        private final int mTouchSlop;
+        private float mDownRawY;
+        private float mStartTranslationY;
+        private boolean mDragging = false;
+
+        DraggableDockLayout(Context context) {
+            super(context);
+            mTouchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent ev) {
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    mDownRawY = ev.getRawY();
+                    mStartTranslationY = getTranslationY();
+                    mDragging = false;
+                    return false;
+                case MotionEvent.ACTION_MOVE:
+                    if (Math.abs(ev.getRawY() - mDownRawY) > mTouchSlop) {
+                        mDragging = true;
+                        return true;
+                    }
+                    return false;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    mDragging = false;
+                    return false;
+            }
+            return super.onInterceptTouchEvent(ev);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    mDownRawY = ev.getRawY();
+                    mStartTranslationY = getTranslationY();
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    float dy = ev.getRawY() - mDownRawY;
+                    if (!mDragging && Math.abs(dy) > mTouchSlop) {
+                        mDragging = true;
+                    }
+                    if (mDragging) {
+                        applyClampedTranslationY(mStartTranslationY + dy);
+                    }
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    mDragging = false;
+                    return true;
+            }
+            return super.onTouchEvent(ev);
+        }
+
+        private void applyClampedTranslationY(float desiredTransY) {
+            int parentH = mRootOverlay != null ? mRootOverlay.getHeight() : mScreenHeight;
+            int minTop = mStatusBarInset + dp(4);
+            int maxBottom = Math.max(minTop + getHeight(), parentH - mNavBarInset - dp(4));
+            float baseTop = getTop();
+            float clampedTop = Math.max(minTop, Math.min(baseTop + desiredTransY, maxBottom - getHeight()));
+            setTranslationY(clampedTop - baseTop);
+        }
     }
 
     private void applyChromeInsets() {

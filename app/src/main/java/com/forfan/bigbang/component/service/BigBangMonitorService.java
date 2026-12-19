@@ -418,18 +418,16 @@ public class BigBangMonitorService extends AccessibilityService {
         if (mManualOcrStopRequested) {
             int rem = Math.max(0, mQueuedOcrPages.get() - mProcessedOcrPages.get());
             ToastUtil.show(rem > 0
-                    ? "正在后台无缝完成剩余 " + rem + " 屏识图，马上自动打开炸词…"
+                    ? "正在后台完成剩余 " + rem + " 屏识图，马上打开炸词…"
                     : "正在收尾合并文字，请稍候…");
             return;
         }
+        // Do NOT show Toast here! Producer takes 1 final screenshot right after waking up;
+        // showing a Toast before that capture would let OCR capture our own Toast text!
         mManualOcrStopRequested = true;
         int q = mQueuedOcrPages.get();
         int p = mProcessedOcrPages.get();
-        int rem = Math.max(0, q - p);
         ArcTipViewController.getInstance().setCollectingStateText(true, "整理", p + "/" + Math.max(1, q), p);
-        ToastUtil.show(rem > 0
-                ? "已停止抓屏，后台无缝识图剩余 " + rem + " 屏，完成后自动打开炸词…"
-                : "正在检查尾屏并保存历史，马上打开炸词…");
     }
 
     private void updateScrollOcrPill(boolean finishing) {
@@ -453,9 +451,9 @@ public class BigBangMonitorService extends AccessibilityService {
         int frameSeq = 0;
 
         try {
-            // Brief initial settle so the floating arc menu finishes closing before Frame 1
+            // Brief initial settle so the floating arc menu finishes closing before Frame 1.
+            // Keep screen 100% Toast-free while capturing frames (the compact edge red pill shows live status)!
             sleepInterruptible(240L, sessionToken);
-            boolean startToastShown = false;
 
             while (mManualOcrCollecting && !mManualOcrStopRequested && sessionToken == mScrollSessionSeq.get()) {
                 long loopStart = SystemClock.elapsedRealtime();
@@ -463,13 +461,6 @@ public class BigBangMonitorService extends AccessibilityService {
                 long targetCadenceMs = shizukuReady ? 460L : 1080L;
 
                 Bitmap bmp = captureScreenBitmapBlocking(lastA11yShotMsRef, tmpShizukuPng, shizukuReady);
-                if (!startToastShown) {
-                    startToastShown = true;
-                    final boolean fastDual = shizukuReady;
-                    handler.post(() -> ToastUtil.show(fastDual
-                            ? "无缝连续滚动已启动：直接自然滑动即可，滑完点红球！"
-                            : "无缝连续滚动已启动：匀速滑动即可，滑完点红球！"));
-                }
                 if (bmp != null && !bmp.isRecycled()) {
                     try {
                         int[] hash = computeVisualHash(bmp);
@@ -538,6 +529,13 @@ public class BigBangMonitorService extends AccessibilityService {
             } catch (Throwable ignored) {
             }
             queue.offer(SCROLL_OCR_POISON_PILL);
+            // Safe to display stop Toast ONLY AFTER all screenshots have finished!
+            if (sessionToken == mScrollSessionSeq.get()) {
+                final int rem = Math.max(0, mQueuedOcrPages.get() - mProcessedOcrPages.get());
+                if (rem > 0) {
+                    handler.post(() -> ToastUtil.show("正在整理剩余 " + rem + " 屏文字，完成后自动打开炸词…"));
+                }
+            }
         }
     }
 
