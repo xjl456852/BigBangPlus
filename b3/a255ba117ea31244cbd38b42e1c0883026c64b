@@ -1,0 +1,38 @@
+README.md
+  h_7377e0f7ae09dc 48-49
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/AndroidManifest.xml
+  h_7377e0f7ae09dc 77-83
+app/src/main/java/com/forfan/bigbang/component/activity/vault/AppCacheSnifferActivity.java
+  h_7377e0f7ae09dc 1-803
+app/src/main/java/com/forfan/bigbang/component/activity/vault/ClipboardSettingsDialog.java
+  h_7377e0f7ae09dc 27,62,64-67,91,301-310
+app/src/main/java/com/forfan/bigbang/component/activity/vault/TextVaultActivity.java
+  h_7377e0f7ae09dc 473-481
+app/src/main/java/com/forfan/bigbang/component/service/BigBangMonitorService.java
+  h_7377e0f7ae09dc 105-106,112-139,298,507,2349-2358
+app/src/main/java/com/forfan/bigbang/util/ArcTipViewController.java
+  h_7377e0f7ae09dc 44,1001,1017,1113-1116,1144-1157
+app/src/main/java/com/forfan/bigbang/util/ConstantUtil.java
+  h_7377e0f7ae09dc 203-205
+app/src/main/java/com/forfan/bigbang/vault/AppCacheSniffer.java
+  h_7377e0f7ae09dc 1-571
+app/src/main/java/com/forfan/bigbang/vault/QuickVaultOverlayController.java
+  h_7377e0f7ae09dc 113,137-141
+app/src/xposed/java/com/shang/xposed/XposedBigBang.java
+  h_7377e0f7ae09dc 36-37,40,64-73,140,145-147,256-406
+app/src/xposed/java/com/shang/xposed/XposedConstant.java
+  h_7377e0f7ae09dc 20,26-30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b3a255ba117ea31244cbd38b42e1c0883026c64b",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
