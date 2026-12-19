@@ -380,13 +380,14 @@ public class BigBangActivity extends BaseActivity {
             final boolean pasteBack = mPasteBackMode;
             final android.content.Context appCtx = getApplicationContext();
 
-            // Always record every copied BigBang selection into History & prevent clipboard echo duplicate
+            // Always record every copied BigBang selection into History & arm Anti-Hijack Shield
             TextVaultManager vault = TextVaultManager.getInstance(appCtx);
             vault.addEntry("", "炸词复制", finalText, "炸词复制");
-            vault.markSelfClipboardWrite(finalText);
+            vault.armClipboardGuard(finalText, "");
 
             Intent intent = new Intent(ConstantUtil.BROADCAST_SET_TO_CLIPBOARD);
             intent.putExtra(ConstantUtil.BROADCAST_SET_TO_CLIPBOARD_MSG, finalText);
+            intent.setPackage(appCtx.getPackageName());
             sendBroadcast(intent);
 
             new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {

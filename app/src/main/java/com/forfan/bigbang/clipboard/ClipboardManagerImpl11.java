@@ -12,10 +12,13 @@ public final class ClipboardManagerImpl11 extends ClipboardManagerCompat {
     ClipboardManager.OnPrimaryClipChangedListener mOnPrimaryClipChangedListener = new ClipboardManager.OnPrimaryClipChangedListener() {
         @Override
         public void onPrimaryClipChanged() {
-            notifyPrimaryClipChanged();
+            try {
+                notifyPrimaryClipChanged();
+            } catch (Throwable ignored) {
+            }
         }
     };
-    private ClipboardManager mClipboardManager;
+    private final ClipboardManager mClipboardManager;
 
     public ClipboardManagerImpl11(Context context) {
         mClipboardManager = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
@@ -25,9 +28,12 @@ public final class ClipboardManagerImpl11 extends ClipboardManagerCompat {
     public void addPrimaryClipChangedListener(OnPrimaryClipChangedListener listener) {
         super.addPrimaryClipChangedListener(listener);
         synchronized (mPrimaryClipChangedListeners) {
-            if (mPrimaryClipChangedListeners.size() == 1) {
-                mClipboardManager.removePrimaryClipChangedListener(mOnPrimaryClipChangedListener);
-                mClipboardManager.addPrimaryClipChangedListener(mOnPrimaryClipChangedListener);
+            if (mPrimaryClipChangedListeners.size() == 1 && mClipboardManager != null) {
+                try {
+                    mClipboardManager.removePrimaryClipChangedListener(mOnPrimaryClipChangedListener);
+                    mClipboardManager.addPrimaryClipChangedListener(mOnPrimaryClipChangedListener);
+                } catch (Throwable ignored) {
+                }
             }
         }
     }
@@ -36,18 +42,38 @@ public final class ClipboardManagerImpl11 extends ClipboardManagerCompat {
     public void removePrimaryClipChangedListener(OnPrimaryClipChangedListener listener) {
         super.removePrimaryClipChangedListener(listener);
         synchronized (mPrimaryClipChangedListeners) {
-            if (mPrimaryClipChangedListeners.size() == 0) {
-                mClipboardManager.removePrimaryClipChangedListener(mOnPrimaryClipChangedListener);
+            if (mPrimaryClipChangedListeners.size() == 0 && mClipboardManager != null) {
+                try {
+                    mClipboardManager.removePrimaryClipChangedListener(mOnPrimaryClipChangedListener);
+                } catch (Throwable ignored) {
+                }
             }
         }
     }
 
     @Override
     public CharSequence getText() {
-        if(mClipboardManager.getPrimaryClip().getItemCount() > 0){
-           ClipData.Item item =mClipboardManager.getPrimaryClip().getItemAt(0);
-            return item.getText();
+        // Null-safe & Android 10-17 background-safe: prevents fatal NPE when getPrimaryClip()
+        // returns null after losing focus or when an anti-copy app clears/replaces the clipboard!
+        if (mClipboardManager == null) {
+            return "";
         }
-        return"";
+        try {
+            if (!mClipboardManager.hasPrimaryClip()) {
+                return "";
+            }
+            ClipData clip = mClipboardManager.getPrimaryClip();
+            if (clip == null || clip.getItemCount() <= 0) {
+                return "";
+            }
+            ClipData.Item item = clip.getItemAt(0);
+            if (item == null) {
+                return "";
+            }
+            CharSequence txt = item.getText();
+            return txt != null ? txt : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
     }
 }

@@ -62,6 +62,28 @@ public class CopyActivity extends BaseActivity {
     public static final String EXTRA_BG_IMAGE_PATH = "bg_image_path";
     public static final String EXTRA_BG_WIDTH = "bg_width";
     public static final String EXTRA_BG_HEIGHT = "bg_height";
+    public static final String EXTRA_NODE_BRIDGE_TOKEN = "node_bridge_token";
+
+    // In-process handoff cache eliminates Android's 1 MB Intent Parcelable TransactionTooLargeException!
+    private static final java.util.concurrent.atomic.AtomicInteger sBridgeSeq = new java.util.concurrent.atomic.AtomicInteger(1);
+    private static volatile int sBridgeToken = 0;
+    private static volatile ArrayList<CopyNode> sBridgeNodes = null;
+
+    public static int stashNodesForIntent(ArrayList<CopyNode> nodes) {
+        int token = sBridgeSeq.incrementAndGet();
+        sBridgeNodes = nodes != null ? new ArrayList<>(nodes) : null;
+        sBridgeToken = token;
+        return token;
+    }
+
+    private static ArrayList<CopyNode> takeStashedNodes(int token) {
+        if (token != 0 && token == sBridgeToken && sBridgeNodes != null) {
+            ArrayList<CopyNode> out = sBridgeNodes;
+            sBridgeNodes = null;
+            return out;
+        }
+        return null;
+    }
 
     private FrameLayout mRootOverlay;
     private FrameLayout mNodesContainer;
@@ -102,6 +124,16 @@ public class CopyActivity extends BaseActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        try {
+            initCopyOverlay();
+        } catch (Throwable e) {
+            e.printStackTrace();
+            ToastUtil.show("全局复制初始化异常，请重试");
+            finish();
+        }
+    }
+
+    private void initCopyOverlay() {
         // True full-bleed Edge-to-Edge across display cutout so overlay coordinate (0, 0) == physical screen (0, 0)
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         getWindow().setStatusBarColor(Color.TRANSPARENT);
@@ -138,7 +170,14 @@ public class CopyActivity extends BaseActivity {
         mBgImagePath = extras.getString(EXTRA_BG_IMAGE_PATH, "");
         mBgRefWidth = extras.getInt(EXTRA_BG_WIDTH, mScreenWidth);
         mBgRefHeight = extras.getInt(EXTRA_BG_HEIGHT, mScreenHeight);
-        ArrayList<CopyNode> incoming = extras.getParcelableArrayList("copy_nodes");
+        int bridgeToken = extras.getInt(EXTRA_NODE_BRIDGE_TOKEN, 0);
+        ArrayList<CopyNode> incoming = takeStashedNodes(bridgeToken);
+        if (incoming == null || incoming.isEmpty()) {
+            try {
+                incoming = extras.getParcelableArrayList("copy_nodes");
+            } catch (Throwable ignored) {
+            }
+        }
         if (incoming == null || incoming.isEmpty()) {
             ToastUtil.show(R.string.error_in_copy);
             finish();
@@ -661,20 +700,35 @@ public class CopyActivity extends BaseActivity {
     }
 
     private void copySelectionDirectly(String overrideText) {
-        String text = overrideText != null ? overrideText : getSelectedText();
-        if (TextUtils.isEmpty(text) || text.trim().isEmpty()) {
-            ToastUtil.show("请先点击选择文字框");
-            return;
+        try {
+            String text = overrideText != null ? overrideText : getSelectedText();
+            if (TextUtils.isEmpty(text) || text.trim().isEmpty()) {
+                ToastUtil.show("请先点击选择文字框");
+                return;
+            }
+            TextVaultManager vault = TextVaultManager.getInstance(this);
+            vault.addEntry(mSourcePackage, "全局复制提取", text, "全局复制");
+            // Arm Anti-Clipboard-Hijack Shield so anti-copy apps can't replace our clipboard!
+            vault.armClipboardGuard(text, mSourcePackage);
+
+            Intent setClipBroadcast = new Intent(ConstantUtil.BROADCAST_SET_TO_CLIPBOARD);
+            setClipBroadcast.putExtra(ConstantUtil.BROADCAST_SET_TO_CLIPBOARD_MSG, text);
+            setClipBroadcast.setPackage(getPackageName());
+            sendBroadcast(setClipBroadcast);
+
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("WanNengFenCi", text));
+                }
+            } catch (Throwable ignored) {
+            }
+            ToastUtil.show("已复制并存入历史（" + text.length() + " 字，防替换盾已护航）");
+            finish();
+        } catch (Throwable e) {
+            ToastUtil.show("复制异常: " + e.getMessage());
+            finish();
         }
-        TextVaultManager vault = TextVaultManager.getInstance(this);
-        vault.addEntry(mSourcePackage, "全局复制提取", text, "全局复制");
-        vault.markSelfClipboardWrite(text);
-        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText("BigBangCopy", text));
-        }
-        ToastUtil.show("已复制并存入历史（" + text.length() + " 字）");
-        finish();
     }
 
     private void showSelectedTextEditor() {

@@ -556,9 +556,9 @@ public class ArcTipViewController implements View.OnTouchListener {
             case 3: // 静默离线 PP-OCRv6_medium -> 自动保存历史 + 立即打开炸词
                 triggerSilentOfflineOcr();
                 break;
-            case 4: // 增强版全局复制（延迟 120ms 等悬浮菜单彻底收起，确保精准抓取微信等底层 App！）
+            case 4: // 增强版全局复制（延迟 180ms 等悬浮菜单彻底收起并交还焦点，确保精准抓取文字节点！）
                 UrlCountUtil.onEvent(UrlCountUtil.CLICK_TIPVIEW_COPY);
-                mainHandler.postDelayed(this::triggerUniversalCopySmart, 120);
+                mainHandler.postDelayed(this::triggerUniversalCopySmart, 180);
                 break;
             case 5: // 总开关
                 UrlCountUtil.onEvent(UrlCountUtil.CLICK_TIPVIEW_SWITCH);
@@ -665,8 +665,13 @@ public class ArcTipViewController implements View.OnTouchListener {
             // 3) Only fall back to PP-OCRv6 visual boxes when the target app truly exposes no text nodes!
             mBgExecutor.execute(() -> {
                 ShizukuBridge.enableAccessibilityViaShizuku(mContext);
-                for (int i = 0; i < 7; i++) {
+                // Wait up to 2.0s for Android 15-17 AccessibilityManagerService to finish re-binding!
+                for (int i = 0; i < 20; i++) {
                     if (BigBangMonitorService.isServiceRunning()) {
+                        try {
+                            Thread.sleep(180); // let configureServiceInfo settle
+                        } catch (InterruptedException ignored) {
+                        }
                         Intent copyIntent = new Intent(ConstantUtil.UNIVERSAL_COPY_BROADCAST);
                         copyIntent.setPackage(mContext.getPackageName());
                         mContext.sendBroadcast(copyIntent);
@@ -677,21 +682,23 @@ public class ArcTipViewController implements View.OnTouchListener {
                     } catch (InterruptedException ignored) {
                     }
                 }
-                // Try real UI node extraction via Shizuku before falling back to OCR
-                try {
-                    ArrayList<CopyNode> xmlNodes = ShizukuBridge.dumpUiNodes();
-                    if (xmlNodes != null && xmlNodes.size() >= 3) {
-                        mainHandler.post(() -> {
-                            Intent intent = new Intent(mContext, CopyActivity.class);
-                            intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                            intent.putParcelableArrayListExtra("copy_nodes", xmlNodes);
-                            intent.putExtra("source_package", "shizuku_ui");
-                            intent.putExtra(CopyActivity.EXTRA_IS_OCR_MODE, false);
-                            mContext.startActivity(intent);
-                        });
-                        return;
+                // Only run Shizuku uiautomator if AccessibilityService is genuinely still NOT running!
+                if (!BigBangMonitorService.isServiceRunning()) {
+                    try {
+                        ArrayList<CopyNode> xmlNodes = ShizukuBridge.dumpUiNodes();
+                        if (xmlNodes != null && xmlNodes.size() >= 3) {
+                            mainHandler.post(() -> {
+                                Intent intent = new Intent(mContext, CopyActivity.class);
+                                intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                intent.putExtra(CopyActivity.EXTRA_NODE_BRIDGE_TOKEN, CopyActivity.stashNodesForIntent(xmlNodes));
+                                intent.putExtra("source_package", "shizuku_ui");
+                                intent.putExtra(CopyActivity.EXTRA_IS_OCR_MODE, false);
+                                mContext.startActivity(intent);
+                            });
+                            return;
+                        }
+                    } catch (Throwable ignored) {
                     }
-                } catch (Throwable ignored) {
                 }
                 runShizukuOcrBoxesCopy();
             });
@@ -737,7 +744,7 @@ public class ArcTipViewController implements View.OnTouchListener {
                     bmp.recycle();
                     Intent intent = new Intent(mContext, CopyActivity.class);
                     intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    intent.putParcelableArrayListExtra("copy_nodes", nodes);
+                    intent.putExtra(CopyActivity.EXTRA_NODE_BRIDGE_TOKEN, CopyActivity.stashNodesForIntent(nodes));
                     intent.putExtra("source_package", "ocr_visual");
                     intent.putExtra(CopyActivity.EXTRA_IS_OCR_MODE, true);
                     intent.putExtra(CopyActivity.EXTRA_BG_IMAGE_PATH, outFile.getAbsolutePath());
@@ -967,11 +974,12 @@ public class ArcTipViewController implements View.OnTouchListener {
     }
 
     public void showTipViewForStartActivity(Intent intent) {
+        // NEVER hijack or delete the user's persistent edge floating ball!
+        boolean persistentBallOn = SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false);
         boolean floatTrigger = SPHelper.getBoolean(ConstantUtil.USE_FLOAT_VIEW_TRIGGER, true);
-        if (!floatTrigger) {
-            try {
-                mContext.startActivity(intent);
-            } catch (Throwable ignored) {
+        if (!floatTrigger || persistentBallOn || mIsCollecting) {
+            if (!mIsCollecting) {
+                BigBangMonitorService.launchActivitySafe(intent);
             }
             return;
         }

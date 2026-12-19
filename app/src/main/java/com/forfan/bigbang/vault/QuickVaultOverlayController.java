@@ -682,10 +682,10 @@ public class QuickVaultOverlayController {
             dismissDeferred();
             return;
         }
-        // Save the segmented selection to History
+        // Save the segmented selection to History & arm Anti-Hijack Shield
         TextVaultManager vault = TextVaultManager.getInstance(mAppContext);
         vault.addEntry(mSourcePackage, "炸词复制", chosen, "炸词复制");
-        vault.markSelfClipboardWrite(chosen);
+        vault.armClipboardGuard(chosen, mSourcePackage);
 
         if (pasteIntoInput) {
             triggerPasteText(chosen);

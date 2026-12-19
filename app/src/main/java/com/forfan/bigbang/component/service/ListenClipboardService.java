@@ -27,6 +27,8 @@ import com.forfan.bigbang.vault.TextVaultManager;
 import com.shang.commonjar.contentProvider.Global;
 import com.shang.commonjar.contentProvider.SPHelper;
 
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -42,6 +44,11 @@ public final class ListenClipboardService extends Service {
     private boolean monitorClipborad = true;
     private boolean showFloatView = true;
     private boolean isForegroundShow = false;
+    private final ExecutorService mClipSyncExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "BigBang-ListenClip-IO");
+        t.setPriority(Thread.MIN_PRIORITY);
+        return t;
+    });
 
     private ClipboardManagerCompat.OnPrimaryClipChangedListener mOnPrimaryClipChangedListener =
             this::performClipboardCheck;
@@ -124,20 +131,37 @@ public final class ListenClipboardService extends Service {
     }
 
     private void performClipboardCheck() {
-        if (TextVaultManager.isClipboardCaptureEnabled()) {
+        try {
             final Context appCtx = getApplicationContext();
-            new Thread(() -> TextVaultManager.getInstance(appCtx).capturePrimaryClip(appCtx, ""),
-                    "BigBang-ClipSync").start();
+            final TextVaultManager vault = TextVaultManager.getInstance(appCtx);
+            if (TextVaultManager.isClipboardCaptureEnabled()) {
+                mClipSyncExecutor.execute(() -> {
+                    try {
+                        vault.capturePrimaryClip(appCtx, "");
+                    } catch (Throwable ignored) {
+                    }
+                });
+            }
+            // Do NOT pop BigBang or hijack floating ball during our own copy or anti-copy hijack window!
+            if (vault.isClipboardGuardSuppressing()) {
+                return;
+            }
+            CharSequence content = mClipboardWatcher != null ? mClipboardWatcher.getText() : null;
+            if (TextUtils.isEmpty(content)) {
+                return;
+            }
+            showContent(content);
+        } catch (Throwable ignored) {
         }
-        CharSequence content = mClipboardWatcher.getText();
-        if (TextUtils.isEmpty(content)) {
-            return;
-        }
-        showContent(content);
     }
 
     private void showContent(CharSequence contentc) {
         if (!monitorClipborad || contentc == null || !isRun) {
+            return;
+        }
+        // When persistent floating ball is active, copied text is silently archived into History
+        // without hijacking the floating ball or interrupting the user with a popup!
+        if (SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
             return;
         }
         boolean isValidString = true;

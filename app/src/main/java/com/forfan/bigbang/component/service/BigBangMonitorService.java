@@ -440,6 +440,23 @@ public class BigBangMonitorService extends AccessibilityService {
                         ArcTipViewController.getInstance().show();
                     }
                 }
+                // 🛡️ Anti-Clipboard-Hijack Shield: if user just copied from an anti-copy app that
+                // secretly overwrote the clipboard with fake text, restore the REAL text on app switch!
+                final String switchedPkg = newPkg;
+                if (!TextUtils.isEmpty(switchedPkg)
+                        && !getPackageName().equals(switchedPkg)
+                        && !"com.android.systemui".equals(switchedPkg)) {
+                    handler.postDelayed(() -> mClipboardIoExecutor.execute(() -> {
+                        try {
+                            String restored = TextVaultManager.getInstance(BigBangMonitorService.this)
+                                    .tryRestoreGuardedClipboardOnAppSwitch(BigBangMonitorService.this, switchedPkg);
+                            if (!TextUtils.isEmpty(restored)) {
+                                handler.post(() -> ToastUtil.show("🛡️ 已击破后台替换，已自动恢复真实复制内容（" + restored.length() + " 字）"));
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }), 180);
+                }
             }
             if (isRun) {
                 syncImeQuickPillState();
@@ -1682,6 +1699,7 @@ public class BigBangMonitorService extends AccessibilityService {
         String packageName;
         ArrayList<CopyNode> nodes;
         List<String> texts;
+        boolean sawAnyAppWindow;
     }
 
     private CaptureSnapshot captureDeepScreenTexts() {
@@ -1696,37 +1714,40 @@ public class BigBangMonitorService extends AccessibilityService {
         ArrayList<CopyNode> allNodes = new ArrayList<>();
         Set<String> seenKeys = new HashSet<>();
         String detectedPkg = "";
+        boolean sawAnyAppWindow = false;
 
-        // 1. Inspect getRootInActiveWindow() first (most reliable for focused apps like WeChat)
+        // 1. Inspect getRootInActiveWindow() first (most reliable for focused apps)
         try {
             AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
             if (activeRoot != null) {
                 String pkg = activeRoot.getPackageName() == null ? "" : activeRoot.getPackageName().toString();
                 if (!getPackageName().equals(pkg) && !"com.android.systemui".equals(pkg)) {
                     detectedPkg = pkg;
-                    traverseNodeDeep(AccessibilityNodeInfoCompat.wrap(activeRoot), width, height, allNodes, seenKeys);
+                    sawAnyAppWindow = true;
+                    traverseNodeDeep(AccessibilityNodeInfoCompat.wrap(activeRoot), width, height, allNodes, seenKeys, 0);
                 }
             }
         } catch (Throwable ignored) {
         }
 
-        // 2. Also inspect all non-BigBang, non-SystemUI application windows (multi-window, popups, WeChat overlays)
+        // 2. Also inspect all non-BigBang, non-SystemUI, non-IME windows (dialogs, overlays, multi-window)
         try {
             List<AccessibilityWindowInfo> windows = getWindows();
             if (windows != null && !windows.isEmpty()) {
                 for (AccessibilityWindowInfo win : windows) {
                     if (win == null) continue;
                     int winType = win.getType();
-                    if (winType != AccessibilityWindowInfo.TYPE_APPLICATION
-                            && winType != AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER) {
+                    if (winType == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+                            || winType == AccessibilityWindowInfo.TYPE_SYSTEM) {
                         continue;
                     }
                     AccessibilityNodeInfo root = win.getRoot();
                     if (root == null) continue;
                     String pkg = root.getPackageName() == null ? "" : root.getPackageName().toString();
                     if (getPackageName().equals(pkg) || "com.android.systemui".equals(pkg)) continue;
+                    sawAnyAppWindow = true;
                     if (TextUtils.isEmpty(detectedPkg)) detectedPkg = pkg;
-                    traverseNodeDeep(AccessibilityNodeInfoCompat.wrap(root), width, height, allNodes, seenKeys);
+                    traverseNodeDeep(AccessibilityNodeInfoCompat.wrap(root), width, height, allNodes, seenKeys, 0);
                 }
             }
         } catch (Throwable ignored) {
@@ -1754,6 +1775,7 @@ public class BigBangMonitorService extends AccessibilityService {
         snap.packageName = detectedPkg;
         snap.nodes = allNodes;
         snap.texts = new ArrayList<>(orderedTexts);
+        snap.sawAnyAppWindow = sawAnyAppWindow;
         return snap;
     }
 
@@ -1762,37 +1784,41 @@ public class BigBangMonitorService extends AccessibilityService {
             int width,
             int height,
             List<CopyNode> outNodes,
-            Set<String> seenKeys) {
-        if (nodeInfo == null || nodeInfo.unwrap() == null) return;
+            Set<String> seenKeys,
+            int depth) {
+        if (nodeInfo == null || nodeInfo.unwrap() == null || depth > 64 || outNodes.size() >= 1500) return;
 
-        // Note: Do NOT call nodeInfo.refresh() recursively — on Android 15-17 WeChat virtual/custom
-        // views return false or clear text on refresh().
-        String content = null;
-        CharSequence t = nodeInfo.getText();
-        CharSequence d = nodeInfo.getContentDescription();
-        if (t != null && !TextUtils.isEmpty(t.toString().trim())) {
-            content = t.toString().trim();
-        } else if (d != null && !TextUtils.isEmpty(d.toString().trim())) {
-            content = d.toString().trim();
-        }
+        try {
+            // Note: Do NOT call nodeInfo.refresh() recursively — on Android 15-17 custom
+            // views return false or clear text on refresh().
+            String content = null;
+            CharSequence t = nodeInfo.getText();
+            CharSequence d = nodeInfo.getContentDescription();
+            if (t != null && !TextUtils.isEmpty(t.toString().trim())) {
+                content = t.toString().trim();
+            } else if (d != null && !TextUtils.isEmpty(d.toString().trim())) {
+                content = d.toString().trim();
+            }
 
-        if (!TextUtils.isEmpty(content)) {
-            Rect outBounds = new Rect();
-            nodeInfo.getBoundsInScreen(outBounds);
-            if (checkBound(outBounds, width, height) && outBounds.width() > 4 && outBounds.height() > 4) {
-                String key = outBounds.left + "," + outBounds.top + "," + outBounds.right + "," + outBounds.bottom + "|" + content;
-                if (seenKeys.add(key)) {
-                    outNodes.add(new CopyNode(outBounds, content));
+            if (!TextUtils.isEmpty(content)) {
+                Rect outBounds = new Rect();
+                nodeInfo.getBoundsInScreen(outBounds);
+                if (checkBound(outBounds, width, height) && outBounds.width() > 4 && outBounds.height() > 4) {
+                    String key = outBounds.left + "," + outBounds.top + "," + outBounds.right + "," + outBounds.bottom + "|" + content;
+                    if (seenKeys.add(key)) {
+                        outNodes.add(new CopyNode(outBounds, content));
+                    }
                 }
             }
-        }
 
-        int childCount = nodeInfo.getChildCount();
-        for (int i = 0; i < childCount; ++i) {
-            AccessibilityNodeInfoCompat child = nodeInfo.getChild(i);
-            if (child != null) {
-                traverseNodeDeep(child, width, height, outNodes, seenKeys);
+            int childCount = nodeInfo.getChildCount();
+            for (int i = 0; i < childCount; ++i) {
+                AccessibilityNodeInfoCompat child = nodeInfo.getChild(i);
+                if (child != null) {
+                    traverseNodeDeep(child, width, height, outNodes, seenKeys, depth + 1);
+                }
             }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -1907,6 +1933,7 @@ public class BigBangMonitorService extends AccessibilityService {
     }
 
     private int retryTimes = 0;
+    private boolean mZombieRebindAttempted = false;
 
     /**
      * Detects apps that actively blank/obfuscate Accessibility text nodes (e.g., WeChat Android 8.0.52+
@@ -1951,18 +1978,30 @@ public class BigBangMonitorService extends AccessibilityService {
         CaptureSnapshot snap = captureDeepScreenTexts();
 
         if (isLikelyShieldedOrEmpty(snap)) {
-            if (retryTimes < 1) {
+            boolean isWeChat = "com.tencent.mm".equals(mCurrentPackage)
+                    || (snap != null && "com.tencent.mm".equals(snap.packageName));
+            int maxRetries = isWeChat ? 1 : 3;
+            if (retryTimes < maxRetries) {
                 ++retryTimes;
-                handler.postDelayed(this::UniversalCopy, 120);
+                handler.postDelayed(this::UniversalCopy, 140);
                 return;
             }
             retryTimes = 0;
+            // Detect Android 17 zombie Accessibility binder (zero windows visible after restart) and self-heal once!
+            if ((snap == null || !snap.sawAnyAppWindow) && !mZombieRebindAttempted && ShizukuBridge.isPermissionGranted()) {
+                mZombieRebindAttempted = true;
+                configureServiceInfo(false);
+                handler.postDelayed(this::UniversalCopy, 260);
+                return;
+            }
+            mZombieRebindAttempted = false;
             // NEVER run uiautomator dump here (conflicts with AccessibilityService on Android 15-17)!
             // Go straight to visual PP-OCRv6_medium bounding boxes — immune to WeChat 8.0.52+ obfuscation!
             runUniversalCopyOcrBoxesFallback();
             return;
         }
         retryTimes = 0;
+        mZombieRebindAttempted = false;
         launchCopyActivity(snap.nodes, snap.packageName, false, null, 0, 0);
     }
 
@@ -1976,7 +2015,9 @@ public class BigBangMonitorService extends AccessibilityService {
             try {
                 Intent intent = new Intent(BigBangMonitorService.this, CopyActivity.class);
                 intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                intent.putParcelableArrayListExtra("copy_nodes", nodes);
+                // In-process node bridge prevents Android 1MB Binder TransactionTooLargeException on huge screens!
+                int token = CopyActivity.stashNodesForIntent(nodes);
+                intent.putExtra(CopyActivity.EXTRA_NODE_BRIDGE_TOKEN, token);
                 intent.putExtra("source_package", sourcePackage == null ? "" : sourcePackage);
                 intent.putExtra(CopyActivity.EXTRA_IS_OCR_MODE, isOcrMode);
                 if (!TextUtils.isEmpty(bgImagePath)) {

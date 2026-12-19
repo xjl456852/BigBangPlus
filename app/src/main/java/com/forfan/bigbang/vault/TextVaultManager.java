@@ -190,6 +190,13 @@ public class TextVaultManager {
     private volatile String mLastSelfWriteFp = "";
     private volatile long mLastSelfWriteElapsedMs = 0L;
 
+    // Anti-Clipboard-Hijack Shield (defeats anti-copy apps that overwrite clipboard in background!)
+    private volatile String mGuardedRealText = "";
+    private volatile String mGuardedRealFp = "";
+    private volatile String mGuardedSourcePkg = "";
+    private volatile long mGuardedArmedElapsedMs = 0L;
+    private volatile boolean mGuardedHijackDetected = false;
+
     // Active continuous scroll-collection session state (ordered list + O(1) dedup set)
     private final List<String> mSessionLines = new ArrayList<>();
     private final List<String> mSessionFpList = new ArrayList<>();
@@ -279,6 +286,99 @@ public class TextVaultManager {
     public void markSelfClipboardWrite(String content) {
         mLastSelfWriteFp = TextUtils.isEmpty(content) ? "__MEDIA__" : fingerprint(content);
         mLastSelfWriteElapsedMs = SystemClock.elapsedRealtime();
+    }
+
+    /**
+     * Arms the Anti-Clipboard-Hijack Shield whenever the user intentionally copies real text via
+     * Global Copy / BigBang / Quick History. If the target anti-copy app overwrites the clipboard
+     * with fake decoy text in the background, we block the decoy from polluting History and
+     * automatically restore the real text the instant the user switches to another app!
+     */
+    public void armClipboardGuard(String realText, String sourcePackage) {
+        if (TextUtils.isEmpty(realText)) return;
+        String trimmed = realText.trim();
+        if (trimmed.isEmpty()) return;
+        mGuardedRealText = trimmed;
+        mGuardedRealFp = fingerprint(trimmed);
+        mGuardedSourcePkg = sourcePackage == null ? "" : sourcePackage;
+        mGuardedArmedElapsedMs = SystemClock.elapsedRealtime();
+        mGuardedHijackDetected = false;
+        markSelfClipboardWrite(trimmed);
+    }
+
+    public boolean isClipboardGuardSuppressing() {
+        long now = SystemClock.elapsedRealtime();
+        if ((now - mLastSelfWriteElapsedMs) < 2200L) {
+            return true;
+        }
+        return !TextUtils.isEmpty(mGuardedRealFp) && (now - mGuardedArmedElapsedMs) < 4500L;
+    }
+
+    /**
+     * Called when foreground app switches away from the anti-copy source app.
+     * Restores the user's real copied text to the system clipboard if it was hijacked/cleared!
+     */
+    public String tryRestoreGuardedClipboardOnAppSwitch(Context context, String newForegroundPkg) {
+        if (context == null || TextUtils.isEmpty(mGuardedRealText)) return null;
+        if (TextUtils.isEmpty(newForegroundPkg)
+                || context.getPackageName().equals(newForegroundPkg)
+                || "com.android.systemui".equals(newForegroundPkg)) {
+            return null;
+        }
+        long elapsed = SystemClock.elapsedRealtime() - mGuardedArmedElapsedMs;
+        if (elapsed > 90_000L) {
+            disarmClipboardGuard();
+            return null;
+        }
+        // Still inside the anti-copy source app — wait until the user switches out!
+        if (!TextUtils.isEmpty(mGuardedSourcePkg) && newForegroundPkg.equals(mGuardedSourcePkg)) {
+            return null;
+        }
+
+        boolean needsRestore = mGuardedHijackDetected;
+        if (!needsRestore) {
+            try {
+                ClipboardManager cm = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null && cm.hasPrimaryClip()) {
+                    ClipData clip = cm.getPrimaryClip();
+                    if (clip != null && clip.getItemCount() > 0 && clip.getItemAt(0) != null) {
+                        CharSequence cur = clip.getItemAt(0).getText();
+                        if (cur == null || !mGuardedRealFp.equals(fingerprint(cur.toString().trim()))) {
+                            needsRestore = true;
+                        }
+                    } else {
+                        needsRestore = true;
+                    }
+                } else {
+                    needsRestore = true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        String realText = mGuardedRealText;
+        disarmClipboardGuard();
+        if (!needsRestore) {
+            return null;
+        }
+        try {
+            markSelfClipboardWrite(realText);
+            ClipboardManager cm = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("WanNengFenCiProtected", realText));
+                return realText;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private void disarmClipboardGuard() {
+        mGuardedRealText = "";
+        mGuardedRealFp = "";
+        mGuardedSourcePkg = "";
+        mGuardedArmedElapsedMs = 0L;
+        mGuardedHijackDetected = false;
     }
 
     private File getVaultDir() {
@@ -598,10 +698,22 @@ public class TextVaultManager {
             if (text.isEmpty() || isNoiseLine(text)) {
                 return null;
             }
-            // Ignore self-writes performed during Quick Paste within 1.8s
-            if (fingerprint(text).equals(mLastSelfWriteFp)
-                    && (SystemClock.elapsedRealtime() - mLastSelfWriteElapsedMs) < 1800L) {
+            String incomingFp = fingerprint(text);
+            long nowElapsed = SystemClock.elapsedRealtime();
+            // Ignore self-writes performed during Quick Paste / Global Copy within 2.0s
+            if (incomingFp.equals(mLastSelfWriteFp) && (nowElapsed - mLastSelfWriteElapsedMs) < 2000L) {
                 return null;
+            }
+            // Anti-Clipboard-Hijack Shield: if an anti-copy app overwrites clipboard right after our copy,
+            // mark hijack detected and refuse to pollute History with its decoy replacement text!
+            if (!TextUtils.isEmpty(mGuardedRealFp) && (nowElapsed - mGuardedArmedElapsedMs) < 5500L) {
+                boolean sameOrUnknownPkg = TextUtils.isEmpty(sourcePackage)
+                        || TextUtils.isEmpty(mGuardedSourcePkg)
+                        || sourcePackage.equals(mGuardedSourcePkg);
+                if (sameOrUnknownPkg && !incomingFp.equals(mGuardedRealFp)) {
+                    mGuardedHijackDetected = true;
+                    return null;
+                }
             }
             return addEntry(sourcePackage, "剪贴板复制", text, "剪贴板复制");
         } catch (Throwable ignored) {

@@ -6,72 +6,80 @@ import android.content.Context;
 import android.os.Build;
 
 /**
- * Created by hcc on 2016/10/3 19:01
- * 100332338@qq.com
- * <p>
- * 复制剪贴工具类
+ * Crash-proof Android Clipboard utility (Android 10-17 safe).
  */
 public class ClipboardUtils {
 
     private static ClipboardManager mClipboardManager;
     private static ClipboardManager mNewCliboardManager;
 
-
     private static boolean isNew() {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.HONEYCOMB;
     }
 
     private static void instance(Context context) {
+        if (context == null) return;
+        Context app = context.getApplicationContext();
         if (isNew()) {
-            if (mNewCliboardManager == null)
-                mNewCliboardManager = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (mNewCliboardManager == null) {
+                mNewCliboardManager = (ClipboardManager) app.getSystemService(Context.CLIPBOARD_SERVICE);
+            }
         } else {
-            if (mClipboardManager == null)
-                mClipboardManager = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (mClipboardManager == null) {
+                mClipboardManager = (ClipboardManager) app.getSystemService(Context.CLIPBOARD_SERVICE);
+            }
         }
     }
 
-    /**
-     * 为剪切板设置内容
-     *
-     * @param context
-     * @param text
-     */
     public static void setText(Context context, CharSequence text) {
-        if (isNew()) {
-            instance(context);
-            ClipData clip = ClipData.newPlainText("simple text", text);
-            mNewCliboardManager.setPrimaryClip(clip);
-        } else {
-            instance(context);
-            mClipboardManager.setText(text);
+        if (context == null || text == null) return;
+        try {
+            if (isNew()) {
+                instance(context);
+                if (mNewCliboardManager != null) {
+                    ClipData clip = ClipData.newPlainText("WanNengFenCi", text);
+                    mNewCliboardManager.setPrimaryClip(clip);
+                }
+            } else {
+                instance(context);
+                if (mClipboardManager != null) {
+                    mClipboardManager.setText(text);
+                }
+            }
+        } catch (Throwable ignored) {
         }
     }
 
-    /**
-     * 获取剪切板的内容
-     *
-     * @param context
-     * @return
-     */
     public static CharSequence getText(Context context) {
         StringBuilder sb = new StringBuilder();
-        if (isNew()) {
-            instance(context);
-            if (!mNewCliboardManager.hasPrimaryClip()) {
-                return sb.toString();
-            } else {
-                ClipData clipData = (mNewCliboardManager).getPrimaryClip();
+        if (context == null) return "";
+        try {
+            if (isNew()) {
+                instance(context);
+                if (mNewCliboardManager == null || !mNewCliboardManager.hasPrimaryClip()) {
+                    return "";
+                }
+                ClipData clipData = mNewCliboardManager.getPrimaryClip();
+                if (clipData == null) {
+                    return "";
+                }
                 int count = clipData.getItemCount();
                 for (int i = 0; i < count; ++i) {
                     ClipData.Item item = clipData.getItemAt(i);
-                    CharSequence str = item.coerceToText(context);
-                    sb.append(str);
+                    if (item != null) {
+                        CharSequence str = item.coerceToText(context);
+                        if (str != null) {
+                            sb.append(str);
+                        }
+                    }
+                }
+            } else {
+                instance(context);
+                if (mClipboardManager != null && mClipboardManager.getText() != null) {
+                    sb.append(mClipboardManager.getText());
                 }
             }
-        } else {
-            instance(context);
-            sb.append(mClipboardManager.getText());
+        } catch (Throwable ignored) {
         }
         return sb.toString();
     }
