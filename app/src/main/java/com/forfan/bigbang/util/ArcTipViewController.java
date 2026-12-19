@@ -664,10 +664,44 @@ public class ArcTipViewController implements View.OnTouchListener {
             copyIntent.setPackage(mContext.getPackageName());
             mContext.sendBroadcast(copyIntent);
         } else if (ShizukuBridge.isPermissionGranted()) {
-            // Accessibility service not bound yet -> run Shizuku screencap + PP-OCRv6 boxes directly!
-            runShizukuOcrBoxesCopy();
+            // AccessibilityService is not bound yet:
+            // 1) Try to wake/rebind AccessibilityService via Shizuku and wait briefly (up to 700ms)
+            // 2) If still unbound, extract REAL XML text nodes via Shizuku uiautomator (zero conflict when A11y isn't bound!)
+            // 3) Only fall back to PP-OCRv6 visual boxes when the target app truly exposes no text nodes!
+            mBgExecutor.execute(() -> {
+                ShizukuBridge.enableAccessibilityViaShizuku(mContext);
+                for (int i = 0; i < 7; i++) {
+                    if (BigBangMonitorService.isServiceRunning()) {
+                        Intent copyIntent = new Intent(ConstantUtil.UNIVERSAL_COPY_BROADCAST);
+                        copyIntent.setPackage(mContext.getPackageName());
+                        mContext.sendBroadcast(copyIntent);
+                        return;
+                    }
+                    try {
+                        Thread.sleep(100);
+                    } catch (InterruptedException ignored) {
+                    }
+                }
+                // Try real UI node extraction via Shizuku before falling back to OCR
+                try {
+                    ArrayList<CopyNode> xmlNodes = ShizukuBridge.dumpUiNodes();
+                    if (xmlNodes != null && xmlNodes.size() >= 3) {
+                        mainHandler.post(() -> {
+                            Intent intent = new Intent(mContext, CopyActivity.class);
+                            intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            intent.putParcelableArrayListExtra("copy_nodes", xmlNodes);
+                            intent.putExtra("source_package", "shizuku_ui");
+                            intent.putExtra(CopyActivity.EXTRA_IS_OCR_MODE, false);
+                            mContext.startActivity(intent);
+                        });
+                        return;
+                    }
+                } catch (Throwable ignored) {
+                }
+                runShizukuOcrBoxesCopy();
+            });
         } else {
-            ToastUtil.show("请先开启无障碍服务或授权 Shizuku");
+            ToastUtil.show("无障碍服务未运行，请在「历史」中心开启无障碍或授权 Shizuku");
         }
     }
 

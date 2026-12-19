@@ -239,15 +239,39 @@ public final class ShizukuBridge {
                                 + "appops set --uid " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true");
             } catch (Throwable ignored) {
             }
-            // 2. Enable AccessibilityService cleanly
+            // 2. Enable (or force-rebind if already listed but unbound) AccessibilityService cleanly
             String service = pkg + "/" + BigBangMonitorService.class.getCanonicalName();
-            String current = runShellForText("settings get secure enabled_accessibility_services").trim();
-            if ("null".equalsIgnoreCase(current) || TextUtils.isEmpty(current)) {
-                current = service;
-            } else if (!current.contains(service)) {
-                current = current + ":" + service;
+            String rawCurrent = runShellForText("settings get secure enabled_accessibility_services");
+            String current = rawCurrent == null ? "" : rawCurrent.replaceAll("[\\r\\n\\s]+", "");
+            if ("null".equalsIgnoreCase(current)) {
+                current = "";
             }
-            runShellForText("settings put secure enabled_accessibility_services \"" + current + "\" && settings put secure accessibility_enabled 1");
+            List<String> services = new ArrayList<>();
+            if (!TextUtils.isEmpty(current)) {
+                for (String part : current.split(":")) {
+                    String trimmed = part.trim();
+                    if (!trimmed.isEmpty() && !services.contains(trimmed)) {
+                        services.add(trimmed);
+                    }
+                }
+            }
+            boolean alreadyListed = services.contains(service);
+            if (alreadyListed && !BigBangMonitorService.isServiceRunning()) {
+                // Force SettingsProvider change event so Android 13-17 AccessibilityManagerService re-binds immediately!
+                List<String> without = new ArrayList<>(services);
+                without.remove(service);
+                String withoutStr = TextUtils.join(":", without);
+                runShellForText("settings put secure enabled_accessibility_services \"" + withoutStr + "\"");
+                try {
+                    Thread.sleep(260);
+                } catch (InterruptedException ignored) {
+                }
+            }
+            if (!alreadyListed) {
+                services.add(service);
+            }
+            String finalList = TextUtils.join(":", services);
+            runShellForText("settings put secure enabled_accessibility_services \"" + finalList + "\" && settings put secure accessibility_enabled 1");
             return true;
         } catch (Throwable e) {
             e.printStackTrace();

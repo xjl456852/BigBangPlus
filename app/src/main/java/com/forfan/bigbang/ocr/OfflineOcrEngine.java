@@ -28,6 +28,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -171,21 +172,21 @@ public final class OfflineOcrEngine {
                     g.setUseCls(false); // Upright screenshots -> ~2x faster
                     g.setUseRec(true);
                     g.setPrintVerbose(false);
-                    g.setTextScore(0.42f);
+                    g.setTextScore(0.48f);
                     g.setMaxSideLen(MAX_DIMENSION_PX);
                     g.setIntraOpNumThreads(threads);
                     g.setInterOpNumThreads(1);
 
-                    // PP-OCRv6_medium_det tuned for complete full-line phone UI boxes (incl. pale grey subtitles)
+                    // PP-OCRv6_medium_det balanced for crisp phone UI lines while rejecting faint background watermarks
                     OcrConfig.DetConfig det = config.getDet();
                     det.setModelPath(detFile.getAbsolutePath());
                     det.setIntraOpNumThreads(threads);
                     det.setInterOpNumThreads(1);
                     det.setLimitType("max");
                     det.setLimitSideLen(limitSide);
-                    det.setThresh(0.18f);
-                    det.setBoxThresh(0.40f);
-                    det.setUnclipRatio(1.65f);
+                    det.setThresh(0.24f);
+                    det.setBoxThresh(0.46f);
+                    det.setUnclipRatio(1.55f);
                     det.setMaxCandidates(3000);
 
                     // Official PP-OCRv6_medium_rec inference.yml parameters
@@ -227,7 +228,7 @@ public final class OfflineOcrEngine {
                 prepared = prepareBitmap(bitmap, enhanceContrast);
                 ownsPrepared = (prepared != bitmap);
                 OcrResult result = runPaddle(BigBangApp.getInstance(), prepared, startMs);
-                String text = formatPaddleResult(result);
+                String text = formatPaddleResult(result, prepared);
                 if (ownsPrepared && prepared != null && !prepared.isRecycled()) {
                     prepared.recycle();
                 }
@@ -270,8 +271,8 @@ public final class OfflineOcrEngine {
                 float scaleY = (screenH > 0 ? screenH : origH) / (float) Math.max(1, prepH);
 
                 OcrResult result = runPaddle(BigBangApp.getInstance(), prepared, startMs);
-                String fullText = formatPaddleResult(result);
-                ArrayList<CopyNode> nodes = extractScaledNodes(result, scaleX, scaleY);
+                String fullText = formatPaddleResult(result, prepared);
+                ArrayList<CopyNode> nodes = extractScaledNodes(result, prepared, scaleX, scaleY);
 
                 if (ownsPrepared && !prepared.isRecycled()) {
                     prepared.recycle();
@@ -320,7 +321,7 @@ public final class OfflineOcrEngine {
                     decoded = null;
                 }
                 OcrResult result = runPaddle(BigBangApp.getInstance(), prepared, startMs);
-                return formatPaddleResult(result);
+                return formatPaddleResult(result, prepared);
             } finally {
                 if (prepared != null && !prepared.isRecycled()) prepared.recycle();
                 if (decoded != null && !decoded.isRecycled()) decoded.recycle();
@@ -360,7 +361,7 @@ public final class OfflineOcrEngine {
                     decoded = null;
                 }
                 OcrResult result = runPaddle(BigBangApp.getInstance(), prepared, startMs);
-                String text = formatPaddleResult(result);
+                String text = formatPaddleResult(result, prepared);
                 if (prepared != null && !prepared.isRecycled()) prepared.recycle();
                 if (TextUtils.isEmpty(text)) {
                     postError(callback, new IllegalStateException("未识别到文字内容"));
@@ -397,7 +398,7 @@ public final class OfflineOcrEngine {
                         decoded = null;
                     }
                     OcrResult result = runPaddle(context, prepared, startMs);
-                    String text = formatPaddleResult(result);
+                    String text = formatPaddleResult(result, prepared);
                     if (prepared != null && !prepared.isRecycled()) prepared.recycle();
                     if (TextUtils.isEmpty(text)) {
                         postError(callback, new IllegalStateException("未识别到文字内容"));
@@ -419,25 +420,90 @@ public final class OfflineOcrEngine {
         STATS.lastElapsedMs = SystemClock.elapsedRealtime() - startMs;
         STATS.lastDetMs = Math.round(result.getDetTime() * 1000.0);
         STATS.lastRecMs = Math.round(result.getRecTime() * 1000.0);
-        String text = formatPaddleResult(result);
+        String text = formatPaddleResult(result, bitmap);
         STATS.lastCharCount = text.length();
         return result;
     }
 
-    private static ArrayList<CopyNode> extractScaledNodes(OcrResult result, float scaleX, float scaleY) {
+    /**
+     * Rejects diagonal enterprise background watermarks (e.g., 15°-45° tilted employee name/ID tiles)
+     * and ultra-low-contrast faint watermarks while preserving normal UI text & pale grey subtitles.
+     */
+    private static boolean isWatermarkBox(Bitmap prepared, Point[] pts) {
+        if (pts == null || pts.length < 4) return false;
+        // 1. Check longest edge orientation — real UI text on phones is horizontal (<= 9°) or vertical (>= 81°)
+        double bestLenSq = -1.0;
+        double bestDx = 1.0;
+        double bestDy = 0.0;
+        for (int i = 0; i < 4; i++) {
+            Point a = pts[i];
+            Point b = pts[(i + 1) % 4];
+            double dx = b.x - a.x;
+            double dy = b.y - a.y;
+            double lenSq = dx * dx + dy * dy;
+            if (lenSq > bestLenSq) {
+                bestLenSq = lenSq;
+                bestDx = dx;
+                bestDy = dy;
+            }
+        }
+        if (bestLenSq > 225.0) { // Only check tilt on boxes > 15px long
+            double angle = Math.abs(Math.toDegrees(Math.atan2(bestDy, bestDx)));
+            if (angle > 90.0) angle = 180.0 - angle;
+            if (angle > 9.5 && angle < 80.5) {
+                return true;
+            }
+        }
+        // 2. Check pixel luminance contrast inside box — faint watermarks have < 36 contrast,
+        //    whereas real chat bubbles & WeChat grey subtitles have >= 55..240 contrast.
+        if (prepared != null && !prepared.isRecycled()) {
+            int bw = prepared.getWidth();
+            int bh = prepared.getHeight();
+            int x0 = Math.max(0, Math.min(bw - 1, (int) Math.round(leftX(pts))));
+            int y0 = Math.max(0, Math.min(bh - 1, (int) Math.round(topY(pts))));
+            int x1 = Math.max(x0 + 1, Math.min(bw, (int) Math.round(rightX(pts))));
+            int y1 = Math.max(y0 + 1, Math.min(bh, (int) Math.round(bottomY(pts))));
+            int spanX = x1 - x0;
+            int spanY = y1 - y0;
+            if (spanX >= 6 && spanY >= 6) {
+                int cols = 10;
+                int rows = 4;
+                int[] lums = new int[cols * rows];
+                int idx = 0;
+                for (int r = 0; r < rows; r++) {
+                    int py = Math.min(bh - 1, y0 + ((r * 2 + 1) * spanY) / (rows * 2));
+                    for (int c = 0; c < cols; c++) {
+                        int px = Math.min(bw - 1, x0 + ((c * 2 + 1) * spanX) / (cols * 2));
+                        int pixel = prepared.getPixel(px, py);
+                        lums[idx++] = (((pixel >> 16) & 0xFF) * 30 + ((pixel >> 8) & 0xFF) * 59 + (pixel & 0xFF) * 11) / 100;
+                    }
+                }
+                Arrays.sort(lums);
+                // Robust P90 - P10 contrast (immune to single-pixel border noise)
+                int contrast = lums[lums.length - 4] - lums[3];
+                if (contrast < 36) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static ArrayList<CopyNode> extractScaledNodes(OcrResult result, Bitmap prepared, float scaleX, float scaleY) {
         ArrayList<CopyNode> raw = new ArrayList<>();
         if (result == null || result.getRecRes() == null) return raw;
         for (RecResult item : result.getRecRes()) {
             if (item == null || TextUtils.isEmpty(item.getText())) continue;
-            if (item.getConfidence() < 0.40f) continue;
+            if (item.getConfidence() < 0.48f) continue;
             String text = item.getText().trim();
             if (text.isEmpty()) continue;
             Point[] pts = item.getDtBoxes();
             if (pts == null || pts.length == 0) continue;
-            int left = Math.max(0, Math.round((float) leftX(pts) * scaleX) - 4);
-            int top = Math.max(0, Math.round((float) topY(pts) * scaleY) - 3);
-            int right = Math.round((float) rightX(pts) * scaleX) + 4;
-            int bottom = Math.round((float) bottomY(pts) * scaleY) + 3;
+            if (isWatermarkBox(prepared, pts)) continue;
+            int left = Math.max(0, Math.round((float) leftX(pts) * scaleX) - 3);
+            int top = Math.max(0, Math.round((float) topY(pts) * scaleY) - 2);
+            int right = Math.round((float) rightX(pts) * scaleX) + 3;
+            int bottom = Math.round((float) bottomY(pts) * scaleY) + 2;
             if (right > left + 8 && bottom > top + 8) {
                 raw.add(new CopyNode(new Rect(left, top, right, bottom), text));
             }
@@ -474,10 +540,12 @@ public final class OfflineOcrEngine {
             Rect cr = cur.getBound();
             int prevCenterY = (pr.top + pr.bottom) / 2;
             int curCenterY = (cr.top + cr.bottom) / 2;
-            int lineH = Math.max(16, Math.min(pr.height(), cr.height()));
-            boolean sameLine = Math.abs(prevCenterY - curCenterY) <= lineH * 0.52f;
+            int minH = Math.max(14, Math.min(pr.height(), cr.height()));
+            int maxH = Math.max(pr.height(), cr.height());
+            boolean similarHeight = maxH <= minH * 1.45f;
+            boolean sameLine = Math.abs(prevCenterY - curCenterY) <= minH * 0.48f;
             int gap = cr.left - pr.right;
-            if (sameLine && gap >= -lineH && gap <= lineH * 1.85f) {
+            if (sameLine && similarHeight && gap >= -minH * 0.6f && gap <= minH * 1.15f) {
                 Rect combinedRect = new Rect(
                         Math.min(pr.left, cr.left),
                         Math.min(pr.top, cr.top),
@@ -496,13 +564,19 @@ public final class OfflineOcrEngine {
         return merged;
     }
 
-    private static String formatPaddleResult(OcrResult result) {
+    private static String formatPaddleResult(OcrResult result, Bitmap prepared) {
         if (result == null) return "";
         List<RecResult> items = result.getRecRes();
         if (items == null || items.isEmpty()) {
             return result.getStrRes() == null ? "" : result.getStrRes().trim();
         }
-        List<RecResult> sorted = new ArrayList<>(items);
+        List<RecResult> sorted = new ArrayList<>();
+        for (RecResult item : items) {
+            if (item == null || TextUtils.isEmpty(item.getText())) continue;
+            if (item.getConfidence() < 0.48f) continue;
+            if (isWatermarkBox(prepared, item.getDtBoxes())) continue;
+            sorted.add(item);
+        }
         Collections.sort(sorted, (a, b) -> {
             double ya = topY(a.getDtBoxes());
             double yb = topY(b.getDtBoxes());
@@ -516,8 +590,6 @@ public final class OfflineOcrEngine {
         String prevLine = "";
         double prevBottom = -1.0;
         for (RecResult item : sorted) {
-            if (item == null || TextUtils.isEmpty(item.getText())) continue;
-            if (item.getConfidence() < 0.45f) continue;
             String line = item.getText().trim();
             if (line.isEmpty()) continue;
 
