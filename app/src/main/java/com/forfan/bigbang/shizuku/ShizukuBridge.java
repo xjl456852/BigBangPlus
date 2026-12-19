@@ -37,7 +37,61 @@ public final class ShizukuBridge {
     public static final int REQUEST_CODE_SHIZUKU = 9001;
     private static final Pattern BOUNDS_PATTERN = Pattern.compile("\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]");
 
+    // Cached Root (SukiSU / KernelSU / Magisk) detection state
+    private static volatile int sRootState = -1; // -1=unchecked, 0=no root, 1=root granted
+    private static volatile long sLastRootCheckMs = 0L;
+
     private ShizukuBridge() {
+    }
+
+    public static boolean isRootGranted() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (sRootState >= 0 && (now - sLastRootCheckMs) < 30_000L) {
+            return sRootState == 1;
+        }
+        // Never block the Android Main UI thread running 'su -c id'
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            new Thread(ShizukuBridge::checkRootSync, "BigBang-RootProbe").start();
+            return sRootState == 1;
+        }
+        return checkRootSync();
+    }
+
+    public static boolean checkRootSync() {
+        Process p = null;
+        try {
+            p = Runtime.getRuntime().exec(new String[]{"su", "-c", "id"});
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            try (InputStream is = p.getInputStream()) {
+                byte[] buf = new byte[512];
+                int n;
+                while ((n = is.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                }
+            }
+            p.waitFor();
+            String res = out.toString("UTF-8");
+            boolean ok = res.contains("uid=0");
+            sRootState = ok ? 1 : 0;
+            sLastRootCheckMs = android.os.SystemClock.elapsedRealtime();
+            return ok;
+        } catch (Throwable ignored) {
+            sRootState = 0;
+            sLastRootCheckMs = android.os.SystemClock.elapsedRealtime();
+            return false;
+        } finally {
+            if (p != null) {
+                try {
+                    p.destroy();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    public static void invalidateRootCache() {
+        sRootState = -1;
+        sLastRootCheckMs = 0L;
     }
 
     public static boolean isShizukuRunning() {
@@ -48,7 +102,7 @@ public final class ShizukuBridge {
         }
     }
 
-    public static boolean isPermissionGranted() {
+    public static boolean isShizukuOnlyGranted() {
         try {
             if (!Shizuku.pingBinder()) {
                 return false;
@@ -62,7 +116,20 @@ public final class ShizukuBridge {
         }
     }
 
+    public static boolean isPermissionGranted() {
+        if (sRootState == 1) {
+            return true;
+        }
+        if (isShizukuOnlyGranted()) {
+            return true;
+        }
+        return isRootGranted();
+    }
+
     public static void requestPermission() {
+        if (checkRootSync()) {
+            return;
+        }
         try {
             if (Shizuku.pingBinder() && !Shizuku.isPreV11()) {
                 Shizuku.requestPermission(REQUEST_CODE_SHIZUKU);
@@ -73,13 +140,21 @@ public final class ShizukuBridge {
     }
 
     public static String getStatusText() {
-        if (!isShizukuRunning()) {
-            return "未启动（请在 Shizuku 中启动服务）";
+        boolean root = isRootGranted();
+        boolean shizuku = isShizukuOnlyGranted();
+        if (root && shizuku) {
+            return "Root (UID=0) + Shizuku 双满血";
         }
-        if (!isPermissionGranted()) {
-            return "已运行，待授权";
+        if (root) {
+            return "Root 已授权（UID=0 · SukiSU/Magisk 满血）";
         }
-        return "已连接并授权（UID=" + safeGetUid() + "）";
+        if (shizuku) {
+            return "Shizuku 已授权（UID=" + safeGetUid() + "）";
+        }
+        if (isShizukuRunning()) {
+            return "Shizuku 运行中，待授权（或授予 Root）";
+        }
+        return "待授权（支持 Root su 或 Shizuku）";
     }
 
     private static int safeGetUid() {
@@ -98,8 +173,31 @@ public final class ShizukuBridge {
     }
 
     public static String runShellForText(String shellCommand) throws Exception {
-        if (!isPermissionGranted()) {
-            throw new IllegalStateException("Shizuku 未授权");
+        if (isRootGranted()) {
+            Process process = null;
+            try {
+                process = Runtime.getRuntime().exec(new String[]{"su", "-c", shellCommand});
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                try (InputStream is = process.getInputStream()) {
+                    byte[] buf = new byte[8192];
+                    int len;
+                    while ((len = is.read(buf)) != -1) {
+                        out.write(buf, 0, len);
+                    }
+                }
+                process.waitFor();
+                return out.toString("UTF-8");
+            } finally {
+                if (process != null) {
+                    try {
+                        process.destroy();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+        if (!isShizukuOnlyGranted()) {
+            throw new IllegalStateException("Root 与 Shizuku 均未授权");
         }
         Process process = execShizukuCommand(new String[]{"sh", "-c", shellCommand});
         ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -120,7 +218,12 @@ public final class ShizukuBridge {
         }
         Process process = null;
         try {
-            process = execShizukuCommand(new String[]{"sh", "-c", "screencap -p 2>/dev/null"});
+            if (isRootGranted()) {
+                // Root screencap bypasses FLAG_SECURE in banking/enterprise/DRM screens!
+                process = Runtime.getRuntime().exec(new String[]{"su", "-c", "screencap -p 2>/dev/null"});
+            } else {
+                process = execShizukuCommand(new String[]{"sh", "-c", "screencap -p 2>/dev/null"});
+            }
             try (InputStream is = process.getInputStream();
                  FileOutputStream fos = new FileOutputStream(outFile)) {
                 byte[] buf = new byte[16384];
@@ -230,7 +333,7 @@ public final class ShizukuBridge {
         }
         try {
             String pkg = context.getPackageName();
-            // 1. Unlock Android 13-17 "Restricted Settings", Overlay, and Background Clipboard Read (both package & uid ops)
+            // 1. Unlock Android 13-17 "Restricted Settings", Overlay, Background Clipboard Read & Doze Whitelist
             try {
                 runShellForText(
                         "appops set " + pkg + " ACCESS_RESTRICTED_SETTINGS allow >/dev/null 2>&1 || true; "
@@ -238,7 +341,9 @@ public final class ShizukuBridge {
                                 + "appops set " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true; "
                                 + "appops set --uid " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true; "
                                 + "appops set " + pkg + " READ_CLIPBOARD_IN_BACKGROUND allow >/dev/null 2>&1 || true; "
-                                + "appops set --uid " + pkg + " READ_CLIPBOARD_IN_BACKGROUND allow >/dev/null 2>&1 || true");
+                                + "appops set --uid " + pkg + " READ_CLIPBOARD_IN_BACKGROUND allow >/dev/null 2>&1 || true; "
+                                + "appops set " + pkg + " RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 || true; "
+                                + "dumpsys deviceidle whitelist +" + pkg + " >/dev/null 2>&1 || true");
             } catch (Throwable ignored) {
             }
             // 2. Enable (or force-rebind if already listed but unbound) AccessibilityService cleanly

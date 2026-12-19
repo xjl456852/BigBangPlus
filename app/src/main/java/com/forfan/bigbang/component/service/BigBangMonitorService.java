@@ -102,6 +102,42 @@ public class BigBangMonitorService extends AccessibilityService {
         return sInstance != null;
     }
 
+    private static volatile long sLastCopyActivityOpenedMs = 0L;
+
+    public static void markCopyActivityOpened() {
+        sLastCopyActivityOpenedMs = SystemClock.elapsedRealtime();
+    }
+
+    /**
+     * Returns the AccessibilityService's own WindowManager when active.
+     * Windows added via this WindowManager with TYPE_ACCESSIBILITY_OVERLAY are EXPLICITLY EXEMPT
+     * from Android 12-17 HIDE_NON_SYSTEM_OVERLAY_WINDOWS (Alipay, Banking, Payment apps cannot hide them!).
+     */
+    public static WindowManager getAccessibilityWindowManager() {
+        BigBangMonitorService svc = sInstance;
+        if (svc == null) return null;
+        try {
+            return (WindowManager) svc.getSystemService(Context.WINDOW_SERVICE);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static WindowManager getBestOverlayWindowManager(Context fallbackContext) {
+        WindowManager a11yWm = getAccessibilityWindowManager();
+        if (a11yWm != null) return a11yWm;
+        return fallbackContext != null
+                ? (WindowManager) fallbackContext.getApplicationContext().getSystemService(Context.WINDOW_SERVICE)
+                : null;
+    }
+
+    public static int getBestOverlayWindowType() {
+        if (sInstance != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+            return WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY;
+        }
+        return NotificationHelper.getOverlayWindowType();
+    }
+
     public static volatile String sLastInputEventDebug = "尚未捕获输入事件";
 
     public static boolean launchActivitySafe(Intent intent) {
@@ -313,6 +349,9 @@ public class BigBangMonitorService extends AccessibilityService {
         // prevents the floating ball from mysteriously vanishing if Android restarts AccessibilityService!
         if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
             ArcTipViewController.getInstance().remove();
+        } else {
+            // Gracefully downgrade floating sidebar back to TYPE_APPLICATION_OVERLAY if Accessibility stops
+            ArcTipViewController.getInstance().refreshOverlayWindowType();
         }
         OfflineOcrEngine.release();
         try {
@@ -354,15 +393,19 @@ public class BigBangMonitorService extends AccessibilityService {
         super.onServiceConnected();
         sInstance = this;
         configureServiceInfo(false);
-        // One-shot grant READ_CLIPBOARD_IN_BACKGROUND if Shizuku is active (0% idle cost)
-        if (ShizukuBridge.isPermissionGranted()) {
-            mClipboardIoExecutor.execute(() -> {
-                try {
-                    ShizukuBridge.grantOverlayViaShizuku(BigBangMonitorService.this);
-                } catch (Throwable ignored) {
-                }
-            });
+        // Upgrade floating sidebar immediately to TYPE_ACCESSIBILITY_OVERLAY (penetrates Alipay/Banking!)
+        if (SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
+            ArcTipViewController.getInstance().refreshOverlayWindowType();
         }
+        // One-shot grant READ_CLIPBOARD_IN_BACKGROUND + Doze whitelist if Root or Shizuku is active
+        mClipboardIoExecutor.execute(() -> {
+            try {
+                if (ShizukuBridge.isPermissionGranted()) {
+                    ShizukuBridge.grantOverlayViaShizuku(BigBangMonitorService.this);
+                }
+            } catch (Throwable ignored) {
+            }
+        });
     }
 
     public static String getVitualNavigationKey(Context paramContext, String paramString1, String paramString2, String paramString3) {
@@ -2181,6 +2224,21 @@ public class BigBangMonitorService extends AccessibilityService {
         floatWhiteList = selectedPackageNames;
     }
 
+    private void dispatchUniversalCopySmart() {
+        if (XposedEnableUtil.isEnable()) {
+            final long beforeMs = SystemClock.elapsedRealtime();
+            sendBroadcast(new Intent(ConstantUtil.UNIVERSAL_COPY_BROADCAST_XP));
+            // If current app is NOT checked in LSPosed scope, CopyActivity won't open -> auto fallback!
+            handler.postDelayed(() -> {
+                if (sLastCopyActivityOpenedMs < beforeMs) {
+                    UniversalCopy();
+                }
+            }, 280);
+        } else {
+            UniversalCopy();
+        }
+    }
+
     private final BroadcastReceiver bigBangBroadcastReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -2191,19 +2249,9 @@ public class BigBangMonitorService extends AccessibilityService {
             } else if (action.equals(ConstantUtil.FLOAT_REFRESH_WHITE_LIST_BROADCAST)) {
                 readFloatWhiteList();
             } else if (action.equals(ConstantUtil.UNIVERSAL_COPY_BROADCAST)) {
-                if (XposedEnableUtil.isEnable()) {
-                    sendBroadcast(new Intent(ConstantUtil.UNIVERSAL_COPY_BROADCAST_XP));
-                } else {
-                    UniversalCopy();
-                }
+                dispatchUniversalCopySmart();
             } else if (action.equals(ConstantUtil.UNIVERSAL_COPY_BROADCAST_DELAY)) {
-                handler.postDelayed(() -> {
-                    if (XposedEnableUtil.isEnable()) {
-                        sendBroadcast(new Intent(ConstantUtil.UNIVERSAL_COPY_BROADCAST_XP));
-                    } else {
-                        UniversalCopy();
-                    }
-                }, 400);
+                handler.postDelayed(BigBangMonitorService.this::dispatchUniversalCopySmart, 400);
             } else if (action.equals(ConstantUtil.VAULT_CAPTURE_ONCE_BROADCAST)) {
                 captureCurrentScreenToVault();
             } else if (action.equals(ConstantUtil.VAULT_CONTINUOUS_START_BROADCAST)) {

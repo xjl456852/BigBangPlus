@@ -17,6 +17,7 @@ import android.view.WindowManager;
 import android.widget.TextView;
 
 import com.forfan.bigbang.BigBangApp;
+import com.forfan.bigbang.component.service.BigBangMonitorService;
 import com.forfan.bigbang.util.NotificationHelper;
 import com.forfan.bigbang.util.ToastUtil;
 
@@ -37,6 +38,7 @@ public final class ImeQuickPillController {
 
     private final Context mContext;
     private final WindowManager mWindowManager;
+    private WindowManager mAttachedWm;
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
 
     private TextView mPillView;
@@ -72,7 +74,7 @@ public final class ImeQuickPillController {
             if (!TextVaultManager.isImeQuickPillEnabled()
                     || mSuppressedThisImeSession
                     || QuickVaultOverlayController.getInstance().isShowing()
-                    || !Settings.canDrawOverlays(mContext)) {
+                    || (!Settings.canDrawOverlays(mContext) && !BigBangMonitorService.isServiceRunning())) {
                 hideInternal();
                 return;
             }
@@ -106,7 +108,8 @@ public final class ImeQuickPillController {
             if (Math.abs(mLp.y - targetY) > dp(8)) {
                 mLp.y = targetY;
                 try {
-                    mWindowManager.updateViewLayout(mPillView, mLp);
+                    WindowManager wm = mAttachedWm != null ? mAttachedWm : mWindowManager;
+                    wm.updateViewLayout(mPillView, mLp);
                 } catch (Throwable ignored) {
                 }
             }
@@ -130,10 +133,11 @@ public final class ImeQuickPillController {
         pill.setBackground(bg);
         pill.setElevation(dp(6));
 
+        WindowManager targetWm = BigBangMonitorService.getBestOverlayWindowManager(mContext);
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
-                NotificationHelper.getOverlayWindowType(),
+                BigBangMonitorService.getBestOverlayWindowType(),
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
@@ -180,7 +184,8 @@ public final class ImeQuickPillController {
                             mLp.y = ny;
                             mUserYOffsetPx = ny - defaultY;
                             try {
-                                mWindowManager.updateViewLayout(mPillView, mLp);
+                                WindowManager wm = mAttachedWm != null ? mAttachedWm : mWindowManager;
+                                wm.updateViewLayout(mPillView, mLp);
                             } catch (Throwable ignored) {
                             }
                         }
@@ -201,24 +206,36 @@ public final class ImeQuickPillController {
         });
 
         try {
-            mWindowManager.addView(pill, lp);
+            targetWm.addView(pill, lp);
+            mAttachedWm = targetWm;
             mPillView = pill;
             mLp = lp;
             mAttached = true;
         } catch (Throwable ignored) {
-            mAttached = false;
+            try {
+                lp.type = NotificationHelper.getOverlayWindowType();
+                mWindowManager.addView(pill, lp);
+                mAttachedWm = mWindowManager;
+                mPillView = pill;
+                mLp = lp;
+                mAttached = true;
+            } catch (Throwable ignored2) {
+                mAttached = false;
+            }
         }
     }
 
     private void hideInternal() {
         if (mAttached && mPillView != null) {
             try {
-                mWindowManager.removeView(mPillView);
+                WindowManager wm = mAttachedWm != null ? mAttachedWm : mWindowManager;
+                wm.removeView(mPillView);
             } catch (Throwable ignored) {
             }
         }
         mPillView = null;
         mLp = null;
+        mAttachedWm = null;
         mAttached = false;
     }
 

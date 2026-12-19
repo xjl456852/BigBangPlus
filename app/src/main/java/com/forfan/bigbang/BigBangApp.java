@@ -36,6 +36,7 @@ public class BigBangApp extends Application {
         installCrashRecorder();
         Global.init(this);
         NotificationHelper.ensureChannels(this);
+        new Thread(com.forfan.bigbang.shizuku.ShizukuBridge::checkRootSync, "BigBang-RootInit").start();
         Looper.myQueue().addIdleHandler(new MessageQueue.IdleHandler() {
             @Override
             public boolean queueIdle() {

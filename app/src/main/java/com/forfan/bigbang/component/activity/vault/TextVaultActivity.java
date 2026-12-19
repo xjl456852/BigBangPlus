@@ -297,7 +297,7 @@ public class TextVaultActivity extends BaseActivity {
         Button btnFloatBar = makeActionButton("开启悬浮球", "#00897B", false);
         btnFloatBar.setOnClickListener(v -> startFloatingBallAndMinimize());
 
-        Button btnShizuku = makeActionButton("Shizuku 一键", "#F4511E", false);
+        Button btnShizuku = makeActionButton("Root/Shizuku", "#F4511E", false);
         btnShizuku.setOnClickListener(v -> handleShizukuAction());
 
         Button btnClipCfg = makeActionButton("剪贴板设置", "#283593", true);
@@ -466,8 +466,9 @@ public class TextVaultActivity extends BaseActivity {
                 + " · 双击输入框 " + (TextVaultManager.isInputDoubleTapEnabled()
                 ? (TextVaultManager.getInputDoubleTapIntervalMs() + "ms") : "已关");
 
-        String status = "无障碍：" + accessDesc + "  |  悬浮窗：" + (overlayOn ? "已授权" : "未授权")
-                + "\nShizuku：" + shizukuStatus + "  |  LSPosed：" + (xposedOn ? "已激活" : "免Root模式")
+        String overlayTier = accessRunning ? "无障碍穿透级（支付宝/支付页常驻可见）" : (overlayOn ? "普通悬浮窗" : "未授权");
+        String status = "无障碍：" + accessDesc + "\n侧边条层级：" + overlayTier
+                + "\n特权引擎：" + shizukuStatus + "  |  LSPosed：" + (xposedOn ? "已激活" : "未勾选")
                 + "\n剪贴板历史：" + clipDesc
                 + "\n离线引擎：" + engineName + timingDetail + " + Jieba 35万词";
         // If a previous crash log exists, show a quick copy/clear diagnostic button in status
@@ -915,21 +916,34 @@ public class TextVaultActivity extends BaseActivity {
     }
 
     private void handleShizukuAction() {
-        if (!ShizukuBridge.isShizukuRunning()) {
-            ToastUtil.show("未检测到运行中的 Shizuku，请先打开 Shizuku App 并启动服务");
-            return;
-        }
-        if (!ShizukuBridge.isPermissionGranted()) {
-            ShizukuBridge.requestPermission();
-            return;
-        }
+        ToastUtil.show("正在检测 Root / Shizuku 特权并一键放行权限…");
         new Thread(() -> {
+            ShizukuBridge.invalidateRootCache();
+            boolean rootOk = ShizukuBridge.checkRootSync();
+            if (rootOk) {
+                boolean ok = ShizukuBridge.enableAccessibilityViaShizuku(this);
+                runOnUiThread(() -> {
+                    ToastUtil.show(ok
+                            ? "已通过 Root (UID=0) 一键放行悬浮窗/后台剪贴板/防杀白名单并开启无障碍！"
+                            : "Root 已授权就绪（UID=0）");
+                    refreshUi();
+                });
+                return;
+            }
+            if (!ShizukuBridge.isShizukuRunning()) {
+                runOnUiThread(() -> ToastUtil.show("未检测到 Root 授权，且 Shizuku 未运行；请在 SukiSU 中为万能分词授予 Root，或启动 Shizuku"));
+                return;
+            }
+            if (!ShizukuBridge.isShizukuOnlyGranted()) {
+                runOnUiThread(ShizukuBridge::requestPermission);
+                return;
+            }
             boolean ok = ShizukuBridge.enableAccessibilityViaShizuku(this);
             runOnUiThread(() -> {
                 ToastUtil.show(ok ? "已通过 Shizuku 一键放行受限设置/悬浮窗/后台剪贴板并开启无障碍！" : "Shizuku 已授权就绪");
                 refreshUi();
             });
-        }).start();
+        }, "BigBang-PrivAction").start();
     }
 
     private void toggleOcrMode() {

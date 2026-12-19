@@ -124,6 +124,7 @@ public class CopyActivity extends BaseActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityOpened();
         try {
             initCopyOverlay();
         } catch (Throwable e) {

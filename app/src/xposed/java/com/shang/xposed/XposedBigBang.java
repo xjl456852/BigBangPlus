@@ -55,6 +55,8 @@ public class XposedBigBang implements IXposedHookLoadPackage {
     private final List<Filter> mFilters = new ArrayList<>();
     private XSharedPreferences appXSP;
     private String mLastMirroredClip = "";
+    private volatile boolean mAppInForeground = true;
+    private volatile long mLastLegitCopyMs = 0L;
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam loadPackageParam) throws Throwable {
@@ -101,12 +103,20 @@ public class XposedBigBang implements IXposedHookLoadPackage {
             findAndHookMethod(Activity.class, "onResume", new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
+                    mAppInForeground = true;
                     mUniversalCopyHandler.onResume((Activity) param.thisObject);
+                }
+            });
+            findAndHookMethod(Activity.class, "onPause", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    mAppInForeground = false;
                 }
             });
             findAndHookMethod(Activity.class, "onStop", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
+                    mAppInForeground = false;
                     mUniversalCopyHandler.onStop((Activity) param.thisObject);
                 }
             });
@@ -157,7 +167,22 @@ public class XposedBigBang implements IXposedHookLoadPackage {
         } catch (Throwable ignored) {
         }
 
-        // 2. Prevent app from wiping system clipboard on pause/stop, and mirror copied text to BigBang Vault
+        // 1b. Neutralize Android 12-17 Window.setHideOverlayWindows(true) (Alipay, Banking, Payment apps!)
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                findAndHookMethod(Window.class, "setHideOverlayWindows", boolean.class, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (Boolean.TRUE.equals(param.args[0])) {
+                            param.args[0] = false;
+                        }
+                    }
+                });
+            }
+        } catch (Throwable ignored) {
+        }
+
+        // 2. Defeat anti-copy clipboard wiping AND background decoy-text replacement!
         try {
             findAndHookMethod(ClipboardManager.class, "setPrimaryClip", ClipData.class, new XC_MethodHook() {
                 @Override
@@ -173,12 +198,26 @@ public class XposedBigBang implements IXposedHookLoadPackage {
                         param.setResult(null);
                         return;
                     }
+                    // Block anti-copy apps replacing clipboard with fake decoy text after going background!
+                    if (!mAppInForeground) {
+                        param.setResult(null);
+                        return;
+                    }
                     String copied = text.toString().trim();
+                    long now = System.currentTimeMillis();
+                    // Defeat rapid "copy-then-overwrite-with-decoy" pattern (< 900ms after real copy)
+                    if (!TextUtils.isEmpty(mLastMirroredClip)
+                            && !copied.equals(mLastMirroredClip)
+                            && (now - mLastLegitCopyMs) < 900L) {
+                        param.setResult(null);
+                        return;
+                    }
+                    mLastLegitCopyMs = now;
                     if (!copied.equals(mLastMirroredClip)) {
                         mLastMirroredClip = copied;
                         Activity top = mUniversalCopyHandler.getCurrentActivity();
                         if (top != null) {
-                            sendToBigBangVault(top, pkg, copied, "LSPosed剪贴板拦截");
+                            sendToBigBangVault(top, pkg, copied, "LSPosed剪贴板直取");
                         }
                     }
                 }

@@ -75,6 +75,7 @@ public class QuickVaultOverlayController {
     private final Context mAppContext;
     private final Context mUiContext;
     private final WindowManager mWindowManager;
+    private WindowManager mAttachedWm;
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService mBgExecutor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "BigBang-QuickOverlay-IO");
@@ -144,7 +145,7 @@ public class QuickVaultOverlayController {
     }
 
     private void showInternal(String sourcePackage) {
-        if (!Settings.canDrawOverlays(mAppContext)) {
+        if (!Settings.canDrawOverlays(mAppContext) && !BigBangMonitorService.isServiceRunning()) {
             ToastUtil.show("请先授予万能分词悬浮窗权限以启用输入框双击历史");
             return;
         }
@@ -224,10 +225,11 @@ public class QuickVaultOverlayController {
 
         int flags = WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+        WindowManager targetWm = BigBangMonitorService.getBestOverlayWindowManager(mAppContext);
         WindowManager.LayoutParams wmLp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
-                NotificationHelper.getOverlayWindowType(),
+                BigBangMonitorService.getBestOverlayWindowType(),
                 flags,
                 PixelFormat.TRANSLUCENT);
         wmLp.gravity = Gravity.CENTER;
@@ -243,13 +245,23 @@ public class QuickVaultOverlayController {
         });
 
         try {
-            mWindowManager.addView(backdrop, wmLp);
+            targetWm.addView(backdrop, wmLp);
+            mAttachedWm = targetWm;
             mOverlayRoot = backdrop;
             mShowing = true;
             refreshList();
         } catch (Throwable e) {
-            mShowing = false;
-            ToastUtil.show("弹出快捷历史失败: " + e.getMessage());
+            try {
+                wmLp.type = NotificationHelper.getOverlayWindowType();
+                mWindowManager.addView(backdrop, wmLp);
+                mAttachedWm = mWindowManager;
+                mOverlayRoot = backdrop;
+                mShowing = true;
+                refreshList();
+            } catch (Throwable e2) {
+                mShowing = false;
+                ToastUtil.show("弹出快捷历史失败: " + e2.getMessage());
+            }
         }
     }
 
@@ -902,10 +914,12 @@ public class QuickVaultOverlayController {
         hideSearchKeyboard();
         if (mOverlayRoot != null) {
             try {
-                mWindowManager.removeView(mOverlayRoot);
+                WindowManager wm = mAttachedWm != null ? mAttachedWm : mWindowManager;
+                wm.removeView(mOverlayRoot);
             } catch (Throwable ignored) {
             }
             mOverlayRoot = null;
+            mAttachedWm = null;
         }
         mHistoryPane = null;
         mBangPane = null;

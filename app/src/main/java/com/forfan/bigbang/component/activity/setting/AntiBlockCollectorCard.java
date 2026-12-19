@@ -76,11 +76,13 @@ public class AntiBlockCollectorCard extends AbsCard {
         container.addView(header);
 
         int count = TextVaultManager.getInstance(context).loadEntries().size();
-        String shizuku = ShizukuBridge.isPermissionGranted() ? "Shizuku 已就绪" : "支持免 Root Shizuku";
+        String privStatus = ShizukuBridge.isRootGranted()
+                ? "Root (UID=0) 满血"
+                : (ShizukuBridge.isShizukuOnlyGranted() ? "Shizuku 已就绪" : "支持 Root / Shizuku");
         TextView desc = new TextView(context);
         desc.setText("内置 PaddleOCR " + BuildConfig.OCR_MODEL_TIER
-                + "（50语言）+ Jieba 35万词离线炸词 · 支持全系统文字/图片/文件剪贴板历史、输入框双击极速粘贴与炸词回填。\n"
-                + "作者：解江磊  |  " + shizuku + "  |  历史 " + count + " 条");
+                + "（50语言）+ Jieba 35万词离线炸词 · 支持侧边条穿透支付宝/支付页、反剪贴板劫持盾与全系统多媒体历史。\n"
+                + "作者：解江磊  |  " + privStatus + "  |  历史 " + count + " 条");
         desc.setTextColor(Color.parseColor("#DDE8FF"));
         desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
         desc.setLineSpacing(dp(2), 1.0f);

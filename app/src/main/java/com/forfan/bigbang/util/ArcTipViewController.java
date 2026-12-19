@@ -127,6 +127,10 @@ public class ArcTipViewController implements View.OnTouchListener {
     }
 
     private WindowManager mWindowManager;
+    private WindowManager mAttachedIconWm;
+    private WindowManager mAttachedArcWm;
+    private WindowManager mAttachedPickerWm;
+    private int mCurrentOverlayType = -1;
     private final Context mContext;
     private ViewGroup acrFloatView;
     private LinearLayout iconFloatView;
@@ -422,6 +426,61 @@ public class ArcTipViewController implements View.OnTouchListener {
         });
     }
 
+    /**
+     * Seamlessly upgrades floating ball to TYPE_ACCESSIBILITY_OVERLAY when AccessibilityService connects
+     * (stays 100% visible over Alipay / Banking / Payment screens!) or safely falls back when disconnected.
+     */
+    public void refreshOverlayWindowType() {
+        mainHandler.post(() -> {
+            if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
+                return;
+            }
+            int desiredType = BigBangMonitorService.getBestOverlayWindowType();
+            if (desiredType == mCurrentOverlayType && isAnyOverlayAttached()) {
+                return;
+            }
+            if (isShowIcon || isAnyOverlayAttached() || !isRemoved) {
+                showFloatImageView();
+            }
+        });
+    }
+
+    private boolean addOverlayViewCompat(View view, WindowManager.LayoutParams lp, boolean isIcon, boolean isArc) {
+        WindowManager a11yWm = BigBangMonitorService.getAccessibilityWindowManager();
+        if (a11yWm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+            try {
+                lp.type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY;
+                a11yWm.addView(view, lp);
+                mCurrentOverlayType = lp.type;
+                if (isIcon) mAttachedIconWm = a11yWm;
+                if (isArc) mAttachedArcWm = a11yWm;
+                return true;
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            lp.type = NotificationHelper.getOverlayWindowType();
+            mWindowManager.addView(view, lp);
+            mCurrentOverlayType = lp.type;
+            if (isIcon) mAttachedIconWm = mWindowManager;
+            if (isArc) mAttachedArcWm = mWindowManager;
+            return true;
+        } catch (Throwable e) {
+            e.printStackTrace();
+            return false;
+        }
+    }
+
+    private void updateIconLayoutSafe(WindowManager.LayoutParams lp) {
+        WindowManager wm = mAttachedIconWm != null ? mAttachedIconWm : mWindowManager;
+        if (wm != null && iconFloatView != null && iconFloatView.isAttachedToWindow()) {
+            try {
+                wm.updateViewLayout(iconFloatView, lp);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private void applyIconOrStopPillUi() {
         if (floatImageView == null || floatStopPill == null || iconFloatView == null) return;
         if (mIsCollecting) {
@@ -435,10 +494,7 @@ public class ArcTipViewController implements View.OnTouchListener {
             reuseSavedWindowMangerPosition(pillPx, pillPx);
             refreshScreenSize();
             layoutParams.x = mDockedLeft ? 0 : Math.max(0, mScreenWidth - pillPx);
-            try {
-                mWindowManager.updateViewLayout(iconFloatView, layoutParams);
-            } catch (Throwable ignored) {
-            }
+            updateIconLayoutSafe(layoutParams);
         } else {
             floatStopPill.setVisibility(View.GONE);
             floatImageView.setVisibility(View.VISIBLE);
@@ -919,10 +975,11 @@ public class ArcTipViewController implements View.OnTouchListener {
 
             int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                     | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+            WindowManager pickerWm = BigBangMonitorService.getBestOverlayWindowManager(mContext);
             WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.WRAP_CONTENT,
-                    NotificationHelper.getOverlayWindowType(),
+                    BigBangMonitorService.getBestOverlayWindowType(),
                     flags,
                     PixelFormat.TRANSLUCENT);
             lp.gravity = Gravity.CENTER;
@@ -936,10 +993,18 @@ public class ArcTipViewController implements View.OnTouchListener {
             });
 
             try {
-                mWindowManager.addView(panel, lp);
+                pickerWm.addView(panel, lp);
                 mModePickerView = panel;
+                mAttachedPickerWm = pickerWm;
             } catch (Throwable e) {
-                ToastUtil.show("无法弹出采集模式选择器");
+                try {
+                    lp.type = NotificationHelper.getOverlayWindowType();
+                    mWindowManager.addView(panel, lp);
+                    mModePickerView = panel;
+                    mAttachedPickerWm = mWindowManager;
+                } catch (Throwable e2) {
+                    ToastUtil.show("无法弹出采集模式选择器");
+                }
             }
         });
     }
@@ -966,10 +1031,12 @@ public class ArcTipViewController implements View.OnTouchListener {
     private void dismissModePicker() {
         if (mModePickerView != null) {
             try {
-                mWindowManager.removeView(mModePickerView);
+                WindowManager wm = mAttachedPickerWm != null ? mAttachedPickerWm : mWindowManager;
+                wm.removeView(mModePickerView);
             } catch (Throwable ignored) {
             }
             mModePickerView = null;
+            mAttachedPickerWm = null;
         }
     }
 
@@ -1061,13 +1128,15 @@ public class ArcTipViewController implements View.OnTouchListener {
                     acrFloatView.setVisibility(View.VISIBLE);
                     acrFloatView.setOnTouchListener(ArcTipViewController.this);
                     int position = getArcPostion(layoutParams);
-                    mWindowManager.addView(acrFloatView, layoutParams);
-                    reMeasureHeight(position, layoutParams);
-                    initArcMenu(archMenu);
-                    archMenu.refreshPathMenu(position);
-                    mWindowManager.updateViewLayout(acrFloatView, layoutParams);
-                    archMenu.performClickShowMenu(position);
-                    isShowIcon = false;
+                    if (addOverlayViewCompat(acrFloatView, layoutParams, false, true)) {
+                        reMeasureHeight(position, layoutParams);
+                        initArcMenu(archMenu);
+                        archMenu.refreshPathMenu(position);
+                        WindowManager wm = mAttachedArcWm != null ? mAttachedArcWm : mWindowManager;
+                        wm.updateViewLayout(acrFloatView, layoutParams);
+                        archMenu.performClickShowMenu(position);
+                        isShowIcon = false;
+                    }
                 } catch (Throwable e) {
                     e.printStackTrace();
                 }
@@ -1093,13 +1162,17 @@ public class ArcTipViewController implements View.OnTouchListener {
             mWindowManager = (WindowManager) mContext.getSystemService(Context.WINDOW_SERVICE);
         }
         try {
-            mWindowManager.removeView(acrFloatView);
+            WindowManager arcWm = mAttachedArcWm != null ? mAttachedArcWm : mWindowManager;
+            arcWm.removeView(acrFloatView);
         } catch (Exception ignored) {
         }
+        mAttachedArcWm = null;
         try {
-            mWindowManager.removeView(iconFloatView);
+            WindowManager iconWm = mAttachedIconWm != null ? mAttachedIconWm : mWindowManager;
+            iconWm.removeView(iconFloatView);
         } catch (Exception ignored) {
         }
+        mAttachedIconWm = null;
         if (archMenu != null) {
             archMenu.reset();
         }
@@ -1172,11 +1245,15 @@ public class ArcTipViewController implements View.OnTouchListener {
                     iconFloatView.setOnTouchListener(ArcTipViewController.this);
                     iconFloatView.setVisibility(View.VISIBLE);
                     applyIconOrStopPillUi();
-                    mWindowManager.addView(iconFloatView, layoutParams);
-                    isRemoved = false;
-                    isShowIcon = true;
-                    if (!mIsCollecting) {
-                        mainHandler.sendEmptyMessageDelayed(HIDETOEDGE, 2200);
+                    if (addOverlayViewCompat(iconFloatView, layoutParams, true, false)) {
+                        isRemoved = false;
+                        isShowIcon = true;
+                        if (!mIsCollecting) {
+                            mainHandler.sendEmptyMessageDelayed(HIDETOEDGE, 2200);
+                        }
+                    } else {
+                        isRemoved = true;
+                        isShowIcon = false;
                     }
                 } catch (Throwable e) {
                     // Keep isRemoved = true so subsequent show() retries after permission is granted!
@@ -1221,10 +1298,7 @@ public class ArcTipViewController implements View.OnTouchListener {
                     layoutParams.x = mDockedLeft ? 0 : Math.max(0, mScreenWidth - ballPx);
                     mSavedBallX = layoutParams.x;
                 }
-                try {
-                    mWindowManager.updateViewLayout(iconFloatView, layoutParams);
-                } catch (Throwable ignored) {
-                }
+                updateIconLayoutSafe(layoutParams);
                 if (!isMoving) {
                     mainHandler.sendEmptyMessageDelayed(HIDETOEDGE, 2200);
                 }
@@ -1292,7 +1366,7 @@ public class ArcTipViewController implements View.OnTouchListener {
     }
 
     public synchronized void show() {
-        if (!Settings.canDrawOverlays(mContext)) {
+        if (!Settings.canDrawOverlays(mContext) && !BigBangMonitorService.isServiceRunning()) {
             isRemoved = true;
             return;
         }
@@ -1438,10 +1512,7 @@ public class ArcTipViewController implements View.OnTouchListener {
         layoutParams.x = Math.max(0, (int) x);
         layoutParams.y = Math.max(0, (int) y);
         layoutParams.gravity = Gravity.TOP | Gravity.LEFT;
-        try {
-            mWindowManager.updateViewLayout(iconFloatView, layoutParams);
-        } catch (Throwable ignored) {
-        }
+        updateIconLayoutSafe(layoutParams);
     }
 
     private void moveToEdge() {
