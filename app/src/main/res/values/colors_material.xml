@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="colorPrimary">#283593</color>
+    <color name="colorPrimaryDark">#1A237E</color>
+    <color name="lightPrimaryColor">#C5CAE9</color>
+    <color name="colorAccent">#00BFA5</color>
+    <color name="colorControlNormal">#FF64748B</color>
+    <color name="colorControlActivated">#00BFA5</color>
+    <color name="colorSwitchThumbNormal">#FF94A3B8</color>
+
+    <color name="colorPrimaryQuarter">#33283593</color>
+    <color name="colorPrimaryHalf">#90283593</color>
+    <color name="colorControlNormalHalf">#9064748B</color>
+    <color name="colorControlActivatedHalf">#00BFA5</color>
+    <color name="colorAccentQuarter">#3300BFA5</color>
+    <color name="colorAccentHalf">#9000BFA5</color>
+
+    <color name="colorAccentPressed">#00897B</color>
+
+    <color name="pressed_color">#40283593</color>
+    <color name="ripple_color">#30283593</color>
+    <color name="bigbang_bg">#280F172A</color>
+
+    <color name="float_image_bg">#E0283593</color>
+    <color name="float_image_bg_p">#E01A237E</color>
+    <color name="float_image_bg_checked">#4400BFA5</color>
+</resources>

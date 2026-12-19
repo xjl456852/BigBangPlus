@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="black">#000000</color>
+    <color name="white">#FFFFFFFF</color>
+    <color name="text_color">@color/white</color>
+    <color name="primary_text">#0F172A</color>
+    <color name="secondary_text">#64748B</color>
+    <color name="text_color_grey">#E2E8F0</color>
+    <color name="text_color_notify">#CBD5E1</color>
+    <color name="text_color_import">#FF6D00</color>
+    <color name="text_color_import_donate">#99FF6D00</color>
+    <color name="text_color_half_trans">#B3FFFFFF</color>
+
+    <color name="trans">#00000000</color>
+    <color name="primary">#FF283593</color>
+    <color name="primary_dark">#FF1A237E</color>
+    <color name="colorPrimaryDarkTransparent">@color/primary</color>
+    <color name="status_bar_color">@color/primary_dark</color>
+    <color name="half_trans">#CC0F172A</color>
+    <color name="divider">#E2E8F0</color>
+    <color name="app_canvas_bg">#F3F6FB</color>
+    <color name="quarter_transparent">#40000000</color>
+    <color name="shadow">#aa000000</color>
+    <color name="transparent">#00000000</color>
+
+    <color name="intro_bg">#1E293B</color>
+
+    <color name="notification_bg_grey">#dc404040</color>
+
+    //bigbangBackgroundColor
+    <color name="back_black">#000000</color>
+    <color name="back_green">#dcedc8</color>
+    <color name="back_cyan">#b2ebf2</color>
+    <color name="back_pink">#f8bbd0</color>
+    <color name="back_ingo">#c5cae9</color>
+    <color name="back_blue">#d0d9ff</color>
+    <color name="back_bluegreen">#b2dfdb</color>
+    <color name="back_oringe">#ffccbc</color>
+    <color name="back_purple">#e1bee7</color>
+    <color name="back_brown">#d7ccc8</color>
+    <color name="back_grey">#cfd8dc</color>
+
+
+</resources>

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/overlay_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#18000000">
+
+    <!-- Frozen exact screenshot layer for OCR Visual Mode (guarantees 0.0px drift even if underlying app updates) -->
+    <ImageView
+        android:id="@+id/ocr_bg_image"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitXY"
+        android:visibility="gone" />
+
+    <!-- Subtle dim scrim above frozen screenshot so blue selection boxes pop clearly -->
+    <View
+        android:id="@+id/ocr_bg_scrim"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#20000000"
+        android:visibility="gone" />
+
+    <!-- Fullscreen 0px-offset node highlight layer -->
+    <FrameLayout
+        android:id="@+id/nodes_container"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+</FrameLayout>
