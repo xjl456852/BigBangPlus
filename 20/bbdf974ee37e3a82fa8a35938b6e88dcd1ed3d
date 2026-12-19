@@ -1,0 +1,28 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/BigBangApp.java
+  h_7377e0f7ae09dc 11-19,27-31,36,47-71
+app/src/main/java/com/forfan/bigbang/component/activity/BigBangActivity.java
+  h_7377e0f7ae09dc 88-94
+app/src/main/java/com/forfan/bigbang/component/activity/setting/SettingActivity.java
+  h_7377e0f7ae09dc 22-23,26,83-84,92-103
+app/src/main/java/com/forfan/bigbang/component/activity/vault/ClipboardSettingsDialog.java
+  h_7377e0f7ae09dc 21,196-212,214
+app/src/main/java/com/forfan/bigbang/component/activity/vault/TextVaultActivity.java
+  h_7377e0f7ae09dc 129-130,134-147,473-481,1015-1034
+app/src/main/java/com/forfan/bigbang/component/service/BigBangMonitorService.java
+  h_7377e0f7ae09dc 104-121,189-191,278,282,288,290,379-386,438-441,471,477-505,507,523-529,531-548,550,555-556,560-562,566-603,607,610-611,614,618-623,625-626,635-645,647,649-651,653,663-673,675-678,682-689,692-695,704,706-708,715
+app/src/main/java/com/forfan/bigbang/vault/QuickVaultOverlayController.java
+  h_7377e0f7ae09dc 3-4,11,22,41,43,46,52,56-58,61,63-68,73,75-76,79-83,86-87,92-107,111,114-116,142-145,147,157-160,163,167-171,180-190,195,198,208-222,224-262,266,273,286,290-292,298,300,302-303,313,323,352,354-355,357,363,366-368,375,377-378,385-387,389,391-393,395-417,419,421-568,572-890,893,898-901,909-910,928,952,959,971,976,987,1000,1011,1018,1030,1039,1052,1065,1073,1076,1083,1087,1097-1103,1107-1113,1116,1121-1131,1135,1137-1141,1146-1149,1160,1166-1167,1193,1202-1203,1208-1221,1224,1233,1241
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "20bbdf974ee37e3a82fa8a35938b6e88dcd1ed3d",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
