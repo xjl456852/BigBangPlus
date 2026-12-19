@@ -1,0 +1,20 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/component/service/BigBangMonitorService.java
+  h_7377e0f7ae09dc 421,425-426,454-455,532-538
+app/src/main/java/com/forfan/bigbang/copy/CopyActivity.java
+  h_7377e0f7ae09dc 18,20,71,73-75,211-212,215,223-229,235,240-254,257,259,261,277,279,288-292,300-313,335-341,349-420
+app/src/main/java/com/forfan/bigbang/vault/TextVaultManager.java
+  h_7377e0f7ae09dc 299,310-313,419-442,449-457
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "54cb124ced4f0231dbb3a82acd7e1bb4a210e8b8",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
