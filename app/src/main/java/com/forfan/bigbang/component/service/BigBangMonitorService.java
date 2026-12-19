@@ -53,6 +53,7 @@ import com.forfan.bigbang.util.NotificationHelper;
 import com.forfan.bigbang.util.ToastUtil;
 import com.forfan.bigbang.util.UrlCountUtil;
 import com.forfan.bigbang.util.XposedEnableUtil;
+import com.forfan.bigbang.vault.ImeQuickPillController;
 import com.forfan.bigbang.vault.QuickVaultOverlayController;
 import com.forfan.bigbang.vault.TextVaultManager;
 import com.shang.commonjar.contentProvider.SPHelper;
@@ -276,6 +277,7 @@ public class BigBangMonitorService extends AccessibilityService {
                             | AccessibilityEvent.TYPE_VIEW_LONG_CLICKED
                             | AccessibilityEvent.TYPE_VIEW_FOCUSED
                             | AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
+                            | AccessibilityEvent.TYPE_WINDOWS_CHANGED
                             | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                             | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
                             | AccessibilityEvent.TYPE_VIEW_SCROLLED;
@@ -286,6 +288,7 @@ public class BigBangMonitorService extends AccessibilityService {
                             | AccessibilityEvent.TYPE_VIEW_LONG_CLICKED
                             | AccessibilityEvent.TYPE_VIEW_FOCUSED
                             | AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
+                            | AccessibilityEvent.TYPE_WINDOWS_CHANGED
                             | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
             info.notificationTimeout = 25;
         }
@@ -323,6 +326,7 @@ public class BigBangMonitorService extends AccessibilityService {
             }
         }
         mLastEditableNode = null;
+        ImeQuickPillController.getInstance().hideTemporarily();
         if (handler != null) {
             handler.removeCallbacksAndMessages(null);
         }
@@ -414,6 +418,13 @@ public class BigBangMonitorService extends AccessibilityService {
             return;
         }
 
+        if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            if (isRun) {
+                syncImeQuickPillState();
+            }
+            return;
+        }
+
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             mWindowClassName = event.getClassName();
             String newPkg = event.getPackageName() == null ? "" : event.getPackageName().toString();
@@ -430,15 +441,21 @@ public class BigBangMonitorService extends AccessibilityService {
                     }
                 }
             }
+            if (isRun) {
+                syncImeQuickPillState();
+            }
             return;
         }
 
         if (!isRun) return;
 
-        // Track focused input boxes & detect rapid double-tap (including WeChat CustomTextView!)
+        // Track focused input boxes & detect rapid double-tap (including WeChat CustomTextView & special inputs!)
         if (type == AccessibilityEvent.TYPE_VIEW_FOCUSED
                 || type == TYPE_VIEW_CLICKED
                 || type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
+            if (type == AccessibilityEvent.TYPE_VIEW_FOCUSED) {
+                syncImeQuickPillState();
+            }
             if (handleInputBoxEvent(event, type)) {
                 return;
             }
@@ -463,11 +480,57 @@ public class BigBangMonitorService extends AccessibilityService {
         });
     }
 
+    private void syncImeQuickPillState() {
+        try {
+            if (mContinuousCollecting || mAutoScrolling || mManualOcrCollecting
+                    || QuickVaultOverlayController.getInstance().isShowing()) {
+                ImeQuickPillController.getInstance().onImeStateChanged(false, 0, mCurrentPackage);
+                return;
+            }
+            boolean imeVisible = false;
+            int imeTop = 0;
+            String activeAppPkg = mCurrentPackage;
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null) {
+                Rect r = new Rect();
+                for (AccessibilityWindowInfo w : windows) {
+                    if (w == null) continue;
+                    int wt = w.getType();
+                    if (wt == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                        w.getBoundsInScreen(r);
+                        if (!r.isEmpty() && r.height() > 120) {
+                            imeVisible = true;
+                            imeTop = r.top;
+                        }
+                    } else if (wt == AccessibilityWindowInfo.TYPE_APPLICATION && w.isActive()) {
+                        try {
+                            AccessibilityNodeInfo root = w.getRoot();
+                            if (root != null && root.getPackageName() != null) {
+                                activeAppPkg = root.getPackageName().toString();
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }
+            ImeQuickPillController.getInstance().onImeStateChanged(imeVisible, imeTop, activeAppPkg);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private boolean handleInputBoxEvent(AccessibilityEvent event, int type) {
         String evPkg = event.getPackageName() == null ? "" : event.getPackageName().toString();
         if (TextUtils.isEmpty(evPkg) || getPackageName().equals(evPkg) || "com.android.systemui".equals(evPkg)) {
             return false;
         }
+
+        // Always record raw WeChat / special-input diagnostic telemetry even before filtering!
+        CharSequence rawCls = event.getClassName();
+        if ("com.tencent.mm".equals(evPkg) || type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
+            sLastInputEventDebug = "RAW: " + evPkg + " | " + (rawCls == null ? "null" : rawCls)
+                    + " | ev=" + type + " | ime=" + isSoftKeyboardVisible();
+        }
+
         AccessibilityNodeInfo editable = resolveEditableInputNode(event, type, evPkg);
         if (editable == null) {
             return false;
@@ -477,8 +540,8 @@ public class BigBangMonitorService extends AccessibilityService {
         long now = SystemClock.elapsedRealtime();
         int curTextLen = readNodeTextLength(editable, event);
         String clsStr = editable.getClassName() != null ? editable.getClassName().toString()
-                : (event.getClassName() != null ? event.getClassName().toString() : "unknown");
-        sLastInputEventDebug = evPkg + " | " + clsStr + " | ev=" + type + " | len=" + curTextLen;
+                : (rawCls != null ? rawCls.toString() : "unknown");
+        sLastInputEventDebug = "HIT: " + evPkg + " | " + clsStr + " | ev=" + type + " | len=" + curTextLen;
 
         // Detect actual typing/deleting so typing NEVER false-triggers the popup!
         if (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
@@ -497,7 +560,6 @@ public class BigBangMonitorService extends AccessibilityService {
             int fromIdx = event.getFromIndex();
             int toIdx = event.getToIndex();
             if (fromIdx != toIdx) {
-                // User is dragging a selection handle, not double-tapping
                 mLastInputTapMs = 0L;
                 return false;
             }
@@ -518,13 +580,12 @@ public class BigBangMonitorService extends AccessibilityService {
         }
         int thresholdMs = TextVaultManager.getInputDoubleTapIntervalMs();
         long dt = now - mLastInputTapMs;
-        boolean sameArea = evPkg.equals(mLastInputTapPkg)
-                && (mLastInputTapRect.isEmpty() || bounds.isEmpty()
-                || (Math.abs(bounds.centerX() - mLastInputTapRect.centerX()) < 220
-                && Math.abs(bounds.centerY() - mLastInputTapRect.centerY()) < 220));
+        // NOTE: Do NOT reject on vertical Y shift! When keyboard opens between Tap 1 and Tap 2,
+        // bottom input boxes (WeChat/QQ/SMS) shift UP by ~800-1000px via adjustResize!
+        boolean sameInputContext = evPkg.equals(mLastInputTapPkg);
 
         // Single physical tap often emits FOCUSED + CLICKED + SELECTION_CHANGED within 5..70ms -> dedup burst
-        if (mLastInputTapMs > 0 && dt < 75L && sameArea) {
+        if (mLastInputTapMs > 0 && dt < 75L && sameInputContext) {
             return false;
         }
 
@@ -544,11 +605,12 @@ public class BigBangMonitorService extends AccessibilityService {
         if (mLastInputTapMs > 0
                 && dt >= 75L
                 && dt <= thresholdMs
-                && sameArea
+                && sameInputContext
                 && type != AccessibilityEvent.TYPE_VIEW_FOCUSED) {
             mLastInputTapMs = 0L;
             mLastSelectionIndex = -1;
             captureSystemClipboardAsync();
+            ImeQuickPillController.getInstance().hideTemporarily();
             QuickVaultOverlayController.getInstance().show(evPkg);
             return true;
         }
@@ -599,6 +661,21 @@ public class BigBangMonitorService extends AccessibilityService {
         return false;
     }
 
+    private AccessibilityNodeInfo findEditableDescendant(AccessibilityNodeInfo node, boolean isWeChat, int depth) {
+        if (node == null || depth > 4) return null;
+        int count = Math.min(node.getChildCount(), 8);
+        for (int i = 0; i < count; i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child == null) continue;
+            if (isEditableNode(child, isWeChat)) {
+                return child;
+            }
+            AccessibilityNodeInfo deep = findEditableDescendant(child, isWeChat, depth + 1);
+            if (deep != null) return deep;
+        }
+        return null;
+    }
+
     private AccessibilityNodeInfo resolveEditableInputNode(AccessibilityEvent event, int type, String evPkg) {
         boolean isWeChat = "com.tencent.mm".equals(evPkg);
         try {
@@ -607,13 +684,10 @@ public class BigBangMonitorService extends AccessibilityService {
                 if (isEditableNode(src, isWeChat)) {
                     return src;
                 }
-                // Check direct children (WeChat ChatFooter / custom search bars often wrap the real EditText)
-                int count = Math.min(src.getChildCount(), 6);
-                for (int i = 0; i < count; i++) {
-                    AccessibilityNodeInfo child = src.getChild(i);
-                    if (child != null && isEditableNode(child, isWeChat)) {
-                        return child;
-                    }
+                // Deeply unwrap nested custom containers (WeChat ChatFooter / enterprise apps / WebView wrappers)
+                AccessibilityNodeInfo nested = findEditableDescendant(src, isWeChat, 0);
+                if (nested != null) {
+                    return nested;
                 }
                 // Check parent 1 level up
                 AccessibilityNodeInfo parent = src.getParent();
@@ -632,23 +706,27 @@ public class BigBangMonitorService extends AccessibilityService {
                         return focused;
                     }
                 }
-                // WeChat 8.0.52+ CEdit fallback: focused view in input strip while keyboard is open
-                if (isWeChat && (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
-                        || (src.isFocusable() && isSoftKeyboardVisible()))) {
+                // Special / WeChat bottom input strip fallback (works on BOTH Tap 1 before IME AND Tap 2!)
+                if (isWeChat || isSoftKeyboardVisible()) {
                     Rect sr = new Rect();
                     src.getBoundsInScreen(sr);
                     DisplayMetrics dm = getResources().getDisplayMetrics();
-                    if (!sr.isEmpty() && sr.height() > 30 && sr.height() < dm.heightPixels * 0.30f
-                            && sr.width() > dm.widthPixels * 0.25f) {
+                    boolean looksLikeBottomInput = !sr.isEmpty()
+                            && sr.height() >= 30 && sr.height() < dm.heightPixels * 0.25f
+                            && sr.width() > dm.widthPixels * 0.28f
+                            && sr.centerY() > dm.heightPixels * 0.35f;
+                    if (looksLikeBottomInput && (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
+                            || src.isFocusable() || src.isFocused())) {
                         return src;
                     }
                 }
             } else {
-                // Null-source fallback (WeChat CustomTextView sometimes omits event source)
+                // Null-source fallback (WeChat CustomTextView & custom offline editors sometimes omit source)
                 CharSequence cls = event.getClassName();
                 String clsName = cls == null ? "" : cls.toString();
                 if (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
-                        || isInputClassName(clsName, isWeChat)) {
+                        || isInputClassName(clsName, isWeChat)
+                        || (isWeChat && isSoftKeyboardVisible())) {
                     AccessibilityNodeInfo focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
                     if (focused != null) {
                         return focused;
@@ -812,10 +890,11 @@ public class BigBangMonitorService extends AccessibilityService {
 
             if (pasted) {
                 ToastUtil.show(finalIsMedia ? "已粘贴到输入框" : "已粘贴（" + (finalText == null ? 0 : finalText.length()) + " 字）");
+                handler.postDelayed(this::syncImeQuickPillState, 450);
                 return;
             }
 
-            // Tier 3: Shizuku hardware KEYCODE_PASTE (279) — penetrates custom/WebView/anti-a11y inputs!
+            // Tier 3: Shizuku hardware KEYCODE_PASTE (279) — penetrates WeChat CustomTextView/WebView/Flutter/anti-a11y inputs!
             if (ShizukuBridge.isPermissionGranted()) {
                 mClipboardIoExecutor.execute(() -> {
                     String out = null;
@@ -824,12 +903,16 @@ public class BigBangMonitorService extends AccessibilityService {
                     } catch (Throwable ignored) {
                     }
                     final boolean ok = out != null;
-                    handler.post(() -> ToastUtil.show(ok ? "已通过极速通道粘贴到输入框" : "已复制到剪贴板，请长按输入框粘贴"));
+                    handler.post(() -> {
+                        ToastUtil.show(ok ? "已通过极速通道粘贴到输入框" : "已复制到剪贴板，请长按输入框粘贴");
+                        handler.postDelayed(this::syncImeQuickPillState, 450);
+                    });
                 });
             } else {
                 ToastUtil.show("已复制到剪贴板，请长按输入框粘贴");
+                handler.postDelayed(this::syncImeQuickPillState, 450);
             }
-        }, 190);
+        }, 230);
     }
 
     // ==================== Seamless Producer-Consumer Continuous Scroll + PP-OCRv6 ====================

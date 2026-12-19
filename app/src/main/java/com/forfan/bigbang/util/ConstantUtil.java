@@ -189,6 +189,7 @@ public class ConstantUtil {
     public static final String VAULT_CLIPBOARD_CAPTURE = "vault_clipboard_capture";
     public static final String VAULT_CAPTURE_MEDIA_FILES = "vault_capture_media_files";
     public static final String VAULT_INPUT_DOUBLE_TAP_ENABLED = "vault_input_double_tap_enabled";
+    public static final String VAULT_IME_QUICK_PILL_ENABLED = "vault_ime_quick_pill_enabled";
     public static final String VAULT_INPUT_DOUBLE_TAP_INTERVAL = "vault_input_double_tap_interval";
     public static final String VAULT_MAX_HISTORY_COUNT = "vault_max_history_count";
     public static final int DEFAULT_INPUT_DOUBLE_TAP_INTERVAL = 400;

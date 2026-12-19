@@ -58,9 +58,16 @@ public final class ClipboardSettingsDialog {
         // 3. Input-box rapid double-tap popup toggle
         SwitchCompat swDoubleTap = addToggleRow(context, root,
                 "任意输入框快速双击弹出历史窗口",
-                "在微信/浏览器/备忘录等输入框连点两下，秒弹历史搜索与直接粘贴/炸词粘贴",
+                "在微信/浏览器/备忘录等输入框连点两下，秒弹历史搜索与直接粘贴/原位炸词粘贴",
                 TextVaultManager.isInputDoubleTapEnabled(),
                 checked -> SPHelper.save(ConstantUtil.VAULT_INPUT_DOUBLE_TAP_ENABLED, checked));
+
+        // 3b. IME Companion Floating Quick Pill (100% immune to WeChat/custom/offline input boxes!)
+        SwitchCompat swImePill = addToggleRow(context, root,
+                "键盘弹出时显示「📋 历史」悬浮捷径（强烈推荐）",
+                "攻克微信「可按住转文字」及自绘/离线/加密输入框屏蔽双击问题：键盘弹出自动浮现，收起自动隐藏，可上下拖动",
+                TextVaultManager.isImeQuickPillEnabled(),
+                checked -> SPHelper.save(ConstantUtil.VAULT_IME_QUICK_PILL_ENABLED, checked));
 
         // 4. Double-tap speed interval slider (150ms ~ 800ms)
         int curInterval = TextVaultManager.getInputDoubleTapIntervalMs();
@@ -238,6 +245,7 @@ public final class ClipboardSettingsDialog {
         swClip.getId();
         swMedia.getId();
         swDoubleTap.getId();
+        swImePill.getId();
 
         new AlertDialog.Builder(context)
                 .setTitle("⚙️ 专业剪贴板与历史设置")

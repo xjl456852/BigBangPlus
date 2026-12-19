@@ -149,6 +149,7 @@ public class QuickVaultOverlayController {
             return;
         }
         dismissInternal();
+        ImeQuickPillController.getInstance().hideTemporarily();
         mSourcePackage = sourcePackage == null ? "" : sourcePackage;
         mCurrentCategory = TextVaultManager.CAT_ALL;
         mCurrentQuery = "";
@@ -888,7 +889,7 @@ public class QuickVaultOverlayController {
     // ==================== Dismiss & History Card Rendering ====================
 
     private void hideSearchKeyboard() {
-        if (mEtSearch != null) {
+        if (mEtSearch != null && mEtSearch.hasFocus()) {
             try {
                 InputMethodManager imm = (InputMethodManager) mAppContext.getSystemService(Context.INPUT_METHOD_SERVICE);
                 if (imm != null) imm.hideSoftInputFromWindow(mEtSearch.getWindowToken(), 0);
