@@ -89,7 +89,7 @@ public class BigBangActivity extends BaseActivity {
             init();
         } catch (Throwable e) {
             e.printStackTrace();
-            ToastUtil.show("打开炸词失败: " + e.getMessage());
+            ToastUtil.show("打开分词失败: " + e.getMessage());
             finish();
         }
     }
@@ -164,7 +164,7 @@ public class BigBangActivity extends BaseActivity {
         if (!fromVault) {
             String sourceMethod = intent.getStringExtra(EXTRA_SOURCE_METHOD);
             if (TextUtils.isEmpty(sourceMethod)) {
-                sourceMethod = "炸词捕获";
+                sourceMethod = "分词捕获";
             }
             TextVaultManager.getInstance(this).addEntry("", "自动保存记录", str, sourceMethod);
         }
@@ -382,7 +382,7 @@ public class BigBangActivity extends BaseActivity {
 
             // Always record every copied BigBang selection into History & arm Anti-Hijack Shield
             TextVaultManager vault = TextVaultManager.getInstance(appCtx);
-            vault.addEntry("", "炸词复制", finalText, "炸词复制");
+            vault.addEntry("", "分词复制", finalText, "分词复制");
             vault.armClipboardGuard(finalText, "");
 
             Intent intent = new Intent(ConstantUtil.BROADCAST_SET_TO_CLIPBOARD);

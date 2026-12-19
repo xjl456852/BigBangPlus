@@ -44,7 +44,7 @@ public final class ClipboardSettingsDialog {
         // 1. Auto-capture clipboard toggle
         SwitchCompat swClip = addToggleRow(context, root,
                 "全系统剪贴板自动收录到历史",
-                "在任意软件复制文字、炸词复制、或复制图片/文件，自动归档到本地历史",
+                "在任意软件复制文字、分词复制、或复制图片/文件，自动归档到本地历史",
                 TextVaultManager.isClipboardCaptureEnabled(),
                 checked -> SPHelper.save(ConstantUtil.VAULT_CLIPBOARD_CAPTURE, checked));
 
@@ -58,7 +58,7 @@ public final class ClipboardSettingsDialog {
         // 3. Input-box rapid double-tap popup toggle
         SwitchCompat swDoubleTap = addToggleRow(context, root,
                 "任意输入框快速双击弹出历史窗口",
-                "在微信/浏览器/备忘录等输入框连点两下，秒弹历史搜索与直接粘贴/原位炸词粘贴（也可长按侧边悬浮球「历史」随时弹出）",
+                "在微信/浏览器/备忘录等输入框连点两下，秒弹历史搜索与直接粘贴/原位分词粘贴（也可长按侧边悬浮球「历史」随时弹出）",
                 TextVaultManager.isInputDoubleTapEnabled(),
                 checked -> SPHelper.save(ConstantUtil.VAULT_INPUT_DOUBLE_TAP_ENABLED, checked));
 

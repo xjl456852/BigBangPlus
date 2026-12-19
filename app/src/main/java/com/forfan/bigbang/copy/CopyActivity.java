@@ -38,9 +38,6 @@ import com.forfan.bigbang.util.ConstantUtil;
 import com.forfan.bigbang.util.ToastUtil;
 import com.forfan.bigbang.util.UrlCountUtil;
 import com.forfan.bigbang.vault.TextVaultManager;
-import com.google.android.material.bottomsheet.BottomSheetBehavior;
-import com.google.android.material.bottomsheet.BottomSheetDialog;
-import com.shang.utils.StatusBarCompat;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -68,6 +65,7 @@ public class CopyActivity extends BaseActivity {
     private static final java.util.concurrent.atomic.AtomicInteger sBridgeSeq = new java.util.concurrent.atomic.AtomicInteger(1);
     private static volatile int sBridgeToken = 0;
     private static volatile ArrayList<CopyNode> sBridgeNodes = null;
+    private static volatile long sLastAutoOcrUpgradeMs = 0L;
 
     public static int stashNodesForIntent(ArrayList<CopyNode> nodes) {
         int token = sBridgeSeq.incrementAndGet();
@@ -97,7 +95,6 @@ public class CopyActivity extends BaseActivity {
     private boolean mBottomDockHidden = false;
     private TextView mBtnSimplify;
     private TextView mBtnSelectAll;
-    private TextView mBtnEdit;
     private TextView mBtnBigBang;
     private TextView mBtnCopy;
 
@@ -118,7 +115,6 @@ public class CopyActivity extends BaseActivity {
     private int mScreenHeight = 2400;
     private String mSourcePackage = "";
 
-    private BottomSheetDialog mBottomSheetDialog;
     private OnCopyNodeViewClickCallback mOnCopyNodeViewClickCallback;
 
     @Override
@@ -206,7 +202,7 @@ public class CopyActivity extends BaseActivity {
                     mSelectedNodes.add(nodeView);
                 }
                 updateStatusHint();
-                showSelectedTextEditor();
+                sendSelectionToBigBang(null);
             }
 
             @Override
@@ -235,7 +231,9 @@ public class CopyActivity extends BaseActivity {
 
         // Wait until layout completes so getLocationOnScreen() returns exact 0px physical offset!
         mNodesContainer.post(() -> {
+            if (isFinishing() || isDestroyed()) return;
             prepareFilteredNodeLists();
+            if (isFinishing() || isDestroyed()) return;
             renderCurrentNodes();
         });
     }
@@ -245,10 +243,6 @@ public class CopyActivity extends BaseActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         try {
-            if (mBottomSheetDialog != null && mBottomSheetDialog.isShowing()) {
-                mBottomSheetDialog.dismiss();
-            }
-            mBottomSheetDialog = null;
             if (mFrozenBgBitmap != null && !mFrozenBgBitmap.isRecycled()) {
                 mFrozenBgBitmap.recycle();
                 mFrozenBgBitmap = null;
@@ -374,16 +368,7 @@ public class CopyActivity extends BaseActivity {
         mBtnSelectAll = makeDockBtn("全选", "#455A64");
         mBtnSelectAll.setOnClickListener(v -> toggleSelectAll());
 
-        mBtnEdit = makeDockBtn("编辑", "#FB8C00");
-        mBtnEdit.setOnClickListener(v -> {
-            if (mSelectedNodes.isEmpty()) {
-                ToastUtil.show("请先点选文字框");
-                return;
-            }
-            showSelectedTextEditor();
-        });
-
-        mBtnBigBang = makeDockBtn("炸词", "#1E88E5");
+        mBtnBigBang = makeDockBtn("分词", "#1E88E5");
         mBtnBigBang.setOnClickListener(v -> sendSelectionToBigBang(null));
 
         mBtnCopy = makeDockBtn("复制", "#43A047");
@@ -391,7 +376,6 @@ public class CopyActivity extends BaseActivity {
 
         btnRow.addView(mBtnSimplify);
         btnRow.addView(mBtnSelectAll);
-        btnRow.addView(mBtnEdit);
         btnRow.addView(mBtnBigBang);
         btnRow.addView(mBtnCopy);
         mBottomDock.addView(btnRow, new LinearLayout.LayoutParams(
@@ -561,6 +545,39 @@ public class CopyActivity extends BaseActivity {
             }
         }
         mCleanAllNodes = new ArrayList<>(allClean);
+
+        // Universal zero-box failsafe: if filtering out status-bar, nav-bar & oversized containers leaves
+        // ZERO real visible boxes in the middle screen (e.g. Alipay "我的"/Cube/Mini-Program/self-drawn pages,
+        // whether launched via Accessibility or Vector/Xposed), auto-upgrade seamlessly to PP-OCRv6 visual boxes!
+        if (!mIsOcrMode) {
+            int realBodyBoxes = 0;
+            int bodyTop = Math.max(mStatusBarInset + dp(12), (int) (refH * 0.08f));
+            int bodyBottom = Math.min(refH - mNavBarInset - dp(24), (int) (refH * 0.89f));
+            for (CopyNode n : mCleanAllNodes) {
+                Rect r = n.getBound();
+                long area = (long) r.width() * (long) r.height();
+                if (r.bottom > bodyTop && r.top < bodyBottom && area < screenArea * 0.70f) {
+                    realBodyBoxes++;
+                }
+            }
+            boolean isShieldedTarget = "com.eg.android.AlipayGphone".equals(mSourcePackage)
+                    || "com.tencent.mm".equals(mSourcePackage);
+            boolean needOcrUpgrade = mCleanAllNodes.isEmpty()
+                    || realBodyBoxes == 0
+                    || (isShieldedTarget && realBodyBoxes < 3);
+            if (needOcrUpgrade && (System.currentTimeMillis() - sLastAutoOcrUpgradeMs) > 2500L) {
+                sLastAutoOcrUpgradeMs = System.currentTimeMillis();
+                final Context appCtx = getApplicationContext();
+                finish();
+                overridePendingTransition(0, 0);
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                    Intent i = new Intent(ConstantUtil.UNIVERSAL_COPY_OCR_BOXES_BROADCAST);
+                    i.setPackage(appCtx.getPackageName());
+                    appCtx.sendBroadcast(i);
+                }, 130);
+                return;
+            }
+        }
         if (mCleanAllNodes.isEmpty()) {
             mCleanAllNodes = new ArrayList<>(mRawNodes);
         }
@@ -749,55 +766,8 @@ public class CopyActivity extends BaseActivity {
         }
     }
 
-    private void showSelectedTextEditor() {
-        mBottomSheetDialog = new BottomSheetDialog(this) {
-            @Override
-            protected void onCreate(Bundle savedInstanceState) {
-                super.onCreate(savedInstanceState);
-                StatusBarCompat.setTranslucentStatus(getWindow(), true);
-            }
-        };
-        View view = getLayoutInflater().inflate(R.layout.dialog_copy_text_editor, null);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        view.setLayoutParams(lp);
-        TextView textView = view.findViewById(R.id.text);
-        textView.setText(getSelectedText());
-        view.findViewById(R.id.fab_copy).setOnClickListener(v -> {
-            String cur = getSelectedTextViewText(textView);
-            mBottomSheetDialog.dismiss();
-            sendSelectionToBigBang(cur);
-        });
-        mBottomSheetDialog.setContentView(view);
-        if (view.getParent() instanceof View) {
-            ((View) view.getParent()).setBackgroundColor(Color.TRANSPARENT);
-            BottomSheetBehavior<View> behavior = BottomSheetBehavior.from((View) view.getParent());
-            mBottomSheetDialog.setOnShowListener(d -> behavior.setState(BottomSheetBehavior.STATE_EXPANDED));
-        }
-        mBottomSheetDialog.show();
-    }
-
-    private String getSelectedTextViewText(TextView textView) {
-        if (textView == null) return getSelectedText();
-        CharSequence text = textView.getText();
-        if (textView.getSelectionStart() != textView.getSelectionEnd()
-                && textView.getSelectionStart() >= 0 && textView.getSelectionEnd() >= 0) {
-            int s = Math.min(textView.getSelectionStart(), textView.getSelectionEnd());
-            int e = Math.max(textView.getSelectionStart(), textView.getSelectionEnd());
-            return text.subSequence(s, e).toString();
-        }
-        return text.toString();
-    }
-
     @Override
     protected void onDestroy() {
-        try {
-            if (mBottomSheetDialog != null && mBottomSheetDialog.isShowing()) {
-                mBottomSheetDialog.dismiss();
-            }
-        } catch (Throwable ignored) {
-        }
-        mBottomSheetDialog = null;
         if (mFrozenBgBitmap != null && !mFrozenBgBitmap.isRecycled()) {
             mFrozenBgBitmap.recycle();
             mFrozenBgBitmap = null;

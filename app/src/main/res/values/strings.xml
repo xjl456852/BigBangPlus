@@ -24,7 +24,7 @@
     <string name="monitor_clipboard">监控剪贴板</string>
     <string name="problem_content">\t\t\t如果本产品出现一些使用异常，包括监控不工作，或者悬浮球或通知栏经常消失，程序经常被清理，请先确保您已经将本产品添加到了手机管家的清理白名单中，并允许自启动。</string>
     <string name="loading">加载中...</string>
-    <string name="stringValue1">万能分词（BigBangPlus）是您的全离线取词与炸词助手，支持 PP-OCRv6 离线识图、无缝连续滚动采集、Jieba 35万词离线分词与多格式导出</string>
+    <string name="stringValue1">万能分词（BigBangPlus）是您的全离线取词与分词助手，支持 PP-OCRv6 离线识图、无缝连续滚动采集、Jieba 35万词离线分词与多格式导出</string>
     <string name="recover_tips">重新显示使用提示</string>
     <string name="stringValue3">从图库中选取图片识别</string>
     <string name="stringValue2">开启万能分词之旅</string>
@@ -34,7 +34,7 @@
     <string name="stringValue5">重新识别</string>
     <string name="stringValue4">拍照识别</string>
     <string name="stringValue7">© 2026 万能分词 (BigBangPlus) · 作者：解江磊</string>
-    <string name="stringValue6">全离线 AI 识图炸词 · 畅快取词每一刻</string>
+    <string name="stringValue6">全离线 AI 识图分词 · 畅快取词每一刻</string>
     <string name="share_request_confirm_like">当然！</string>
     <string name="stringValue9">翻译结果：</string>
     <string name="sorry_for_parse_fail">抱歉，解析失败</string>
@@ -45,8 +45,8 @@
     <string name="perm_tip">缺少运行所需权限。\n请点击"设置"-"权限"-打开权限。\n再点击两次后退按钮返回本页。</string>
     <string name="monitor_click">监控点击/长按</string>
     <string name="monitor_click_into">需要开启辅助服务，在一些比较奇葩的应用中可能无法使用</string>
-    <string name="setting_bigbang">设置炸词界面样式</string>
-    <string name="setting_bigbang_intro">您可以调节炸词文字的间距、大小、背景颜色等</string>
+    <string name="setting_bigbang">设置分词界面样式</string>
+    <string name="setting_bigbang_intro">您可以调节分词文字的间距、大小、背景颜色等</string>
     <string name="setting_search_engine">设置默认搜索引擎</string>
     <string name="setting_search_engine_into">您可以设置，添加内置浏览器使用的默认搜索引擎</string>
     <string name="confirm_known">我知道了</string>
@@ -69,7 +69,7 @@
     <string name="ask_again">请给予应用必要权限，让程序可正常工作。</string>
     <string name="share_request_msg_dislike">愿意给我们一些建议吗？</string>
     <string name="share_request_msg_like">愿意分享给您的朋友吗？</string>
-    <string name="about_content">万能分词（BigBangPlus）是由 解江磊 深度重构打造的独立全离线文字提取与分词工具。\n\n核心特性：\n• 内置 PaddleOCR PP-OCRv6_medium（50语言离线识图，原生 16 KB 对齐适配 Android 17）\n• 内置 Jieba 35万词库 + HMM 全离线炸词引擎，零联网、零广告、空闲零耗电\n• 定格原图 0px 零偏移视觉选框 + 异步队列无缝连续滚动采集\n• 支持免 Root Shizuku 增强及 Root + LSPosed 深度解除限制\n\n作者：解江磊\n版本号：%1$s</string>
+    <string name="about_content">万能分词（BigBangPlus）是由 解江磊 深度重构打造的独立全离线文字提取与分词工具。\n\n核心特性：\n• 内置 PaddleOCR PP-OCRv6_medium（50语言离线识图，原生 16 KB 对齐适配 Android 17）\n• 内置 Jieba 35万词库 + HMM 全离线分词引擎，零联网、零广告、空闲零耗电\n• 定格原图 0px 零偏移视觉选框 + 异步队列无缝连续滚动采集\n• 支持免 Root Shizuku 增强及 Root + LSPosed 深度解除限制\n\n作者：解江磊\n版本号：%1$s</string>
     <string name="donate">我给作者加鸡腿</string>
     <string name="donate_now">保存收款码</string>
     <string name="join_qq">访问 GitHub 仓库</string>
@@ -137,7 +137,7 @@
     <string name="save_">保存</string>
     <string name="ocr_">识别</string>
     <string name="copy_">复制</string>
-    <string name="bigbang_">炸词</string>
+    <string name="bigbang_">分词</string>
     <string name="translate">翻译</string>
     <string name="drag_select_mode">框选模式</string>
     <string name="drag_select_mode_done">非框选模式</string>
@@ -162,7 +162,7 @@
 
 
 
-    <string name="share_content">推荐一款超好用的全离线取词神器「万能分词 (BigBangPlus)」！内置 PP-OCRv6 离线识图 + Jieba 35万词炸词 + 无缝连续滚动采集，适配 Android 17，开源免费：https://github.com/xjl456852/BigBangPlus</string>
+    <string name="share_content">推荐一款超好用的全离线取词神器「万能分词 (BigBangPlus)」！内置 PP-OCRv6 离线识图 + Jieba 35万词分词 + 无缝连续滚动采集，适配 Android 17，开源免费：https://github.com/xjl456852/BigBangPlus</string>
     <string name="share_no_wechat">你还没有安装微信</string>
     <string name="share_error">分享失败</string>
 
@@ -457,7 +457,7 @@ PS：xposed的触发方式和普通版本不一样，各有优劣，我们都会
 
     <string name="bb_long_press_toast">试试长按一个词组</string>
     <string name="xp_monitor_click_hint">需要对每个应用单独设置合适的点击方式</string>
-    <string name="xp_monitor_click_msg">Xposed点击炸词</string>
+    <string name="xp_monitor_click_msg">Xposed点击分词</string>
 
 
     <string name="is_stick_view">固定悬浮球位置</string>
@@ -468,7 +468,7 @@ PS：xposed的触发方式和普通版本不一样，各有优劣，我们都会
 
     <string name="unread_feed_back">有%s条未读回复反馈，点击查看</string>
 
-    <string name="click_to_edit">修改内容后，长按或点击炸词开始分词</string>
+    <string name="click_to_edit">修改内容后，长按或点击开始分词</string>
 
     <string name="jump_introduction">跳过</string>
     <string name="jump_toast">如果遇到问题，你可以重新查看此页</string>

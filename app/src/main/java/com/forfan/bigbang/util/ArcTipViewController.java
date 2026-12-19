@@ -72,7 +72,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  *     3: 全局  (classic Universal Copy -> auto-save & BigBang)
  *     4: 开/关 (BigBang click trigger toggle)
  * - During active scroll collection, the tiny edge ball itself turns into a compact crimson
- *   "● 停 / N段" pill — tapping it stops, auto-saves to History, and immediately opens BigBang 炸词!
+ *   "● 停 / N段" pill — tapping it stops, auto-saves to History, and immediately opens BigBang 分词!
  */
 public class ArcTipViewController implements View.OnTouchListener {
     private static final String TAG = "TipViewController";
@@ -998,7 +998,7 @@ public class ArcTipViewController implements View.OnTouchListener {
                 "历史中心（长按弹出极速悬浮粘贴窗）",
                 "手动滚动采集（长按选自动/OCR/Shizuku）",
                 "手动框选截屏（支持保存/分享/离线OCR）",
-                "全屏 PP-OCRv6 离线识图（自动存历史并炸词）",
+                "全屏 PP-OCRv6 离线识图（自动存历史并分词）",
                 "增强版全局复制（精简框+零偏移）",
                 showBigBang ? "点击触发已开" : "点击触发已关"
         };
@@ -1061,10 +1061,10 @@ public class ArcTipViewController implements View.OnTouchListener {
             case 1: // 手动滚动采集（一键开启，浮球变红点停）
                 startManualScrollMode();
                 break;
-            case 2: // 1-tap 手动框选截屏（支持保存 / 分享 / 离线 OCR / 炸词）
+            case 2: // 1-tap 手动框选截屏（支持保存 / 分享 / 离线 OCR / 分词）
                 launchManualScreenshot();
                 break;
-            case 3: // 静默离线 PP-OCRv6_medium -> 自动保存历史 + 立即打开炸词
+            case 3: // 静默离线 PP-OCRv6_medium -> 自动保存历史 + 立即打开分词
                 triggerSilentOfflineOcr();
                 break;
             case 4: // 增强版全局复制（延迟 180ms 等悬浮菜单彻底收起并交还焦点，确保精准抓取文字节点！）
@@ -1101,7 +1101,7 @@ public class ArcTipViewController implements View.OnTouchListener {
     private void handleMenuLongClick(int position) {
         vibrateShort();
         switch (position) {
-            case 0: // 长按「历史」-> 弹出极速悬浮历史窗口（支持即时搜索 / 直接粘贴 / 炸词粘贴 / 图片OCR）
+            case 0: // 长按「历史」-> 弹出极速悬浮历史窗口（支持即时搜索 / 直接粘贴 / 分词粘贴 / 图片OCR）
                 showFloatImageView();
                 QuickVaultOverlayController.getInstance().show("");
                 break;
@@ -1146,7 +1146,7 @@ public class ArcTipViewController implements View.OnTouchListener {
                 intent.putExtra(BigBangActivity.EXTRA_FROM_VAULT, fromVault);
                 mContext.startActivity(intent);
             } catch (Throwable e) {
-                ToastUtil.show("打开炸词失败: " + e.getMessage());
+                ToastUtil.show("打开分词失败: " + e.getMessage());
             }
         });
     }
@@ -1404,7 +1404,7 @@ public class ArcTipViewController implements View.OnTouchListener {
             panel.setBackground(bg);
 
             TextView title = new TextView(mContext);
-            title.setText("选择采集模式（自动保存并炸词）");
+            title.setText("选择采集模式（自动保存并分词）");
             title.setTextColor(Color.parseColor("#90CAF9"));
             title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
             title.setPadding(ViewUtil.dp2px(4), 0, ViewUtil.dp2px(4), ViewUtil.dp2px(8));

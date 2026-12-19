@@ -990,7 +990,7 @@ public class BigBangMonitorService extends AccessibilityService {
         if (mManualOcrStopRequested) {
             int rem = Math.max(0, mQueuedOcrPages.get() - mProcessedOcrPages.get());
             ToastUtil.show(rem > 0
-                    ? "正在后台完成剩余 " + rem + " 屏识图，马上打开炸词…"
+                    ? "正在后台完成剩余 " + rem + " 屏识图，马上打开分词…"
                     : "正在收尾合并文字，请稍候…");
             return;
         }
@@ -1105,7 +1105,7 @@ public class BigBangMonitorService extends AccessibilityService {
             if (sessionToken == mScrollSessionSeq.get()) {
                 final int rem = Math.max(0, mQueuedOcrPages.get() - mProcessedOcrPages.get());
                 if (rem > 0) {
-                    handler.post(() -> ToastUtil.show("正在整理剩余 " + rem + " 屏文字，完成后自动打开炸词…"));
+                    handler.post(() -> ToastUtil.show("正在整理剩余 " + rem + " 屏文字，完成后自动打开分词…"));
                 }
             }
         }
@@ -1435,7 +1435,7 @@ public class BigBangMonitorService extends AccessibilityService {
 
     private void finalizeAndOpenCapturedEntry(TextVaultManager.VaultEntry saved, String emptyHint) {
         if (saved != null && !TextUtils.isEmpty(saved.text)) {
-            ToastUtil.show("已自动存入历史记录（共 " + saved.text.length() + " 字），正在打开炸词…");
+            ToastUtil.show("已自动存入历史记录（共 " + saved.text.length() + " 字），正在打开分词…");
             openBigBangWithText(saved.text);
         } else {
             ToastUtil.show(emptyHint);
@@ -1452,7 +1452,7 @@ public class BigBangMonitorService extends AccessibilityService {
                 intent.putExtra(BigBangActivity.EXTRA_FROM_VAULT, true);
                 startActivity(intent);
             } catch (Throwable e) {
-                ToastUtil.show("打开炸词失败: " + e.getMessage());
+                ToastUtil.show("打开分词失败: " + e.getMessage());
             }
         });
     }
@@ -1939,51 +1939,81 @@ public class BigBangMonitorService extends AccessibilityService {
     private boolean mZombieRebindAttempted = false;
 
     /**
-     * Detects apps that actively blank/obfuscate Accessibility text nodes (e.g., WeChat Android 8.0.52+
-     * or custom Canvas/Flutter apps).
+     * Detects screens that blank/obfuscate Accessibility text nodes (e.g., WeChat 8.0.52+,
+     * Alipay "我的"/Cube/Mini-Program/security views, or any Canvas/Flutter/WebView screen whose
+     * only exposed nodes are status-bar / bottom-tab chrome or oversized wrappers).
      */
-    private boolean isWeChatShielded(CaptureSnapshot snap) {
-        String pkg = (snap != null && !TextUtils.isEmpty(snap.packageName)) ? snap.packageName : mCurrentPackage;
-        if (!"com.tencent.mm".equals(pkg)) return false;
+    private boolean isShieldedOrEmptyBody(CaptureSnapshot snap) {
         if (snap == null || snap.nodes == null || snap.nodes.isEmpty()) return true;
+        String pkg = !TextUtils.isEmpty(snap.packageName) ? snap.packageName : mCurrentPackage;
+        boolean isWeChat = "com.tencent.mm".equals(pkg);
+        boolean isAlipay = "com.eg.android.AlipayGphone".equals(pkg);
+
         WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         DisplayMetrics dm = new DisplayMetrics();
         if (wm != null) wm.getDefaultDisplay().getRealMetrics(dm);
+        int w = dm.widthPixels > 0 ? dm.widthPixels : 1080;
         int h = dm.heightPixels > 0 ? dm.heightPixels : 2400;
-        int topZone = (int) (h * 0.11f);
-        int bottomZone = (int) (h * 0.88f);
+        long screenArea = (long) w * (long) h;
+        int topZone = (int) (h * 0.08f);
+        int bottomZone = (int) (h * 0.89f);
+
         int realBodyNodes = 0;
         int realBodyChars = 0;
         for (CopyNode n : snap.nodes) {
             if (n == null || n.getBound() == null || TextUtils.isEmpty(n.getContent())) continue;
             Rect r = n.getBound();
-            if (r.top < topZone || r.bottom > bottomZone) continue;
+            if (r.width() < 12 || r.height() < 12) continue;
+            // Ignore status bar, bottom navigation/tab bar, and oversized full-screen containers
+            if (r.bottom <= topZone || r.top >= bottomZone) continue;
+            long area = (long) r.width() * (long) r.height();
+            if (area > screenArea * 0.75f) continue;
+
             String txt = n.getContent().trim();
-            if (txt.length() >= 2 && !"微信".equals(txt) && !"通讯录".equals(txt)
-                    && !"发现".equals(txt) && !"我".equals(txt) && !"返回".equals(txt)
-                    && !"更多".equals(txt) && !"更多功能按钮，已折叠".equals(txt)) {
-                realBodyNodes++;
-                realBodyChars += txt.length();
-            }
+            if (txt.isEmpty()) continue;
+            if (isChromeBoilerplateText(txt)) continue;
+
+            realBodyNodes++;
+            realBodyChars += txt.length();
         }
-        // WeChat 8.0.52+ blanks chat bubbles & list text -> almost zero body text nodes
-        return realBodyNodes < 3 || realBodyChars < 18;
+        if (isWeChat) {
+            return realBodyNodes < 3 || realBodyChars < 18;
+        }
+        if (isAlipay) {
+            // Alipay Home has rich native nodes, while Alipay "我的"/Cube/Wallet screens expose 0-2 chrome nodes
+            return realBodyNodes < 3 || realBodyChars < 10;
+        }
+        // Universal guard for ANY app: if zero real selectable body nodes exist, seamlessly upgrade to PP-OCRv6!
+        return realBodyNodes == 0;
+    }
+
+    private boolean isChromeBoilerplateText(String txt) {
+        return "微信".equals(txt) || "通讯录".equals(txt) || "发现".equals(txt) || "我".equals(txt)
+                || "返回".equals(txt) || "关闭".equals(txt) || "更多".equals(txt)
+                || "更多功能按钮，已折叠".equals(txt)
+                || "支付宝".equals(txt) || "首页".equals(txt) || "理财".equals(txt)
+                || "生活".equals(txt) || "消息".equals(txt) || "我的".equals(txt)
+                || "视频".equals(txt) || "设置".equals(txt);
+    }
+
+    private boolean isWeChatShielded(CaptureSnapshot snap) {
+        return isShieldedOrEmptyBody(snap);
     }
 
     private boolean isLikelyShieldedOrEmpty(CaptureSnapshot snap) {
         if (snap == null || snap.nodes == null || snap.nodes.isEmpty() || snap.texts == null || snap.texts.isEmpty()) {
             return true;
         }
-        return isWeChatShielded(snap);
+        return isShieldedOrEmptyBody(snap);
     }
 
     private void UniversalCopy() {
         CaptureSnapshot snap = captureDeepScreenTexts();
 
         if (isLikelyShieldedOrEmpty(snap)) {
-            boolean isWeChat = "com.tencent.mm".equals(mCurrentPackage)
-                    || (snap != null && "com.tencent.mm".equals(snap.packageName));
-            int maxRetries = isWeChat ? 1 : 3;
+            String pkg = (snap != null && !TextUtils.isEmpty(snap.packageName)) ? snap.packageName : mCurrentPackage;
+            boolean fastFallback = "com.tencent.mm".equals(pkg) || "com.eg.android.AlipayGphone".equals(pkg);
+            int maxRetries = fastFallback ? 1 : 3;
             if (retryTimes < maxRetries) {
                 ++retryTimes;
                 // Flush Android 13-17 AccessibilityInteractionClient stale node cache before retry!
@@ -2065,6 +2095,12 @@ public class BigBangMonitorService extends AccessibilityService {
                     ToastUtil.show("截屏失败，请重试");
                     return;
                 }
+                if (isAllBlackBitmap(softBitmap)) {
+                    softBitmap.recycle();
+                    mUniversalCopyFallbackBusy.set(false);
+                    ToastUtil.show("当前页面启用了防截屏保护（FLAG_SECURE），请在 Vector 中勾选该应用后重试");
+                    return;
+                }
                 ToastUtil.show("已定格画面，PP-OCRv6 正在离线识别文字块…");
                 final int bmpW = softBitmap.getWidth();
                 final int bmpH = softBitmap.getHeight();
@@ -2109,6 +2145,24 @@ public class BigBangMonitorService extends AccessibilityService {
                 ToastUtil.show("截屏失败（" + reason + "），请尝试悬浮菜单「截屏」或「OCR」");
             }
         }), 200);
+    }
+
+    private boolean isAllBlackBitmap(Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled()) return true;
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        if (w < 16 || h < 16) return true;
+        for (int gy = 1; gy <= 5; gy++) {
+            int py = (h * gy) / 6;
+            for (int gx = 1; gx <= 4; gx++) {
+                int px = (w * gx) / 5;
+                int c = bmp.getPixel(px, py);
+                if (((c >> 16) & 0xFF) > 6 || ((c >> 8) & 0xFF) > 6 || (c & 0xFF) > 6) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private boolean checkBound(Rect var1, int var2, int var3) {

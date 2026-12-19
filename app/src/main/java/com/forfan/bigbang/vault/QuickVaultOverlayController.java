@@ -61,7 +61,7 @@ import java.util.regex.Pattern;
  * Luxury Obsidian-Glass Quick History + In-Place Jieba BigBang Paste Overlay (v2.0.1).
  *
  * Key architecture upgrades:
- * - Zero Activity launch for "炸词粘贴" & "OCR炸词贴": runs 100% IN-PLACE inside the overlay!
+ * - Zero Activity launch for "分词粘贴" & "OCR分词贴": runs 100% IN-PLACE inside the overlay!
  *   Eliminates Android 15-17 BAL blocks, crashes, and task switches while preserving exact cursor position!
  * - Built-in Jieba 350k offline word segmentation + contiguous multi-line drag selection right in the sheet!
  * - Always defers WindowManager.removeView() via Handler.post() to avoid Android 17 ViewRootImpl dispatch crashes.
@@ -387,7 +387,7 @@ public class QuickVaultOverlayController {
         pane.addView(scrollView, listLp);
 
         TextView tip = new TextView(mUiContext);
-        tip.setText("轻点卡片直接粘贴进输入框 · 点「炸词粘贴」原位秒选词语回填");
+        tip.setText("轻点卡片直接粘贴进输入框 · 点「分词粘贴」原位秒选词语回填");
         tip.setTextColor(Color.parseColor("#94A3B8"));
         tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         tip.setGravity(Gravity.CENTER);
@@ -414,7 +414,7 @@ public class QuickVaultOverlayController {
         header.addView(btnBack);
 
         TextView title = new TextView(mUiContext);
-        title.setText("✨ 极速炸词回填");
+        title.setText("✨ 极速分词回填");
         title.setTextColor(Color.WHITE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
         title.getPaint().setFakeBoldText(true);
@@ -695,7 +695,7 @@ public class QuickVaultOverlayController {
         }
         // Save the segmented selection to History & arm Anti-Hijack Shield
         TextVaultManager vault = TextVaultManager.getInstance(mAppContext);
-        vault.addEntry(mSourcePackage, "炸词复制", chosen, "炸词复制");
+        vault.addEntry(mSourcePackage, "分词复制", chosen, "分词复制");
         vault.armClipboardGuard(chosen, mSourcePackage);
 
         if (pasteIntoInput) {
@@ -1089,10 +1089,10 @@ public class QuickVaultOverlayController {
 
         if (entry.isText()) {
             actions.addView(makeSmallBtn("直接粘贴", "#00BFA5", v -> triggerPasteText(entry.text)));
-            actions.addView(makeSmallBtn("炸词粘贴", "#3949AB", v -> openInlineBigBang(entry.text)));
+            actions.addView(makeSmallBtn("分词粘贴", "#3949AB", v -> openInlineBigBang(entry.text)));
         } else if (entry.isImage()) {
             actions.addView(makeSmallBtn("粘贴/复制图", "#00BFA5", v -> triggerPasteEntry(entry)));
-            actions.addView(makeSmallBtn("OCR炸词贴", "#8E24AA", v -> runImageOcrInline(entry)));
+            actions.addView(makeSmallBtn("OCR分词贴", "#8E24AA", v -> runImageOcrInline(entry)));
         } else {
             actions.addView(makeSmallBtn("复制文件", "#00BFA5", v -> triggerPasteEntry(entry)));
             actions.addView(makeSmallBtn("分享", "#3949AB", v -> shareMediaFile(entry)));

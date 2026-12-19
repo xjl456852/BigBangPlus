@@ -656,8 +656,8 @@ public class TextVaultActivity extends BaseActivity {
                 empty.setText("当前搜索条件或分类下没有匹配记录。\n清空搜索框或切换回「全部」即可查看全部 " + allEntries.size() + " 条历史。");
             } else {
                 empty.setText("暂无历史记录。\n\n万能分词 v2.0 超级历史指南：\n"
-                        + "• 全系统自动收纳：在任意 App 复制文字/图片/文件，或在炸词中点击复制，全部自动归档！\n"
-                        + "• 任意输入框快速双击：在微信/浏览器/备忘录输入框连点两下，秒弹悬浮历史窗口，支持搜历史、直接粘贴，或先「炸词粘贴」精准选词后自动回填！\n"
+                        + "• 全系统自动收纳：在任意 App 复制文字/图片/文件，或在分词中点击复制，全部自动归档！\n"
+                        + "• 任意输入框快速双击：在微信/浏览器/备忘录输入框连点两下，秒弹悬浮历史窗口，支持搜历史、直接粘贴，或先「分词粘贴」精准选词后自动回填！\n"
                         + "• 长按悬浮球「历史」：随时在任意界面唤出极速悬浮历史窗口！\n"
                         + "• 「滚动 / OCR / 全局 / 截屏」：内置 " + BuildConfig.OCR_MODEL_TIER + " + Jieba 35万词全离线引擎，采集即自动保存！");
             }
@@ -787,7 +787,7 @@ public class TextVaultActivity extends BaseActivity {
             actionRow.addView(makeCardChip(entry.pinned ? "取消顶" : "置顶", "#D97706", false, v -> togglePinEntry(entry)));
             actionRow.addView(makeCardChip("删", "#E53935", true, v -> deleteEntryAndRefresh(entry)));
         } else {
-            actionRow.addView(makeCardChip("炸词", "#1E88E5", false, v -> openInBigBang(entry.text)));
+            actionRow.addView(makeCardChip("分词", "#1E88E5", false, v -> openInBigBang(entry.text)));
             actionRow.addView(makeCardChip("复制", "#00897B", false, v -> copyToClipboard(entry.text)));
             actionRow.addView(makeCardChip("编辑", "#546E7A", false, v -> showEntryDetailDialog(entry)));
             actionRow.addView(makeCardChip(entry.pinned ? "取消顶" : "置顶", "#D97706", false, v -> togglePinEntry(entry)));
@@ -968,7 +968,7 @@ public class TextVaultActivity extends BaseActivity {
                 .setTitle("🔗 已智能提取 " + count + " 条唯一链接")
                 .setView(edit)
                 .setPositiveButton("复制全部链接", (d, w) -> copyToClipboard(edit.getText().toString()))
-                .setNeutralButton("发送到炸词", (d, w) -> openInBigBang(edit.getText().toString()))
+                .setNeutralButton("发送到分词", (d, w) -> openInBigBang(edit.getText().toString()))
                 .setNegativeButton("关闭", null)
                 .show();
     }
@@ -1013,7 +1013,7 @@ public class TextVaultActivity extends BaseActivity {
                 .setNeutralButton("复制/分词", (d, w) -> {
                     String currentText = edit.getText().toString();
                     new AlertDialog.Builder(this)
-                            .setItems(new String[]{"复制到剪贴板", "发送到万能分词炸词"}, (d2, which) -> {
+                            .setItems(new String[]{"复制到剪贴板", "发送到万能分词"}, (d2, which) -> {
                                 if (which == 0) {
                                     copyToClipboard(currentText);
                                 } else {

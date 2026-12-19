@@ -122,7 +122,23 @@ public class XposedUniversalCopyHandler {
         int screenWidth = displayMetrics.widthPixels > 0 ? displayMetrics.widthPixels : 1080;
 
         ArrayList<CopyNode> nodeList = traverseNode(decorView, screenWidth, screenHeight);
-        if (!nodeList.isEmpty()) {
+        // Count real visible body nodes in the middle content zone (excluding status/bottom tab chrome & wrappers)
+        long screenArea = (long) screenWidth * (long) screenHeight;
+        int topZone = (int) (screenHeight * 0.08f);
+        int bottomZone = (int) (screenHeight * 0.89f);
+        int realBodyCount = 0;
+        for (CopyNode n : nodeList) {
+            Rect r = n.getBound();
+            if (r == null || r.width() < 12 || r.height() < 12) continue;
+            if (r.bottom <= topZone || r.top >= bottomZone) continue;
+            if ((long) r.width() * (long) r.height() > screenArea * 0.75f) continue;
+            realBodyCount++;
+        }
+        boolean isHybridShieldedApp = "com.eg.android.AlipayGphone".equals(packageName)
+                || "com.tencent.mm".equals(packageName);
+        boolean enoughBodyNodes = isHybridShieldedApp ? (realBodyCount >= 3) : (realBodyCount >= 1);
+
+        if (enoughBodyNodes) {
             // Also send all extracted text straight into BigBang's Vault so nothing is ever lost
             StringBuilder fullText = new StringBuilder();
             for (CopyNode node : nodeList) {
@@ -136,7 +152,7 @@ public class XposedUniversalCopyHandler {
                 vaultIntent.setPackage(PACKAGE_NAME);
                 vaultIntent.putExtra(EXTRA_VAULT_PKG, packageName);
                 vaultIntent.putExtra(EXTRA_VAULT_TEXT, fullText.toString());
-                vaultIntent.putExtra(EXTRA_VAULT_METHOD, "LSPosed视图树直取");
+                vaultIntent.putExtra(EXTRA_VAULT_METHOD, "Vector视图树直取");
                 activity.sendBroadcast(vaultIntent);
             } catch (Throwable ignored) {
             }
@@ -159,12 +175,9 @@ public class XposedUniversalCopyHandler {
             } catch (Throwable e) {
                 Log.w(TAG, "start CopyActivity failed: " + e.getMessage());
             }
-        } else {
-            try {
-                Toast.makeText(activity, "LSPosed 未检测到原生文本视图，请改用悬浮条「离线OCR」", Toast.LENGTH_SHORT).show();
-            } catch (Throwable ignored) {
-            }
         }
+        // If not enough native body views exist (e.g. Alipay "我的"/Cube/WeChat/Canvas), silently return so
+        // BigBangMonitorService's 550ms fallback automatically upgrades to PP-OCRv6 visual bounding boxes!
     }
 
     private ArrayList<CopyNode> traverseNode(View nodeInfo, int screenWidth, int screenHeight) {
@@ -182,7 +195,9 @@ public class XposedUniversalCopyHandler {
         }
         if (!TextUtils.isEmpty(content)) {
             Rect rect = new Rect();
-            if (nodeInfo.getGlobalVisibleRect(rect) && checkBound(rect, screenWidth, screenHeight)) {
+            if (nodeInfo.getGlobalVisibleRect(rect)
+                    && checkBound(rect, screenWidth, screenHeight)
+                    && rect.width() > 8 && rect.height() > 8) {
                 nodeList.add(new CopyNode(rect, content));
             }
         }
