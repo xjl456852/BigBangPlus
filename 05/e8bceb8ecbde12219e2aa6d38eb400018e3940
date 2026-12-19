@@ -1,0 +1,24 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/component/activity/vault/AppCacheSnifferActivity.java
+  h_7377e0f7ae09dc 535-536,538,540,588-607,609,619-623
+app/src/main/java/com/forfan/bigbang/component/activity/vault/TextVaultActivity.java
+  h_7377e0f7ae09dc 249,252-268,272,275,872-876,1156-1157
+app/src/main/java/com/forfan/bigbang/shizuku/ShizukuBridge.java
+  h_7377e0f7ae09dc 253-301
+app/src/main/java/com/forfan/bigbang/vault/AppCacheSniffer.java
+  h_7377e0f7ae09dc 3,7-9,19-20,400-402,406-407,412,415-421,435-487,489-500,504-523
+app/src/main/java/com/forfan/bigbang/vault/TextVaultManager.java
+  h_7377e0f7ae09dc 643-683
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "05e8bceb8ecbde12219e2aa6d38eb400018e3940",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
