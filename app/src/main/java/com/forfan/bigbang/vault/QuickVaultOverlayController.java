@@ -239,7 +239,7 @@ public class QuickVaultOverlayController {
                 PixelFormat.TRANSLUCENT);
         wmLp.gravity = Gravity.CENTER;
         wmLp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-                | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN;
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED;
 
         backdrop.setOnTouchListener((v, event) -> {
             if (event.getAction() == MotionEvent.ACTION_OUTSIDE) {
@@ -1119,21 +1119,44 @@ public class QuickVaultOverlayController {
 
     private void triggerPasteText(String text) {
         if (TextUtils.isEmpty(text)) return;
+        // Write to clipboard BEFORE dismissing overlay while our window STILL holds focus (Android 10-17 whitelisted!)
+        try {
+            TextVaultManager.getInstance(mAppContext).markSelfClipboardWrite(text);
+            ClipboardManager cm = (ClipboardManager) mAppContext.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("WanNengFenCi", text));
+            }
+        } catch (Throwable ignored) {
+        }
+        final String targetPkg = mSourcePackage;
         dismissDeferred();
         mMainHandler.postDelayed(() -> {
             Intent i = new Intent(ConstantUtil.VAULT_PASTE_TO_INPUT_BROADCAST);
             i.setPackage(mAppContext.getPackageName());
             i.putExtra(ConstantUtil.EXTRA_PASTE_TEXT, text);
+            if (!TextUtils.isEmpty(targetPkg)) {
+                i.putExtra(ConstantUtil.EXTRA_VAULT_PKG, targetPkg);
+            }
             mAppContext.sendBroadcast(i);
         }, 40);
     }
 
     private void triggerPasteEntry(TextVaultManager.VaultEntry entry) {
+        if (entry == null) return;
+        // Sync clipboard while overlay still holds window focus
+        try {
+            TextVaultManager.getInstance(mAppContext).copyEntryToClipboard(mAppContext, entry);
+        } catch (Throwable ignored) {
+        }
+        final String targetPkg = mSourcePackage;
         dismissDeferred();
         mMainHandler.postDelayed(() -> {
             Intent i = new Intent(ConstantUtil.VAULT_PASTE_TO_INPUT_BROADCAST);
             i.setPackage(mAppContext.getPackageName());
             i.putExtra(ConstantUtil.EXTRA_PASTE_ENTRY_ID, entry.id);
+            if (!TextUtils.isEmpty(targetPkg)) {
+                i.putExtra(ConstantUtil.EXTRA_VAULT_PKG, targetPkg);
+            }
             mAppContext.sendBroadcast(i);
         }, 40);
     }
@@ -1181,18 +1204,19 @@ public class QuickVaultOverlayController {
             ToastUtil.show("本地文件不存在");
             return;
         }
-        try {
-            Uri uri = FileProvider.getUriForFile(mAppContext, mAppContext.getPackageName() + ".fileprovider", new File(entry.mediaPath));
-            Intent share = new Intent(Intent.ACTION_SEND);
-            share.setType(TextUtils.isEmpty(entry.mimeType) ? "*/*" : entry.mimeType);
-            share.putExtra(Intent.EXTRA_STREAM, uri);
-            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            Intent chooser = Intent.createChooser(share, "分享文件");
-            BigBangMonitorService.launchActivitySafe(chooser);
-            mMainHandler.postDelayed(this::dismissInternal, 140);
-        } catch (Throwable e) {
-            ToastUtil.show("分享失败: " + e.getMessage());
-        }
+        final File srcFile = new File(entry.mediaPath);
+        final String mime = entry.mimeType;
+        mBgExecutor.execute(() -> {
+            final Uri mediaUri = AppCacheSniffer.publishToSystemMediaStore(mAppContext, srcFile, mime);
+            mMainHandler.post(() -> {
+                try {
+                    AppCacheSniffer.sharePreparedUriCompat(mAppContext, srcFile, mediaUri, mime, "分享文件");
+                    mMainHandler.postDelayed(this::dismissInternal, 140);
+                } catch (Throwable e) {
+                    ToastUtil.show("分享失败: " + e.getMessage());
+                }
+            });
+        });
     }
 
     private Bitmap decodeThumbnail(String path, int reqPx) {

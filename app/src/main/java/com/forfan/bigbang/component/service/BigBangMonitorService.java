@@ -220,6 +220,11 @@ public class BigBangMonitorService extends AccessibilityService {
         return t;
     });
     private final AtomicBoolean mUniversalCopyFallbackBusy = new AtomicBoolean(false);
+    private final java.util.concurrent.atomic.AtomicLong mDirectPasteSeq = new java.util.concurrent.atomic.AtomicLong(0L);
+    private volatile long mPendingDirectPasteReqId = 0L;
+    private volatile boolean mPendingDirectPasteAcked = false;
+    private volatile int mPendingDirectPasteLen = 0;
+    private Runnable mPendingPasteFallbackRunnable;
     private long mLastContinuousCaptureMs = 0L;
     private final Runnable mTrailingContinuousCaptureRunnable = this::captureContinuousAccessibilityFrame;
     private int mAutoScrollNoNewCount = 0;
@@ -294,6 +299,7 @@ public class BigBangMonitorService extends AccessibilityService {
         intentFilter.addAction(ConstantUtil.VAULT_OFFLINE_OCR_BROADCAST);
         intentFilter.addAction(ConstantUtil.LSPOSED_VAULT_TEXT_BROADCAST);
         intentFilter.addAction(ConstantUtil.VAULT_PASTE_TO_INPUT_BROADCAST);
+        intentFilter.addAction(ConstantUtil.VAULT_DIRECT_PASTE_ACK_BROADCAST);
         intentFilter.addAction(ConstantUtil.VAULT_SYNC_CLIPBOARD_BROADCAST);
         intentFilter.addAction(ConstantUtil.VAULT_OPEN_QUICK_OVERLAY_BROADCAST);
         NotificationHelper.registerReceiverCompat(this, bigBangBroadcastReceiver, intentFilter, true);
@@ -833,55 +839,220 @@ public class BigBangMonitorService extends AccessibilityService {
         return false;
     }
 
-    private AccessibilityNodeInfo findActiveEditableNode() {
+    private AccessibilityNodeInfo findActiveEditableNode(String preferredPkg) {
+        String targetPkg = !TextUtils.isEmpty(preferredPkg) ? preferredPkg : mCurrentPackage;
+        boolean preferWeChat = "com.tencent.mm".equals(targetPkg);
         try {
             AccessibilityNodeInfo focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
             if (focused != null) {
                 CharSequence pkg = focused.getPackageName();
                 String pkgStr = pkg == null ? "" : pkg.toString();
-                if (!getPackageName().equals(pkgStr)
-                        && (isEditableNode(focused, "com.tencent.mm".equals(pkgStr)) || "com.tencent.mm".equals(pkgStr))) {
-                    return focused;
+                if (!getPackageName().equals(pkgStr)) {
+                    boolean isWc = "com.tencent.mm".equals(pkgStr);
+                    if (isEditableNode(focused, isWc)) {
+                        return focused;
+                    }
+                    // Unwrap nested editable child inside containers like WeChat ChatFooter!
+                    AccessibilityNodeInfo nested = findEditableDescendant(focused, isWc, 0);
+                    if (nested != null) {
+                        return nested;
+                    }
                 }
             }
         } catch (Throwable ignored) {
         }
         try {
             if (mLastEditableNode != null && mLastEditableNode.refresh()) {
-                return mLastEditableNode;
-            }
-        } catch (Throwable ignored) {
-        }
-        try {
-            AccessibilityNodeInfo root = getRootInActiveWindow();
-            if (root != null) {
-                CharSequence pkg = root.getPackageName();
-                if (pkg == null || !getPackageName().equals(pkg.toString())) {
-                    return findFocusedEditableRecursive(root, 0);
+                CharSequence pkg = mLastEditableNode.getPackageName();
+                String pkgStr = pkg == null ? "" : pkg.toString();
+                if (!getPackageName().equals(pkgStr)
+                        && (TextUtils.isEmpty(targetPkg) || targetPkg.equals(pkgStr))
+                        && isEditableNode(mLastEditableNode, "com.tencent.mm".equals(pkgStr))) {
+                    return mLastEditableNode;
                 }
             }
         } catch (Throwable ignored) {
         }
+        // Scan active window first, then all application windows (protects against IME/overlay window shadowing)
+        List<AccessibilityNodeInfo> roots = new ArrayList<>();
+        try {
+            AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
+            if (activeRoot != null) {
+                roots.add(activeRoot);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null) {
+                for (AccessibilityWindowInfo w : windows) {
+                    if (w != null && w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                        AccessibilityNodeInfo r = w.getRoot();
+                        if (r != null) roots.add(r);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        // Pass 1: focused editable node
+        for (AccessibilityNodeInfo root : roots) {
+            try {
+                CharSequence pkg = root.getPackageName();
+                String pkgStr = pkg == null ? "" : pkg.toString();
+                if (getPackageName().equals(pkgStr)) continue;
+                if (!TextUtils.isEmpty(targetPkg) && !TextUtils.isEmpty(pkgStr) && !targetPkg.equals(pkgStr)) {
+                    continue;
+                }
+                AccessibilityNodeInfo found = findFocusedEditableRecursive(root, "com.tencent.mm".equals(pkgStr) || preferWeChat, 0);
+                if (found != null) return found;
+            } catch (Throwable ignored) {
+            }
+        }
+        // Pass 2: best visible editable node (handles momentary blur right after overlay closes)
+        for (AccessibilityNodeInfo root : roots) {
+            try {
+                CharSequence pkg = root.getPackageName();
+                String pkgStr = pkg == null ? "" : pkg.toString();
+                if (getPackageName().equals(pkgStr)) continue;
+                if (!TextUtils.isEmpty(targetPkg) && !TextUtils.isEmpty(pkgStr) && !targetPkg.equals(pkgStr)) {
+                    continue;
+                }
+                AccessibilityNodeInfo best = findBestVisibleEditableNode(root, "com.tencent.mm".equals(pkgStr) || preferWeChat);
+                if (best != null) return best;
+            } catch (Throwable ignored) {
+            }
+        }
         return null;
     }
 
-    private AccessibilityNodeInfo findFocusedEditableRecursive(AccessibilityNodeInfo node, int depth) {
-        if (node == null || depth > 14) return null;
-        if (node.isFocused() && isEditableNode(node)) {
+    private AccessibilityNodeInfo findFocusedEditableRecursive(AccessibilityNodeInfo node, boolean isWeChat, int depth) {
+        if (node == null || depth > 16) return null;
+        if (node.isFocused() && isEditableNode(node, isWeChat)) {
             return node;
         }
         int n = node.getChildCount();
         for (int i = 0; i < n; i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) {
-                AccessibilityNodeInfo found = findFocusedEditableRecursive(child, depth + 1);
+                AccessibilityNodeInfo found = findFocusedEditableRecursive(child, isWeChat, depth + 1);
                 if (found != null) return found;
             }
         }
         return null;
     }
 
-    private void pasteIntoActiveInput(final String pasteText, final String entryId) {
+    private AccessibilityNodeInfo findBestVisibleEditableNode(AccessibilityNodeInfo root, boolean isWeChat) {
+        List<AccessibilityNodeInfo> list = new ArrayList<>();
+        collectVisibleEditableNodes(root, isWeChat, list, 0);
+        if (list.isEmpty()) return null;
+        AccessibilityNodeInfo best = list.get(0);
+        int bestScore = Integer.MIN_VALUE;
+        Rect r = new Rect();
+        for (AccessibilityNodeInfo n : list) {
+            try {
+                if (n.isFocused()) return n;
+                n.getBoundsInScreen(r);
+                int score = r.centerY();
+                if (n.isEditable()) score += 300;
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = n;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return best;
+    }
+
+    private void collectVisibleEditableNodes(AccessibilityNodeInfo node, boolean isWeChat,
+                                             List<AccessibilityNodeInfo> out, int depth) {
+        if (node == null || depth > 16 || out.size() >= 12) return;
+        try {
+            if (node.isVisibleToUser() && node.isEnabled() && isEditableNode(node, isWeChat)) {
+                out.add(node);
+            }
+            int count = node.getChildCount();
+            for (int i = 0; i < count; i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child != null) {
+                    collectVisibleEditableNodes(child, isWeChat, out, depth + 1);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private String readRealNodeText(AccessibilityNodeInfo node) {
+        if (node == null) return "";
+        try {
+            CharSequence cur = node.getText();
+            if (cur == null) return "";
+            CharSequence hint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? node.getHintText() : null;
+            if (hint != null && TextUtils.equals(cur, hint)) {
+                return "";
+            }
+            return cur.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private boolean isTextObservableNode(AccessibilityNodeInfo node) {
+        if (node == null) return false;
+        try {
+            if (node.isPassword()) return false;
+            CharSequence cls = node.getClassName();
+            String clsStr = cls == null ? "" : cls.toString();
+            String lower = clsStr.toLowerCase(java.util.Locale.US);
+            if (lower.contains("webview") || lower.contains("flutter") || lower.contains("surfaceview")) {
+                return false;
+            }
+            if (node.isEditable() || isInputClassName(clsStr, true) || clsStr.contains("TextView")) {
+                return true;
+            }
+            List<AccessibilityNodeInfo.AccessibilityAction> actions = node.getActionList();
+            if (actions != null) {
+                for (AccessibilityNodeInfo.AccessibilityAction act : actions) {
+                    if (act.getId() == AccessibilityNodeInfo.ACTION_SET_TEXT) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private boolean didPasteMutateText(String before, String after, String pastedText) {
+        String b = before == null ? "" : before;
+        String a = after == null ? "" : after;
+        if (TextUtils.equals(b, a)) {
+            return false;
+        }
+        if (a.length() > b.length()) {
+            return true;
+        }
+        if (!TextUtils.isEmpty(pastedText)) {
+            String probe = pastedText.length() <= 10 ? pastedText : pastedText.substring(0, 10);
+            if (a.contains(probe)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private AccessibilityNodeInfo refreshOrRefindEditable(AccessibilityNodeInfo prev, String targetPkg) {
+        try {
+            if (prev != null && prev.refresh()) {
+                return prev;
+            }
+        } catch (Throwable ignored) {
+        }
+        return findActiveEditableNode(targetPkg);
+    }
+
+    private void pasteIntoActiveInput(final String pasteText, final String entryId, final String targetPkg) {
         final TextVaultManager vault = TextVaultManager.getInstance(this);
         boolean isMedia = false;
         String resolvedText = pasteText;
@@ -908,63 +1079,291 @@ public class BigBangMonitorService extends AccessibilityService {
 
         final boolean finalIsMedia = isMedia;
         final String finalText = resolvedText;
+        String candidatePkg = !TextUtils.isEmpty(targetPkg) ? targetPkg : mCurrentPackage;
+        if (getPackageName().equals(candidatePkg) || "com.android.systemui".equals(candidatePkg)) {
+            candidatePkg = "";
+        }
+        final String finalTargetPkg = candidatePkg;
 
-        // Allow overlay / BigBangActivity to fully close so the underlying EditText regains input focus
-        handler.postDelayed(() -> {
-            boolean pasted = false;
-            AccessibilityNodeInfo target = findActiveEditableNode();
-            if (target != null) {
+        if (mPendingPasteFallbackRunnable != null) {
+            handler.removeCallbacks(mPendingPasteFallbackRunnable);
+            mPendingPasteFallbackRunnable = null;
+        }
+
+        // Tier 1: Vector / LSPosed In-Process Verified Direct Injection (Editable / InputConnection / CustomTextView)
+        // Completely bypasses Android 17 clipboard focus races & WeChat ACTION_PASTE false positives!
+        if (!finalIsMedia && !TextUtils.isEmpty(finalText)) {
+            final long reqId = mDirectPasteSeq.incrementAndGet();
+            mPendingDirectPasteReqId = reqId;
+            mPendingDirectPasteAcked = false;
+            mPendingDirectPasteLen = finalText.length();
+
+            handler.postDelayed(() -> {
+                if (mPendingDirectPasteReqId != reqId || mPendingDirectPasteAcked) return;
                 try {
-                    if (!target.isFocused()) {
-                        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                    Intent direct = new Intent(ConstantUtil.VAULT_DIRECT_PASTE_BROADCAST);
+                    direct.putExtra(ConstantUtil.EXTRA_PASTE_TEXT, finalText);
+                    direct.putExtra(ConstantUtil.EXTRA_PASTE_REQ_ID, reqId);
+                    if (!TextUtils.isEmpty(finalTargetPkg)) {
+                        direct.putExtra(ConstantUtil.EXTRA_PASTE_TARGET_PKG, finalTargetPkg);
                     }
-                    // Tier 1: Native cursor-aware ACTION_PASTE (supports Text + rich Images in WeChat/etc.)
-                    pasted = target.performAction(AccessibilityNodeInfo.ACTION_PASTE);
-
-                    // Tier 2: Smart cursor-aware ACTION_SET_TEXT fallback (for text when ACTION_PASTE is ignored)
-                    if (!pasted && !finalIsMedia && !TextUtils.isEmpty(finalText)) {
-                        CharSequence cur = target.getText();
-                        CharSequence hint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? target.getHintText() : null;
-                        String existing = "";
-                        if (cur != null && (hint == null || !TextUtils.equals(cur, hint))) {
-                            existing = cur.toString();
-                        }
-                        int selStart = target.getTextSelectionStart();
-                        int selEnd = target.getTextSelectionEnd();
-                        String merged;
-                        if (selStart >= 0 && selEnd >= selStart && selEnd <= existing.length()) {
-                            merged = existing.substring(0, selStart) + finalText + existing.substring(selEnd);
-                        } else {
-                            merged = existing + finalText;
-                        }
-                        Bundle args = new Bundle();
-                        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, merged);
-                        pasted = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
-                    }
+                    sendBroadcast(direct);
                 } catch (Throwable ignored) {
                 }
-            }
+            }, 90);
 
-            if (pasted) {
-                ToastUtil.show(finalIsMedia ? "已粘贴到输入框" : "已粘贴（" + (finalText == null ? 0 : finalText.length()) + " 字）");
+            mPendingPasteFallbackRunnable = () -> {
+                mPendingPasteFallbackRunnable = null;
+                if (mPendingDirectPasteReqId != reqId || mPendingDirectPasteAcked) {
+                    return;
+                }
+                // No Vector ACK in time (target app not in Vector scope or Vector inactive) -> run verified Tiers 2-5
+                mPendingDirectPasteReqId = 0L;
+                runVerifiedUniversalPasteCascade(finalText, false, finalTargetPkg);
+            };
+            handler.postDelayed(mPendingPasteFallbackRunnable, 340);
+        } else {
+            mPendingDirectPasteReqId = 0L;
+            mPendingDirectPasteAcked = false;
+            mPendingPasteFallbackRunnable = () -> {
+                mPendingPasteFallbackRunnable = null;
+                runVerifiedUniversalPasteCascade(finalText, true, finalTargetPkg);
+            };
+            handler.postDelayed(mPendingPasteFallbackRunnable, 300);
+        }
+    }
+
+    /**
+     * Self-verifying Universal Paste Cascade (Tiers 2 -> 3 -> 4 -> 5) for apps outside Vector scope
+     * or non-root devices. NEVER blindly trusts ACTION_PASTE == true without verifying text changed!
+     */
+    private void runVerifiedUniversalPasteCascade(final String finalText, final boolean finalIsMedia, final String targetPkg) {
+        final AccessibilityNodeInfo target = findActiveEditableNode(targetPkg);
+        if (target == null) {
+            runHardwarePasteFallback(null, "", false, finalText, finalIsMedia, targetPkg);
+            return;
+        }
+
+        try {
+            if (!target.isFocused()) {
+                target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                target.refresh();
+                if (!target.isFocused()) {
+                    target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        final String beforeText = readRealNodeText(target);
+        final boolean canVerifyText = !finalIsMedia && isTextObservableNode(target);
+
+        // Tier 2: Native Accessibility ACTION_PASTE (verified!)
+        boolean rawPasteOk = false;
+        try {
+            rawPasteOk = target.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+        } catch (Throwable ignored) {
+        }
+
+        if (finalIsMedia) {
+            if (rawPasteOk) {
+                ToastUtil.show("已粘贴到输入框");
                 return;
             }
+            runHardwarePasteFallback(target, beforeText, false, finalText, true, targetPkg);
+            return;
+        }
 
-            // Tier 3: Root/Shizuku hardware KEYCODE_PASTE (279) — penetrates WeChat CustomTextView/WebView/Flutter/anti-a11y inputs!
-            if (ShizukuBridge.isPermissionGranted()) {
-                mClipboardIoExecutor.execute(() -> {
-                    String out = null;
+        if (rawPasteOk && !canVerifyText) {
+            ToastUtil.show("已粘贴（" + (finalText == null ? 0 : finalText.length()) + " 字）");
+            return;
+        }
+
+        if (rawPasteOk) {
+            // Wait 130ms and VERIFY text actually entered (catches WeChat CustomTextView false-positive true!)
+            handler.postDelayed(() -> {
+                AccessibilityNodeInfo fresh = refreshOrRefindEditable(target, targetPkg);
+                String afterText = readRealNodeText(fresh);
+                if (didPasteMutateText(beforeText, afterText, finalText)) {
+                    ToastUtil.show("已粘贴（" + finalText.length() + " 字）");
+                } else {
+                    // ACTION_PASTE lied! Escalate to Tier 3 (Verified ACTION_SET_TEXT)
+                    runVerifiedSetTextTier(fresh != null ? fresh : target, beforeText, finalText, targetPkg);
+                }
+            }, 130);
+        } else {
+            runVerifiedSetTextTier(target, beforeText, finalText, targetPkg);
+        }
+    }
+
+    private void runVerifiedSetTextTier(final AccessibilityNodeInfo target, final String baselineText,
+                                        final String finalText, final String targetPkg) {
+        if (target == null || TextUtils.isEmpty(finalText)) {
+            runHardwarePasteFallback(target, baselineText, true, finalText, false, targetPkg);
+            return;
+        }
+        String existing = readRealNodeText(target);
+        int selStart = -1;
+        int selEnd = -1;
+        try {
+            selStart = target.getTextSelectionStart();
+            selEnd = target.getTextSelectionEnd();
+        } catch (Throwable ignored) {
+        }
+        String merged;
+        int newCursorPos;
+        if (selStart >= 0 && selEnd >= selStart && selEnd <= existing.length()) {
+            merged = existing.substring(0, selStart) + finalText + existing.substring(selEnd);
+            newCursorPos = selStart + finalText.length();
+        } else {
+            merged = existing + finalText;
+            newCursorPos = merged.length();
+        }
+
+        boolean setOk = false;
+        try {
+            Bundle args = new Bundle();
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, merged);
+            setOk = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+            if (setOk) {
+                Bundle selArgs = new Bundle();
+                selArgs.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, newCursorPos);
+                selArgs.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, newCursorPos);
+                target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs);
+            }
+        } catch (Throwable ignored) {
+        }
+
+        if (!setOk) {
+            runHardwarePasteFallback(target, existing, true, finalText, false, targetPkg);
+            return;
+        }
+
+        final String beforeSet = existing;
+        handler.postDelayed(() -> {
+            AccessibilityNodeInfo fresh = refreshOrRefindEditable(target, targetPkg);
+            String afterText = readRealNodeText(fresh);
+            if (didPasteMutateText(beforeSet, afterText, finalText)) {
+                ToastUtil.show("已粘贴（" + finalText.length() + " 字）");
+            } else {
+                // ACTION_SET_TEXT also ignored -> Escalate to Tier 4 (Root / Shizuku Hardware Input)
+                runHardwarePasteFallback(fresh != null ? fresh : target, beforeSet, true, finalText, false, targetPkg);
+            }
+        }, 110);
+    }
+
+    private void runHardwarePasteFallback(final AccessibilityNodeInfo target, final String beforeText,
+                                          final boolean canVerifyText, final String finalText,
+                                          final boolean finalIsMedia, final String targetPkg) {
+        if (!ShizukuBridge.isPermissionGranted()) {
+            ToastUtil.show("已复制到剪贴板，请长按输入框手动粘贴");
+            return;
+        }
+        final Rect bounds = new Rect();
+        boolean wasFocused = false;
+        if (target != null) {
+            try {
+                wasFocused = target.isFocused();
+                target.getBoundsInScreen(bounds);
+            } catch (Throwable ignored) {
+            }
+        }
+        final boolean needFocusTap = !wasFocused && !bounds.isEmpty() && bounds.width() > 20 && bounds.height() > 16;
+
+        mClipboardIoExecutor.execute(() -> {
+            try {
+                if (needFocusTap) {
+                    int cx = bounds.centerX();
+                    int cy = bounds.centerY();
                     try {
-                        out = ShizukuBridge.runShellForText("input keyevent 279");
+                        ShizukuBridge.runShellForText("input tap " + cx + " " + cy);
+                        Thread.sleep(130);
                     } catch (Throwable ignored) {
                     }
-                    final boolean ok = out != null;
-                    handler.post(() -> ToastUtil.show(ok ? "已通过极速通道粘贴到输入框" : "已复制到剪贴板，请长按输入框粘贴"));
-                });
-            } else {
-                ToastUtil.show("已复制到剪贴板，请长按输入框粘贴");
+                }
+
+                // Step 4a: Hardware KEYCODE_PASTE (279) or Ctrl+V on blind Android 12+ canvases
+                if (!canVerifyText) {
+                    String cmd = Build.VERSION.SDK_INT >= 31 ? "input keycombination 113 50" : "input keyevent 279";
+                    String out = null;
+                    try {
+                        out = ShizukuBridge.runShellForText(cmd);
+                    } catch (Throwable ignored) {
+                    }
+                    final boolean sent = out != null;
+                    handler.post(() -> ToastUtil.show(sent
+                            ? "已发送粘贴指令（若未填入请长按手动粘贴）"
+                            : "已复制到剪贴板，请长按输入框手动粘贴"));
+                    return;
+                }
+
+                // Verifiable node: try KEYCODE_PASTE (279) -> verify -> Ctrl+V (113 50) -> verify -> ASCII input text!
+                try {
+                    ShizukuBridge.runShellForText("input keyevent 279");
+                    Thread.sleep(150);
+                } catch (Throwable ignored) {
+                }
+                if (verifyNodeMutatedFromWorker(target, beforeText, finalText, targetPkg)) {
+                    handler.post(() -> ToastUtil.show("已粘贴（" + finalText.length() + " 字）"));
+                    return;
+                }
+
+                if (Build.VERSION.SDK_INT >= 31) {
+                    try {
+                        ShizukuBridge.runShellForText("input keycombination 113 50");
+                        Thread.sleep(150);
+                    } catch (Throwable ignored) {
+                    }
+                    if (verifyNodeMutatedFromWorker(target, beforeText, finalText, targetPkg)) {
+                        handler.post(() -> ToastUtil.show("已粘贴（" + finalText.length() + " 字）"));
+                        return;
+                    }
+                }
+
+                if (!finalIsMedia && isSafeShellAscii(finalText)) {
+                    try {
+                        String escaped = escapeForInputText(finalText);
+                        ShizukuBridge.runShellForText("input text '" + escaped + "'");
+                        Thread.sleep(150);
+                    } catch (Throwable ignored) {
+                    }
+                    if (verifyNodeMutatedFromWorker(target, beforeText, finalText, targetPkg)) {
+                        handler.post(() -> ToastUtil.show("已粘贴（" + finalText.length() + " 字）"));
+                        return;
+                    }
+                }
+
+                // Tier 5: Honest fallback — NEVER falsely claim pasted!
+                handler.post(() -> ToastUtil.show("已复制到剪贴板，请长按输入框手动粘贴"));
+            } catch (Throwable ignored) {
+                handler.post(() -> ToastUtil.show("已复制到剪贴板，请长按输入框手动粘贴"));
             }
-        }, 230);
+        });
+    }
+
+    private boolean verifyNodeMutatedFromWorker(AccessibilityNodeInfo target, String beforeText,
+                                                String pastedText, String targetPkg) {
+        try {
+            AccessibilityNodeInfo fresh = refreshOrRefindEditable(target, targetPkg);
+            String after = readRealNodeText(fresh);
+            return didPasteMutateText(beforeText, after, pastedText);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private boolean isSafeShellAscii(String text) {
+        if (TextUtils.isEmpty(text) || text.length() > 128) return false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < 0x20 || c > 0x7E) return false;
+        }
+        return true;
+    }
+
+    private String escapeForInputText(String text) {
+        // `input text` interprets `%s` as space; single-quoted shell string escapes `'` as `'\''`
+        return text.replace("'", "'\\''").replace(" ", "%s");
     }
 
     // ==================== Seamless Producer-Consumer Continuous Scroll + PP-OCRv6 ====================
@@ -2350,7 +2749,20 @@ public class BigBangMonitorService extends AccessibilityService {
             } else if (action.equals(ConstantUtil.VAULT_PASTE_TO_INPUT_BROADCAST)) {
                 String pasteText = intent.getStringExtra(ConstantUtil.EXTRA_PASTE_TEXT);
                 String entryId = intent.getStringExtra(ConstantUtil.EXTRA_PASTE_ENTRY_ID);
-                pasteIntoActiveInput(pasteText, entryId);
+                String targetPkg = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_PKG);
+                pasteIntoActiveInput(pasteText, entryId, targetPkg);
+            } else if (action.equals(ConstantUtil.VAULT_DIRECT_PASTE_ACK_BROADCAST)) {
+                long ackId = intent.getLongExtra(ConstantUtil.EXTRA_PASTE_REQ_ID, -1L);
+                boolean ok = intent.getBooleanExtra(ConstantUtil.EXTRA_PASTE_SUCCESS, false);
+                if (ok && ackId > 0L && ackId == mPendingDirectPasteReqId && !mPendingDirectPasteAcked) {
+                    mPendingDirectPasteAcked = true;
+                    if (mPendingPasteFallbackRunnable != null) {
+                        handler.removeCallbacks(mPendingPasteFallbackRunnable);
+                        mPendingPasteFallbackRunnable = null;
+                    }
+                    int len = mPendingDirectPasteLen;
+                    ToastUtil.show(len > 0 ? "已粘贴（" + len + " 字）" : "已粘贴到输入框");
+                }
             } else if (action.equals(ConstantUtil.VAULT_SYNC_CLIPBOARD_BROADCAST)) {
                 captureSystemClipboardAsync();
             } else if (action.equals(ConstantUtil.VAULT_OPEN_QUICK_OVERLAY_BROADCAST)) {

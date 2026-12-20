@@ -281,9 +281,6 @@ public class XposedBigBang implements IXposedHookLoadPackage {
                         if (activity == null || activity.isFinishing() || isKeyBoardOrLauncher(activity, pkg)) {
                             return;
                         }
-                        if (!isInputDoubleTapEnabledCached()) {
-                            return;
-                        }
                         float density = activity.getResources().getDisplayMetrics().density;
                         float maxSlop = Math.max(24f, 28f * density);
                         long pressDuration = ev.getEventTime() - mInputDownTime;
@@ -297,6 +294,12 @@ public class XposedBigBang implements IXposedHookLoadPackage {
                         int screenH = activity.getResources().getDisplayMetrics().heightPixels;
                         View matchedInput = resolveTappedInputView(activity, rawX, rawY, density, screenH);
                         if (matchedInput == null) {
+                            return;
+                        }
+                        // Always remember the latest tapped live input View so both double-tap AND sidebar Quick History can direct-paste!
+                        mUniversalCopyHandler.recordLastInputView(activity, matchedInput);
+
+                        if (!isInputDoubleTapEnabledCached()) {
                             return;
                         }
 

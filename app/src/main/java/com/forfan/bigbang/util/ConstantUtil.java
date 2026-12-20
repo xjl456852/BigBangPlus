@@ -199,6 +199,12 @@ public class ConstantUtil {
     public static final String VAULT_PASTE_TO_INPUT_BROADCAST = "com.xjl.bigbangplus.VAULT_PASTE_TO_INPUT";
     public static final String EXTRA_PASTE_TEXT = "paste_text";
     public static final String EXTRA_PASTE_ENTRY_ID = "paste_entry_id";
+    public static final String VAULT_DIRECT_PASTE_BROADCAST = "com.xjl.bigbangplus.VAULT_DIRECT_PASTE";
+    public static final String VAULT_DIRECT_PASTE_ACK_BROADCAST = "com.xjl.bigbangplus.VAULT_DIRECT_PASTE_ACK";
+    public static final String EXTRA_PASTE_REQ_ID = "paste_req_id";
+    public static final String EXTRA_PASTE_TARGET_PKG = "paste_target_pkg";
+    public static final String EXTRA_PASTE_SUCCESS = "paste_success";
+    public static final String EXTRA_PASTE_METHOD = "paste_method";
     public static final String VAULT_SYNC_CLIPBOARD_BROADCAST = "com.xjl.bigbangplus.VAULT_SYNC_CLIPBOARD";
     public static final String VAULT_OPEN_QUICK_OVERLAY_BROADCAST = "com.xjl.bigbangplus.VAULT_OPEN_QUICK_OVERLAY";
     public static final String SNIFFER_SAVE_TREE_URI = "sniffer_save_tree_uri";

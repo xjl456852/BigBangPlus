@@ -25,6 +25,13 @@ public class XposedConstant {
 
     // Vector / LSPosed 原生输入框双击秒弹历史列表（100% 穿透微信 CustomTextView / 企业微信 / 空白输入框）
     public static final String VAULT_OPEN_QUICK_OVERLAY_BROADCAST = "com.xjl.bigbangplus.VAULT_OPEN_QUICK_OVERLAY";
+    public static final String VAULT_DIRECT_PASTE_BROADCAST = "com.xjl.bigbangplus.VAULT_DIRECT_PASTE";
+    public static final String VAULT_DIRECT_PASTE_ACK_BROADCAST = "com.xjl.bigbangplus.VAULT_DIRECT_PASTE_ACK";
+    public static final String EXTRA_PASTE_TEXT = "paste_text";
+    public static final String EXTRA_PASTE_REQ_ID = "paste_req_id";
+    public static final String EXTRA_PASTE_TARGET_PKG = "paste_target_pkg";
+    public static final String EXTRA_PASTE_SUCCESS = "paste_success";
+    public static final String EXTRA_PASTE_METHOD = "paste_method";
     public static final String SP_INPUT_DOUBLE_TAP_ENABLED = "sp_input_double_tap_enabled";
     public static final String SP_INPUT_DOUBLE_TAP_INTERVAL = "sp_input_double_tap_interval";
 

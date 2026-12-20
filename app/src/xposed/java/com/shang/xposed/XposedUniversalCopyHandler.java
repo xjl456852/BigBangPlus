@@ -11,26 +11,42 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
+import android.text.Selection;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.widget.EditText;
 import android.widget.Toast;
 
 import com.forfan.bigbang.copy.CopyNode;
 
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
+import static com.shang.xposed.XposedConstant.EXTRA_PASTE_METHOD;
+import static com.shang.xposed.XposedConstant.EXTRA_PASTE_REQ_ID;
+import static com.shang.xposed.XposedConstant.EXTRA_PASTE_SUCCESS;
+import static com.shang.xposed.XposedConstant.EXTRA_PASTE_TARGET_PKG;
+import static com.shang.xposed.XposedConstant.EXTRA_PASTE_TEXT;
 import static com.shang.xposed.XposedConstant.EXTRA_VAULT_METHOD;
 import static com.shang.xposed.XposedConstant.EXTRA_VAULT_PKG;
 import static com.shang.xposed.XposedConstant.EXTRA_VAULT_TEXT;
 import static com.shang.xposed.XposedConstant.LSPOSED_VAULT_TEXT_BROADCAST;
 import static com.shang.xposed.XposedConstant.PACKAGE_NAME;
 import static com.shang.xposed.XposedConstant.UNIVERSAL_COPY_BROADCAST_XP;
+import static com.shang.xposed.XposedConstant.VAULT_DIRECT_PASTE_ACK_BROADCAST;
+import static com.shang.xposed.XposedConstant.VAULT_DIRECT_PASTE_BROADCAST;
 
 /**
  * Modernized In-Process View Tree Universal Copy Handler for LSPosed on Android 14-17.
@@ -40,10 +56,26 @@ public class XposedUniversalCopyHandler {
 
     private final List<Activity> mActivities = new ArrayList<>();
     private WeakReference<Activity> mResumedActivityRef = new WeakReference<>(null);
-    private final IntentFilter intentFilter = new IntentFilter(UNIVERSAL_COPY_BROADCAST_XP);
+    private WeakReference<View> mLastInputViewRef = new WeakReference<>(null);
+    private WeakReference<Activity> mLastInputActivityRef = new WeakReference<>(null);
+    private final IntentFilter intentFilter = new IntentFilter();
     private Handler handler;
     private List<Filter> mFilters;
     private boolean mReceiverRegistered = false;
+
+    public XposedUniversalCopyHandler() {
+        intentFilter.addAction(UNIVERSAL_COPY_BROADCAST_XP);
+        intentFilter.addAction(VAULT_DIRECT_PASTE_BROADCAST);
+    }
+
+    public void recordLastInputView(Activity activity, View view) {
+        if (view != null) {
+            mLastInputViewRef = new WeakReference<>(view);
+        }
+        if (activity != null) {
+            mLastInputActivityRef = new WeakReference<>(activity);
+        }
+    }
 
     public void setFilters(List<Filter> mFilters) {
         this.mFilters = mFilters;
@@ -227,10 +259,505 @@ public class XposedUniversalCopyHandler {
     private final BroadcastReceiver mUniversalCopyBR = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
             if (handler == null) {
                 handler = new Handler(Looper.getMainLooper());
             }
-            handler.post(XposedUniversalCopyHandler.this::startUniversalCopy);
+            String action = intent.getAction();
+            if (VAULT_DIRECT_PASTE_BROADCAST.equals(action)) {
+                final String pasteText = intent.getStringExtra(EXTRA_PASTE_TEXT);
+                final long reqId = intent.getLongExtra(EXTRA_PASTE_REQ_ID, 0L);
+                final String targetPkg = intent.getStringExtra(EXTRA_PASTE_TARGET_PKG);
+                handler.post(() -> handleDirectPaste(pasteText, reqId, targetPkg));
+            } else if (UNIVERSAL_COPY_BROADCAST_XP.equals(action)) {
+                handler.post(XposedUniversalCopyHandler.this::startUniversalCopy);
+            }
         }
     };
+
+    // ==================== Vector / LSPosed In-Process Verified Direct Paste Engine ====================
+    // Penetrates WeChat CustomTextView (cedit), MMEditText, WeWork, QQ, Alipay, Compose, Flutter,
+    // WebView/X5, and custom anti-paste editors with zero clipboard race conditions & real verification!
+
+    private void handleDirectPaste(String text, long reqId, String targetPkg) {
+        if (TextUtils.isEmpty(text)) {
+            return;
+        }
+        Activity top = getCurrentActivity();
+        if (top == null || top.isFinishing() || top.isDestroyed()) {
+            return;
+        }
+        String myPkg = top.getPackageName();
+        if (!TextUtils.isEmpty(targetPkg) && !targetPkg.equals(myPkg)) {
+            return;
+        }
+        View decor = top.getWindow() != null ? top.getWindow().getDecorView() : null;
+        if (decor == null || decor.getWindowVisibility() != View.VISIBLE) {
+            return;
+        }
+        // Multi-process guard (WeChat :tools / :appbrand0 / :push): if targetPkg is unspecified, require resumed Activity
+        if (TextUtils.isEmpty(targetPkg) && mResumedActivityRef.get() != top) {
+            return;
+        }
+
+        View target = resolveTargetInputView(top, decor);
+        if (target == null) {
+            return;
+        }
+
+        try {
+            if (!target.isFocused() && target.isFocusable()) {
+                target.requestFocus();
+            }
+        } catch (Throwable ignored) {
+        }
+
+        String method = injectTextIntoView(top, target, text);
+        if (!TextUtils.isEmpty(method)) {
+            try {
+                Intent ack = new Intent(VAULT_DIRECT_PASTE_ACK_BROADCAST);
+                ack.setPackage(PACKAGE_NAME);
+                ack.putExtra(EXTRA_PASTE_REQ_ID, reqId);
+                ack.putExtra(EXTRA_PASTE_SUCCESS, true);
+                ack.putExtra(EXTRA_PASTE_METHOD, method);
+                ack.putExtra(EXTRA_VAULT_PKG, myPkg);
+                top.sendBroadcast(ack);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private View resolveTargetInputView(Activity top, View decor) {
+        // 1. Exact live input View captured when user tapped/double-tapped the input box (including Dialog/PopupWindow inputs!)
+        View cached = mLastInputViewRef.get();
+        if (cached != null && cached.isAttachedToWindow() && cached.isShown() && cached.isEnabled()
+                && cached.getWindowVisibility() == View.VISIBLE) {
+            if (cached instanceof ViewGroup) {
+                View inner = findEditableInTree(cached, false, 0);
+                if (inner != null) return inner;
+            }
+            if (isEditableTargetView(cached)) {
+                return cached;
+            }
+        }
+
+        // 2. Currently focused View in this Activity
+        View focus = top.getCurrentFocus();
+        if (focus != null && focus.isShown() && focus.isEnabled()) {
+            if (focus instanceof ViewGroup) {
+                View inner = findEditableInTree(focus, true, 0);
+                if (inner == null) inner = findEditableInTree(focus, false, 0);
+                if (inner != null) return inner;
+            }
+            if (isEditableTargetView(focus)) {
+                return focus;
+            }
+        }
+
+        // 3. Focused editable View anywhere in DecorView
+        View focusedEditable = findEditableInTree(decor, true, 0);
+        if (focusedEditable != null) {
+            return focusedEditable;
+        }
+
+        // 4. Best visible editable View in DecorView (prefer bottom-half chat input box)
+        return findBestVisibleEditable(decor);
+    }
+
+    private View findEditableInTree(View node, boolean requireFocused, int depth) {
+        if (node == null || depth > 22 || !node.isShown()) return null;
+        if (node instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) node;
+            for (int i = vg.getChildCount() - 1; i >= 0; i--) {
+                View hit = findEditableInTree(vg.getChildAt(i), requireFocused, depth + 1);
+                if (hit != null) return hit;
+            }
+        }
+        if ((!requireFocused || node.isFocused()) && node.isEnabled() && isEditableTargetView(node)) {
+            return node;
+        }
+        return null;
+    }
+
+    private View findBestVisibleEditable(View decor) {
+        List<View> candidates = new ArrayList<>();
+        collectEditableViews(decor, candidates, 0);
+        if (candidates.isEmpty()) return null;
+        if (candidates.size() == 1) return candidates.get(0);
+        // Prefer focused, otherwise lower on screen (chat input boxes like WeChat/WeWork/QQ sit at bottom)
+        View best = candidates.get(0);
+        int bestScore = Integer.MIN_VALUE;
+        int[] loc = new int[2];
+        for (View v : candidates) {
+            if (v.isFocused()) return v;
+            v.getLocationOnScreen(loc);
+            int score = loc[1];
+            if (v instanceof EditText) score += 200;
+            if (score > bestScore) {
+                bestScore = score;
+                best = v;
+            }
+        }
+        return best;
+    }
+
+    private void collectEditableViews(View node, List<View> out, int depth) {
+        if (node == null || depth > 22 || !node.isShown()) return;
+        if (node.isEnabled() && isEditableTargetView(node)) {
+            out.add(node);
+        }
+        if (node instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) node;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                collectEditableViews(vg.getChildAt(i), out, depth + 1);
+            }
+        }
+    }
+
+    private boolean isEditableTargetView(View v) {
+        if (v == null || !v.isEnabled()) return false;
+        if (v instanceof EditText) return true;
+        String cls = v.getClass().getName();
+        String lower = cls.toLowerCase(Locale.US);
+        if (cls.contains("CustomTextView") || cls.contains("MMFlexEdit") || cls.contains("PasterEdit")
+                || cls.contains("MMEditText") || cls.contains("ChatEdit") || lower.contains("cedit")
+                || lower.contains("edittext")) {
+            return true;
+        }
+        try {
+            if (v.onCheckIsTextEditor()) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return v.isFocused() && isAsyncInputView(v);
+    }
+
+    private boolean isAsyncInputView(View v) {
+        if (v == null) return false;
+        String lower = v.getClass().getName().toLowerCase(Locale.US);
+        return lower.contains("webview") || lower.contains("flutter")
+                || lower.contains("compose") || lower.contains("x5") || lower.contains("tbs");
+    }
+
+    private String injectTextIntoView(Activity top, View target, String text) {
+        // Strategy 1: Native android.widget.EditText (MMEditText, WeWork, QQ, Alipay, standard inputs)
+        if (target instanceof EditText) {
+            try {
+                EditText et = (EditText) target;
+                Editable editable = et.getText();
+                if (editable != null && insertIntoEditableVerified(editable, text, target)) {
+                    return "EditText直写";
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        // Strategy 2: Custom TextView forks (WeChat cedit.edit.CustomTextView / MMCustomEditText) via getEditableText()/getText()
+        try {
+            Editable ed = extractEditableViaMethods(target);
+            if (ed != null && insertIntoEditableVerified(ed, text, target)) {
+                try {
+                    target.invalidate();
+                } catch (Throwable ignored) {
+                }
+                return "CustomEditable直写";
+            }
+        } catch (Throwable ignored) {
+        }
+
+        // Strategy 3: Un-obfuscatable Android Framework View.onCreateInputConnection(EditorInfo) -> commitText(text, 1)
+        // Penetrates ProGuard-obfuscated WeChat CustomTextView, Jetpack Compose, Flutter, WebView/X5, MiniPrograms!
+        try {
+            if (injectViaInputConnection(target, text)) {
+                return "InputConnection直写";
+            }
+            View focus = top != null ? top.getCurrentFocus() : null;
+            if (focus != null && focus != target && injectViaInputConnection(focus, text)) {
+                return "InputConnection直写";
+            }
+        } catch (Throwable ignored) {
+        }
+
+        // Strategy 4: ProGuard-proof Editable backing-field scan on custom View subclasses
+        try {
+            Editable fieldEd = findEditableField(target);
+            if (fieldEd != null && insertIntoEditableVerified(fieldEd, text, target)) {
+                try {
+                    target.invalidate();
+                    target.requestLayout();
+                } catch (Throwable ignored) {
+                }
+                return "Editable字段直写";
+            }
+        } catch (Throwable ignored) {
+        }
+
+        // Strategy 5: Reflected append(CharSequence) / setText(CharSequence) fallback for non-Editable custom inputs
+        try {
+            if (injectViaSetOrAppend(target, text)) {
+                return "SetText直写";
+            }
+        } catch (Throwable ignored) {
+        }
+
+        return null;
+    }
+
+    private boolean insertIntoEditableVerified(Editable editable, String text, View hostView) {
+        if (editable == null || TextUtils.isEmpty(text)) return false;
+        String beforeStr = editable.toString();
+        int lenBefore = editable.length();
+        int selStart = Selection.getSelectionStart(editable);
+        int selEnd = Selection.getSelectionEnd(editable);
+        if (selStart < 0 || selEnd < 0) {
+            int[] hostSel = readSelectionFromView(hostView);
+            if (hostSel != null) {
+                selStart = hostSel[0];
+                selEnd = hostSel[1];
+            }
+        }
+        if (selStart < 0 || selEnd < 0) {
+            selStart = lenBefore;
+            selEnd = lenBefore;
+        }
+        int start = Math.max(0, Math.min(selStart, lenBefore));
+        int end = Math.max(0, Math.min(selEnd, lenBefore));
+        if (start > end) {
+            int tmp = start;
+            start = end;
+            end = tmp;
+        }
+        String replacedSlice = (start < end && end <= beforeStr.length()) ? beforeStr.substring(start, end) : "";
+
+        try {
+            BaseInputConnection.removeComposingSpans(editable);
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (Selection.getSelectionStart(editable) < 0) {
+                Selection.setSelection(editable, start, end);
+            }
+        } catch (Throwable ignored) {
+        }
+
+        editable.replace(start, end, text);
+        int newCursor = Math.min(editable.length(), start + text.length());
+        try {
+            Selection.setSelection(editable, newCursor);
+        } catch (Throwable ignored) {
+        }
+        applyViewSelection(hostView, newCursor);
+
+        String afterStr = editable.toString();
+        return !TextUtils.equals(beforeStr, afterStr) || TextUtils.equals(replacedSlice, text);
+    }
+
+    private int[] readSelectionFromView(View v) {
+        if (v == null) return null;
+        try {
+            Object s = invokeZeroArg(v, "getSelectionStart");
+            Object e = invokeZeroArg(v, "getSelectionEnd");
+            if (s instanceof Integer && e instanceof Integer) {
+                int si = (Integer) s;
+                int ei = (Integer) e;
+                if (si >= 0 && ei >= 0) {
+                    return new int[]{si, ei};
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private void applyViewSelection(View v, int cursor) {
+        if (v == null || cursor < 0) return;
+        try {
+            if (v instanceof EditText) {
+                EditText et = (EditText) v;
+                et.setSelection(Math.min(cursor, et.length()));
+                return;
+            }
+            Method m = findMethod(v.getClass(), "setSelection", int.class);
+            if (m != null) {
+                m.setAccessible(true);
+                m.invoke(v, cursor);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private Editable extractEditableViaMethods(View target) {
+        Object res = invokeZeroArg(target, "getEditableText");
+        if (res instanceof Editable) {
+            return (Editable) res;
+        }
+        res = invokeZeroArg(target, "getText");
+        if (res instanceof Editable) {
+            return (Editable) res;
+        }
+        return null;
+    }
+
+    private boolean injectViaInputConnection(View target, String text) {
+        if (target == null || TextUtils.isEmpty(text)) return false;
+        EditorInfo ei = new EditorInfo();
+        InputConnection ic = target.onCreateInputConnection(ei);
+        if (ic == null) return false;
+
+        boolean asyncEngine = isAsyncInputView(target);
+        String beforeViewText = readTextFromView(target);
+        CharSequence beforeCursor = safeGetTextBeforeCursor(ic, 24);
+
+        boolean committed = false;
+        try {
+            ic.beginBatchEdit();
+        } catch (Throwable ignored) {
+        }
+        try {
+            committed = ic.commitText(text, 1);
+        } finally {
+            try {
+                ic.endBatchEdit();
+            } catch (Throwable ignored) {
+            }
+        }
+
+        if (asyncEngine) {
+            return committed;
+        }
+
+        String afterViewText = readTextFromView(target);
+        if (beforeViewText != null && afterViewText != null && !TextUtils.equals(beforeViewText, afterViewText)) {
+            return true;
+        }
+        CharSequence afterCursor = safeGetTextBeforeCursor(ic, Math.min(32, text.length() + 4));
+        if (afterCursor != null && afterCursor.length() > 0) {
+            String tail = text.length() <= 8 ? text : text.substring(text.length() - 8);
+            if (afterCursor.toString().contains(tail)) {
+                return true;
+            }
+            if (beforeCursor != null && !TextUtils.equals(beforeCursor, afterCursor)) {
+                return true;
+            }
+        }
+        // If we could synchronously observe before & after text and NOTHING changed, reject false positive!
+        if (beforeViewText != null && afterViewText != null && TextUtils.equals(beforeViewText, afterViewText)) {
+            return false;
+        }
+        if (beforeCursor != null && afterCursor != null && TextUtils.equals(beforeCursor, afterCursor)) {
+            return false;
+        }
+        return committed;
+    }
+
+    private CharSequence safeGetTextBeforeCursor(InputConnection ic, int n) {
+        try {
+            return ic.getTextBeforeCursor(n, 0);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private Editable findEditableField(View target) {
+        Class<?> cls = target.getClass();
+        while (cls != null && cls != View.class && cls != Object.class) {
+            try {
+                Field[] fields = cls.getDeclaredFields();
+                for (Field f : fields) {
+                    if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                    String name = f.getName().toLowerCase(Locale.US);
+                    if (name.contains("hint") || name.contains("transformed")
+                            || name.contains("layout") || name.contains("marquee")) {
+                        continue;
+                    }
+                    f.setAccessible(true);
+                    Object val = f.get(target);
+                    if (val instanceof Editable) {
+                        return (Editable) val;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            cls = cls.getSuperclass();
+        }
+        return null;
+    }
+
+    private boolean injectViaSetOrAppend(View target, String text) {
+        String before = readTextFromView(target);
+        Method append = findMethod(target.getClass(), "append", CharSequence.class);
+        if (append != null) {
+            try {
+                append.setAccessible(true);
+                append.invoke(target, text);
+                String after = readTextFromView(target);
+                if (after != null && !TextUtils.equals(before, after)) {
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        Method setText = findMethod(target.getClass(), "setText", CharSequence.class);
+        if (setText != null) {
+            try {
+                String existing = before == null ? "" : before;
+                String merged = existing + text;
+                setText.setAccessible(true);
+                setText.invoke(target, merged);
+                applyViewSelection(target, merged.length());
+                String after = readTextFromView(target);
+                if (after != null && !TextUtils.equals(before, after)) {
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    private String readTextFromView(View target) {
+        if (target == null) return null;
+        try {
+            Object t = invokeZeroArg(target, "getText");
+            if (t instanceof CharSequence) {
+                return t.toString();
+            }
+            Object et = invokeZeroArg(target, "getEditableText");
+            if (et instanceof CharSequence) {
+                return et.toString();
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private Object invokeZeroArg(Object target, String name) {
+        if (target == null) return null;
+        try {
+            Method m = findMethod(target.getClass(), name);
+            if (m != null) {
+                m.setAccessible(true);
+                return m.invoke(target);
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private Method findMethod(Class<?> cls, String name, Class<?>... params) {
+        try {
+            return cls.getMethod(name, params);
+        } catch (Throwable ignored) {
+        }
+        Class<?> cur = cls;
+        while (cur != null && cur != Object.class) {
+            try {
+                return cur.getDeclaredMethod(name, params);
+            } catch (Throwable ignored) {
+            }
+            cur = cur.getSuperclass();
+        }
+        return null;
+    }
 }
