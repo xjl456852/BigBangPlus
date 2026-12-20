@@ -1250,12 +1250,14 @@ public class ArcTipViewController implements View.OnTouchListener {
     }
 
     private void runShizukuOcrBoxesCopy() {
+        ToastUtil.enterCaptureQuietWindow();
         setTemporarilyHidden(true);
-        // Capture cleanly FIRST before showing any Toast so our Toast never gets OCR'd!
+        // Capture cleanly FIRST with Toast suppressed so our Toast never obstructs or gets OCR'd!
         mainHandler.postDelayed(() -> mBgExecutor.execute(() -> {
             File outFile = new File(mContext.getCacheDir(), "shizuku_uc_ocr.png");
             boolean ok = ShizukuBridge.captureScreenToFile(outFile);
             setTemporarilyHidden(false);
+            ToastUtil.exitCaptureQuietWindow();
             if (!ok) {
                 ToastUtil.show("截屏失败，请检查 Shizuku 状态");
                 return;
@@ -1289,7 +1291,7 @@ public class ArcTipViewController implements View.OnTouchListener {
                     ToastUtil.show("未识别到屏幕文字: " + throwable.getMessage());
                 }
             });
-        }), 200);
+        }), 280);
     }
 
     private void startManualScrollMode() {
@@ -1335,22 +1337,27 @@ public class ArcTipViewController implements View.OnTouchListener {
     }
 
     private void triggerSilentOfflineOcr() {
+        ToastUtil.enterCaptureQuietWindow();
         setTemporarilyHidden(true);
         mainHandler.postDelayed(() -> {
             if (BigBangMonitorService.isServiceRunning()) {
                 Intent intent = new Intent(ConstantUtil.VAULT_OFFLINE_OCR_BROADCAST);
                 intent.setPackage(mContext.getPackageName());
                 mContext.sendBroadcast(intent);
-                mainHandler.postDelayed(() -> setTemporarilyHidden(false), 600);
+                mainHandler.postDelayed(() -> {
+                    setTemporarilyHidden(false);
+                    ToastUtil.exitCaptureQuietWindow();
+                }, 600);
             } else if (ShizukuBridge.isPermissionGranted()) {
                 runShizukuScreenOcr();
             } else {
                 setTemporarilyHidden(false);
+                ToastUtil.exitCaptureQuietWindow();
                 Intent intent = new Intent(mContext, ScreenCaptureActivity.class);
                 intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 mContext.startActivity(intent);
             }
-        }, 140);
+        }, 260);
     }
 
     private void runShizukuScreenOcr() {
@@ -1358,6 +1365,7 @@ public class ArcTipViewController implements View.OnTouchListener {
             File outFile = new File(mContext.getCacheDir(), "shizuku_ocr.png");
             boolean ok = ShizukuBridge.captureScreenToFile(outFile);
             setTemporarilyHidden(false);
+            ToastUtil.exitCaptureQuietWindow();
             if (!ok) {
                 ToastUtil.show("Shizuku 截屏失败，请检查 Shizuku 状态");
                 return;

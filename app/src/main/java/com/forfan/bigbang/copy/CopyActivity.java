@@ -120,6 +120,8 @@ public class CopyActivity extends BaseActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Immediately dismiss any lingering status Toast so it never covers bottom text boxes!
+        ToastUtil.cancelCurrent();
         com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityOpened();
         try {
             initCopyOverlay();

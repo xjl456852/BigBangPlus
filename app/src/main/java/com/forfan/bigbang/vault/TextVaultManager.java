@@ -1132,6 +1132,9 @@ public class TextVaultManager {
                 || s.contains("已停止抓屏")
                 || s.contains("后台无缝识图")
                 || s.contains("完成后自动打开分词") || s.contains("完成后自动打开炸词")
+                || s.contains("已完成") && s.contains("自动打开")
+                || s.contains("LSPosed 已归档") || s.contains("LSPosed已归档")
+                || s.contains("Vector 已归档") || s.contains("Vector已归档")
                 || s.contains("正在整理剩余")
                 || s.contains("正在检查尾屏")
                 || s.contains("正在视觉定位屏幕文字块");

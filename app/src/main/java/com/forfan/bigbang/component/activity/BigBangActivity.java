@@ -26,6 +26,7 @@ import com.forfan.bigbang.component.base.BaseActivity;
 import com.forfan.bigbang.network.RetrofitHelper;
 import com.forfan.bigbang.onestep.AppsAdapter;
 import com.forfan.bigbang.onestep.ResolveInfoWrap;
+import com.forfan.bigbang.translate.SmartTranslator;
 import com.forfan.bigbang.util.ClipboardUtils;
 import com.forfan.bigbang.util.ColorUtil;
 import com.forfan.bigbang.util.ConstantUtil;
@@ -69,7 +70,11 @@ public class BigBangActivity extends BaseActivity {
     private boolean mPasteBackMode = false;
     private EditText toTrans;
     private EditText transResult;
-    private RelativeLayout transRl;
+    private View transRl;
+    private TextView transEngineBadge;
+    private TextView transLangToggle;
+    private String mTransTargetMode = SmartTranslator.TARGET_AUTO;
+    private int mTransSeq = 0;
     private String originString;
 
     private List<String> netWordSegments;
@@ -426,26 +431,46 @@ public class BigBangActivity extends BaseActivity {
             if (transRl == null) {
                 ViewStub viewStub = (ViewStub) findViewById(R.id.trans_view_stub);
                 viewStub.inflate();
-                transRl = (RelativeLayout) findViewById(R.id.trans_rl);
+                transRl = findViewById(R.id.trans_rl);
                 toTrans = (EditText) findViewById(R.id.to_translate);
                 transResult = (EditText) findViewById(R.id.translate_result);
+                transEngineBadge = (TextView) findViewById(R.id.trans_engine_badge);
+                transLangToggle = (TextView) findViewById(R.id.trans_lang_toggle);
                 TextView title = (TextView) findViewById(R.id.title);
 
-                title.setTextColor(ColorUtil.getPropertyTextColor(lastPickedColor,alpha));
-                toTrans.setTextColor(ColorUtil.getPropertyTextColor(lastPickedColor,alpha));
-                transResult.setTextColor(ColorUtil.getPropertyTextColor(lastPickedColor,alpha));
+                int propColor = ColorUtil.getPropertyTextColor(lastPickedColor, alpha);
+                title.setTextColor(propColor);
+                toTrans.setTextColor(propColor);
+                transResult.setTextColor(propColor);
 
-                findViewById(R.id.trans_again).setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        if (!TextUtils.isEmpty(toTrans.getText())) {
-                            translate(toTrans.getText().toString());
-                        }
-                        ViewUtil.hideInputMethod(toTrans);
+                if (transLangToggle != null) {
+                    transLangToggle.setOnClickListener(v -> cycleTranslateTargetMode());
+                }
+                findViewById(R.id.trans_again).setOnClickListener(v -> {
+                    if (!TextUtils.isEmpty(toTrans.getText())) {
+                        translate(toTrans.getText().toString());
                     }
+                    ViewUtil.hideInputMethod(toTrans);
                 });
-
-
+                View copyBtn = findViewById(R.id.trans_copy_btn);
+                if (copyBtn != null) {
+                    copyBtn.setOnClickListener(v -> {
+                        String res = transResult != null ? transResult.getText().toString().trim() : "";
+                        if (TextUtils.isEmpty(res) || res.startsWith("正在翻译")) {
+                            ToastUtil.show("暂无可复制译文");
+                            return;
+                        }
+                        TextVaultManager vault = TextVaultManager.getInstance(getApplicationContext());
+                        vault.addEntry("", "翻译结果", res, "智能翻译");
+                        vault.markSelfClipboardWrite(res);
+                        ClipboardUtils.setText(getApplicationContext(), res);
+                        ToastUtil.show("已复制译文并存入历史");
+                    });
+                }
+                View backBtn = findViewById(R.id.trans_back_btn);
+                if (backBtn != null) {
+                    backBtn.setOnClickListener(v -> onBackPressed());
+                }
             }
             translate(text);
         }
@@ -512,6 +537,32 @@ public class BigBangActivity extends BaseActivity {
         return LocalWordSegmenter.segmentFine(str);
     }
 
+    private void cycleTranslateTargetMode() {
+        String label;
+        if (SmartTranslator.TARGET_AUTO.equals(mTransTargetMode)) {
+            mTransTargetMode = SmartTranslator.TARGET_ZH;
+            label = "→ 译为中文 ▾";
+        } else if (SmartTranslator.TARGET_ZH.equals(mTransTargetMode)) {
+            mTransTargetMode = SmartTranslator.TARGET_EN;
+            label = "→ 译为英文 ▾";
+        } else if (SmartTranslator.TARGET_EN.equals(mTransTargetMode)) {
+            mTransTargetMode = SmartTranslator.TARGET_JA;
+            label = "→ 译为日语 ▾";
+        } else if (SmartTranslator.TARGET_JA.equals(mTransTargetMode)) {
+            mTransTargetMode = SmartTranslator.TARGET_KO;
+            label = "→ 译为韩语 ▾";
+        } else {
+            mTransTargetMode = SmartTranslator.TARGET_AUTO;
+            label = "自动中英 ▾";
+        }
+        if (transLangToggle != null) {
+            transLangToggle.setText(label);
+        }
+        if (toTrans != null && !TextUtils.isEmpty(toTrans.getText())) {
+            translate(toTrans.getText().toString());
+        }
+    }
+
     private void translate(String text) {
         if (TextUtils.isEmpty(text)) {
             transResult.setText("");
@@ -521,23 +572,20 @@ public class BigBangActivity extends BaseActivity {
         transRl.setVisibility(View.VISIBLE);
         toTrans.setText(text);
         toTrans.setSelection(text.length());
-        transResult.setText("正在翻译");
-        RetrofitHelper.getTranslationService()
-                .getTranslationItem(text.replaceAll("\n", ""))
-                .compose(BigBangActivity.this.bindToLifecycle())
-                .subscribeOn(Schedulers.io())
-                .observeOn(AndroidSchedulers.mainThread())
-                .subscribe(recommendInfo -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    List<String> transes = recommendInfo.getTranslation();
-                    if (transes != null && transes.size() > 0 && transResult != null) {
-                        String trans = transes.get(0);
-                        transResult.setText(trans);
-                    }
-                    LogUtil.d(recommendInfo.toString());
-                }, throwable -> {
-                    LogUtil.d(throwable.toString());
-                });
+        transResult.setText("正在翻译（离线词典 + 微软 Bing LLM 翻译）…");
+        if (transEngineBadge != null) {
+            transEngineBadge.setText("引擎：离线 ECDICT 全量词典 + 多路免费神经翻译");
+        }
+        final int seq = ++mTransSeq;
+        SmartTranslator.translateAsync(this, text, mTransTargetMode, result -> {
+            if (isFinishing() || isDestroyed() || seq != mTransSeq) return;
+            if (transResult != null && result != null) {
+                transResult.setText(result.translatedText);
+            }
+            if (transEngineBadge != null && result != null && !TextUtils.isEmpty(result.engineName)) {
+                transEngineBadge.setText("引擎：" + result.engineName);
+            }
+        });
     }
 
     @Override

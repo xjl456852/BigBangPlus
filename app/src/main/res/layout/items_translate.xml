@@ -1,52 +1,124 @@
 <?xml version="1.0" encoding="utf-8"?>
-<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/trans_rl"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:orientation="vertical">
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="14dp">
+
+    <!-- Header bar: Title + Engine Badge + Language Toggle + Retranslate -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <androidx.appcompat.widget.AppCompatTextView
+            android:id="@+id/title"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:singleLine="true"
+            android:text="离线词典 + 智能翻译"
+            android:textColor="@color/white"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <androidx.appcompat.widget.AppCompatTextView
+            android:id="@+id/trans_lang_toggle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="6dp"
+            android:background="#33FFFFFF"
+            android:paddingLeft="10dp"
+            android:paddingTop="5dp"
+            android:paddingRight="10dp"
+            android:paddingBottom="5dp"
+            android:text="自动中英 ▾"
+            android:textColor="@color/white"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <androidx.appcompat.widget.AppCompatImageView
+            android:id="@+id/trans_again"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:layout_marginLeft="6dp"
+            android:contentDescription="@string/translate"
+            android:padding="4dp"
+            android:scaleType="centerInside"
+            android:src="@mipmap/ic_compare_arrows_white_36dp" />
+    </LinearLayout>
 
     <androidx.appcompat.widget.AppCompatTextView
-        android:id="@+id/title"
-        android:layout_width="wrap_content"
-        android:layout_height="@dimen/height_normal"
-        android:layout_marginLeft="@dimen/share_card_button_height"
-        android:layout_marginTop="@dimen/margin_double"
-        android:gravity="center_vertical|left"
-        android:text="@string/stringValue9"
-        android:textColor="@color/white"
-        android:textSize="@dimen/text_size_title" />
-
-    <androidx.appcompat.widget.AppCompatImageView
-        android:id="@+id/trans_again"
-        android:layout_width="@dimen/height_normal"
-        android:layout_height="@dimen/height_normal"
-        android:layout_alignParentRight="true"
-        android:layout_marginRight="@dimen/margin_double"
-        android:layout_marginTop="@dimen/margin_double"
-        android:scaleType="centerInside"
-        android:contentDescription="@string/translate"
-        android:src="@mipmap/ic_compare_arrows_white_36dp" />
+        android:id="@+id/trans_engine_badge"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="正在翻译…"
+        android:textColor="#B2EBF2"
+        android:textSize="11.5sp" />
 
     <androidx.appcompat.widget.AppCompatEditText
         android:id="@+id/to_translate"
         android:layout_width="match_parent"
-        android:layout_height="@dimen/dimen_150dp"
-        android:layout_below="@id/title"
-        android:layout_marginLeft="@dimen/margin_double"
-        android:layout_marginRight="@dimen/margin_double"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:background="#1AFFFFFF"
+        android:gravity="top|start"
+        android:hint="输入或修改待翻译文字"
+        android:maxLines="5"
+        android:minLines="2"
+        android:padding="10dp"
         android:textColor="@color/white"
-        android:textSize="@dimen/text_size_normal" />
+        android:textColorHint="#80FFFFFF"
+        android:textSize="14sp" />
 
     <androidx.appcompat.widget.AppCompatEditText
         android:id="@+id/translate_result"
         android:layout_width="match_parent"
-        android:layout_height="@dimen/dimen_150dp"
-        android:layout_below="@id/to_translate"
-        android:layout_marginBottom="@dimen/margin_double"
-        android:layout_marginLeft="@dimen/margin_double"
-        android:layout_marginTop="@dimen/margin_normal"
-        android:layout_marginRight="@dimen/margin_double"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:background="#26000000"
+        android:gravity="top|start"
+        android:maxLines="10"
+        android:minLines="4"
+        android:padding="10dp"
         android:textColor="@color/white"
-        android:textSize="@dimen/text_size_normal" />
+        android:textSize="14.5sp" />
 
-</RelativeLayout>
+    <!-- Action Bar: Copy Translation + Back to Segmentation -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:orientation="horizontal">
+
+        <androidx.appcompat.widget.AppCompatTextView
+            android:id="@+id/trans_copy_btn"
+            android:layout_width="0dp"
+            android:layout_height="38dp"
+            android:layout_marginRight="8dp"
+            android:layout_weight="1"
+            android:background="#FF00897B"
+            android:gravity="center"
+            android:text="复制译文"
+            android:textColor="@color/white"
+            android:textSize="13.5sp"
+            android:textStyle="bold" />
+
+        <androidx.appcompat.widget.AppCompatTextView
+            android:id="@+id/trans_back_btn"
+            android:layout_width="0dp"
+            android:layout_height="38dp"
+            android:layout_weight="1"
+            android:background="#44FFFFFF"
+            android:gravity="center"
+            android:text="返回分词"
+            android:textColor="@color/white"
+            android:textSize="13.5sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+</LinearLayout>

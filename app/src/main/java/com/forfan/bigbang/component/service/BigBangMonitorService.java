@@ -1889,6 +1889,7 @@ public class BigBangMonitorService extends AccessibilityService {
                     @Override
                     public void onSuccess(@NonNull ScreenshotResult screenshot) {
                         ArcTipViewController.getInstance().setTemporarilyHidden(false);
+                        ToastUtil.exitCaptureQuietWindow();
                         try {
                             HardwareBuffer buffer = screenshot.getHardwareBuffer();
                             ColorSpace colorSpace = screenshot.getColorSpace();
@@ -1926,12 +1927,14 @@ public class BigBangMonitorService extends AccessibilityService {
                     @Override
                     public void onFailure(int errorCode) {
                         ArcTipViewController.getInstance().setTemporarilyHidden(false);
+                        ToastUtil.exitCaptureQuietWindow();
                         fallbackShizukuOcr();
                     }
                 });
                 return;
             } catch (Throwable ignored) {
                 ArcTipViewController.getInstance().setTemporarilyHidden(false);
+                ToastUtil.exitCaptureQuietWindow();
             }
         }
         fallbackShizukuOcr();
@@ -2116,12 +2119,15 @@ public class BigBangMonitorService extends AccessibilityService {
             return;
         }
 
-        // Hide floating ball and capture FIRST (no Toast before screenshot, so our own Toast never gets OCR'd!)
+        // Hide floating ball AND immediately dismiss/suppress any active Toast BEFORE screenshot
+        // so our own prompt bubbles NEVER obstruct underlying text or get frozen into the OCR image!
+        ToastUtil.enterCaptureQuietWindow();
         ArcTipViewController.getInstance().setTemporarilyHidden(true);
         handler.postDelayed(() -> captureScreenBitmapSafe(new BitmapCaptureCallback() {
             @Override
             public void onCaptured(Bitmap softBitmap) {
                 ArcTipViewController.getInstance().setTemporarilyHidden(false);
+                ToastUtil.exitCaptureQuietWindow();
                 if (softBitmap == null || softBitmap.isRecycled()) {
                     mUniversalCopyFallbackBusy.set(false);
                     ToastUtil.show("截屏失败，请重试");
@@ -2173,10 +2179,11 @@ public class BigBangMonitorService extends AccessibilityService {
             @Override
             public void onFailed(String reason) {
                 ArcTipViewController.getInstance().setTemporarilyHidden(false);
+                ToastUtil.exitCaptureQuietWindow();
                 mUniversalCopyFallbackBusy.set(false);
                 ToastUtil.show("截屏失败（" + reason + "），请尝试悬浮菜单「截屏」或「OCR」");
             }
-        }), 200);
+        }), 280);
     }
 
     private boolean isAllBlackBitmap(Bitmap bmp) {
@@ -2362,9 +2369,9 @@ public class BigBangMonitorService extends AccessibilityService {
                 String method = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_METHOD);
                 if (!TextUtils.isEmpty(text)) {
                     TextVaultManager.getInstance(BigBangMonitorService.this)
-                            .addEntry(pkg, "LSPosed 进程直取", text,
-                                    TextUtils.isEmpty(method) ? "LSPosed直取" : method);
-                    ToastUtil.show("LSPosed 已归档（" + text.length() + " 字）");
+                            .addEntry(pkg, "Vector 进程直取", text,
+                                    TextUtils.isEmpty(method) ? "Vector直取" : method);
+                    // Archive silently! Showing a Toast here obstructs the screen if Global Copy upgrades to OCR!
                 }
             } else if (action.equals(ConstantUtil.EFFECT_AFTER_REBOOT_BROADCAST)) {
                 Process.killProcess(Process.myPid());
