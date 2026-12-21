@@ -67,11 +67,11 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Replaces the old bulky top floating bar completely:
  * - Native edge-docked BigBang floating ball auto-hides cleanly to the screen edge.
  * - Tapping fans out 5 clear circular buttons:
- *     0: 历史  (tap = open auto-saved History; long-press = immediately BigBang latest record)
- *     1: 滚动  (tap = start Manual Scroll; long-press = mode picker: Manual / Auto / Manual+OCR / Shizuku)
- *     2: OCR   (tap = silent PP-OCRv6_medium -> auto-save & BigBang; long-press = manual crop screenshot)
- *     3: 全局  (classic Universal Copy -> auto-save & BigBang)
- *     4: 开/关 (BigBang click trigger toggle)
+ *     0: 历史  (tap = open auto-saved History; long-press = quick floating paste overlay)
+ *     1: 滚动  (tap = start Manual Scroll; long-press = mode picker: Manual / Auto / Manual+OCR / Visual Boxes)
+ *     2: 截屏  (tap = manual crop screenshot; long-press = App Cache Sniffer & Save-As)
+ *     3: OCR   (tap = silent PP-OCRv6_medium -> auto-save & BigBang; long-press = manual crop screenshot)
+ *     4: 全局  (classic Universal Copy -> auto-save & BigBang)
  * - During active scroll collection, the tiny edge ball itself turns into a compact crimson
  *   "● 停 / N段" pill — tapping it stops, auto-saves to History, and immediately opens BigBang 分词!
  */
@@ -528,11 +528,7 @@ public class ArcTipViewController implements View.OnTouchListener {
     private void updateCurrentAlpha() {
         int alphaSetting = SPHelper.getInt(ConstantUtil.FLOATVIEW_ALPHA, 85);
         if (alphaSetting < 50) alphaSetting = 70;
-        if (showBigBang) {
-            mCurrentIconAlpha = alphaSetting / 100f;
-        } else {
-            mCurrentIconAlpha = 0.65f * alphaSetting / 100f;
-        }
+        mCurrentIconAlpha = alphaSetting / 100f;
     }
 
     /**
@@ -554,7 +550,7 @@ public class ArcTipViewController implements View.OnTouchListener {
         Intent notify = new Intent(ConstantUtil.BROADCAST_BIGBANG_MONITOR_SERVICE_MODIFIED);
         notify.setPackage(mContext.getPackageName());
         mContext.sendBroadcast(notify);
-        ToastUtil.show("已开启万能分词悬浮球（轻点展开：历史 · 滚动 · 截屏 · OCR · 全局 · 开关）");
+        ToastUtil.show("已开启万能分词悬浮球（轻点展开：历史 · 滚动 · 截屏 · OCR · 全局）");
     }
 
     private boolean isAnyOverlayAttached() {
@@ -982,30 +978,27 @@ public class ArcTipViewController implements View.OnTouchListener {
         }
         updateCurrentAlpha();
 
-        // 6 crystal-clear labeled circular menu items (zero guesswork!)
+        // 5 crystal-clear labeled circular menu items (evenly spaced across 180° arc!)
         String[] labels = new String[]{
                 "历史",
                 "滚动",
                 "截屏",
                 "OCR",
-                "全局",
-                showBigBang ? "开" : "关"
+                "全局"
         };
         String[] colors = new String[]{
                 "#43A047",
                 "#1E88E5",
                 "#FB8C00",
                 "#8E24AA",
-                "#00897B",
-                showBigBang ? "#37474F" : "#78909C"
+                "#00897B"
         };
         String[] descriptions = new String[]{
                 "历史中心（长按弹出极速悬浮粘贴窗）",
                 "手动滚动采集（长按选自动/OCR/Shizuku）",
                 "手动框选截屏（长按探测当前应用缓存文件并另存为）",
                 "全屏 PP-OCRv6 离线识图（自动存历史并分词）",
-                "增强版全局复制（精简框+零偏移）",
-                showBigBang ? "点击触发已开" : "点击触发已关"
+                "增强版全局复制（精简框+零偏移）"
         };
 
         for (int i = 0; i < labels.length; i++) {
@@ -1075,15 +1068,6 @@ public class ArcTipViewController implements View.OnTouchListener {
             case 4: // 增强版全局复制（延迟 180ms 等悬浮菜单彻底收起并交还焦点，确保精准抓取文字节点！）
                 UrlCountUtil.onEvent(UrlCountUtil.CLICK_TIPVIEW_COPY);
                 mainHandler.postDelayed(this::triggerUniversalCopySmart, 180);
-                break;
-            case 5: // 总开关
-                UrlCountUtil.onEvent(UrlCountUtil.CLICK_TIPVIEW_SWITCH);
-                showBigBang = !showBigBang;
-                SPHelper.save(ConstantUtil.TOTAL_SWITCH, showBigBang);
-                for (ActionListener listener : mActionListener) {
-                    listener.isShow(showBigBang);
-                }
-                initArcMenu(archMenu);
                 break;
         }
     }
