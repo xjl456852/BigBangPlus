@@ -190,6 +190,10 @@ public class TextVaultManager {
     private volatile String mLastSelfWriteFp = "";
     private volatile long mLastSelfWriteElapsedMs = 0L;
 
+    // Last successfully archived clipboard fingerprint (prevents redundant re-writes on window switches)
+    private volatile String mLastCapturedClipFp = "";
+    private volatile String mLastCapturedUriStr = "";
+
     // Anti-Clipboard-Hijack Shield (defeats anti-copy apps that overwrite clipboard in background!)
     private volatile String mGuardedRealText = "";
     private volatile String mGuardedRealFp = "";
@@ -276,8 +280,12 @@ public class TextVaultManager {
     }
 
     public void markSelfClipboardWrite(String content) {
-        mLastSelfWriteFp = TextUtils.isEmpty(content) ? "__MEDIA__" : fingerprint(content);
+        String fp = TextUtils.isEmpty(content) ? "__MEDIA__" : fingerprint(content);
+        mLastSelfWriteFp = fp;
         mLastSelfWriteElapsedMs = SystemClock.elapsedRealtime();
+        if (!"__MEDIA__".equals(fp)) {
+            mLastCapturedClipFp = fp;
+        }
     }
 
     /**
@@ -683,10 +691,13 @@ public class TextVaultManager {
 
     /**
      * Captures the current Android system Clipboard (Text, Image URI, or File URI) into History.
-     * Safe to invoke from AccessibilityService (with Shizuku READ_CLIPBOARD_IN_BACKGROUND) OR
-     * when any app window gains focus on Android 10-17!
+     * Safe to invoke from AccessibilityService (direct or via 1x1 focus-peek) OR when any app window gains focus!
      */
     public VaultEntry capturePrimaryClip(Context context, String sourcePackage) {
+        return capturePrimaryClip(context, sourcePackage, false);
+    }
+
+    public VaultEntry capturePrimaryClip(Context context, String sourcePackage, boolean isExplicitUserCopy) {
         if (!isClipboardCaptureEnabled() || context == null) {
             return null;
         }
@@ -696,9 +707,21 @@ public class TextVaultManager {
                 return null;
             }
             ClipData clip = cm.getPrimaryClip();
-            if (clip == null || clip.getItemCount() == 0) {
-                return null;
-            }
+            return captureClipData(context, clip, sourcePackage, isExplicitUserCopy);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Persists an already-fetched ClipData (e.g. extracted synchronously during a 25ms 1x1 focus-peek)
+     * into the local History Vault with smart dedup & anti-hijack protection.
+     */
+    public VaultEntry captureClipData(Context context, ClipData clip, String sourcePackage, boolean isExplicitUserCopy) {
+        if (!isClipboardCaptureEnabled() || context == null || clip == null || clip.getItemCount() == 0) {
+            return null;
+        }
+        try {
             ClipDescription desc = clip.getDescription();
             ClipData.Item item = clip.getItemAt(0);
             if (item == null) {
@@ -708,13 +731,18 @@ public class TextVaultManager {
             // 1. Check copied Image / File URI first
             Uri uri = item.getUri();
             if (uri != null && isMediaFileCaptureEnabled()) {
-                // Skip self-written media URI within 2 seconds
+                String uriStr = uri.toString();
                 if ("__MEDIA__".equals(mLastSelfWriteFp)
                         && (SystemClock.elapsedRealtime() - mLastSelfWriteElapsedMs) < 2000L) {
+                    mLastCapturedUriStr = uriStr;
+                    return null;
+                }
+                if (!isExplicitUserCopy && uriStr.equals(mLastCapturedUriStr)) {
                     return null;
                 }
                 VaultEntry mediaEntry = ingestClipboardUri(context, uri, desc, sourcePackage);
                 if (mediaEntry != null) {
+                    mLastCapturedUriStr = uriStr;
                     return mediaEntry;
                 }
             }
@@ -735,19 +763,33 @@ public class TextVaultManager {
             long nowElapsed = SystemClock.elapsedRealtime();
             // Ignore self-writes performed during Quick Paste / Global Copy within 2.0s
             if (incomingFp.equals(mLastSelfWriteFp) && (nowElapsed - mLastSelfWriteElapsedMs) < 2000L) {
+                mLastCapturedClipFp = incomingFp;
                 return null;
             }
-            // Anti-Clipboard-Hijack Shield: if an anti-copy app overwrites clipboard right after our copy,
-            // mark hijack detected and refuse to pollute History with its decoy replacement text!
-            if (!TextUtils.isEmpty(mGuardedRealFp) && (nowElapsed - mGuardedArmedElapsedMs) < 5500L) {
-                boolean sameOrUnknownPkg = TextUtils.isEmpty(sourcePackage)
-                        || TextUtils.isEmpty(mGuardedSourcePkg)
-                        || sourcePackage.equals(mGuardedSourcePkg);
-                if (sameOrUnknownPkg && !incomingFp.equals(mGuardedRealFp)) {
-                    mGuardedHijackDetected = true;
-                    return null;
+            // Skip redundant captures when clipboard content hasn't changed since last silent sync
+            if (incomingFp.equals(mLastCapturedClipFp)) {
+                return null;
+            }
+            // Anti-Clipboard-Hijack Shield: block background decoy overwrite from known anti-copy app,
+            // while NEVER swallowing explicit user consecutive copies in normal apps!
+            if (!TextUtils.isEmpty(mGuardedRealFp)) {
+                long guardWindow = TextUtils.isEmpty(mGuardedSourcePkg) ? 1600L : 5000L;
+                if ((nowElapsed - mGuardedArmedElapsedMs) < guardWindow) {
+                    boolean matchesGuardedPkg = !TextUtils.isEmpty(mGuardedSourcePkg)
+                            && mGuardedSourcePkg.equals(sourcePackage);
+                    if (!isExplicitUserCopy && (matchesGuardedPkg || TextUtils.isEmpty(mGuardedSourcePkg))
+                            && !incomingFp.equals(mGuardedRealFp)) {
+                        mGuardedHijackDetected = true;
+                        return null;
+                    }
+                    if (isExplicitUserCopy && !matchesGuardedPkg) {
+                        disarmClipboardGuard();
+                    }
+                } else {
+                    disarmClipboardGuard();
                 }
             }
+            mLastCapturedClipFp = incomingFp;
             return addEntry(sourcePackage, "剪贴板复制", text, "剪贴板复制");
         } catch (Throwable ignored) {
             return null;
@@ -903,6 +945,8 @@ public class TextVaultManager {
                 break;
             }
         }
+        mLastCapturedClipFp = "";
+        mLastCapturedUriStr = "";
         flushNow();
     }
 
@@ -918,6 +962,8 @@ public class TextVaultManager {
                 removed++;
             }
         }
+        mLastCapturedClipFp = "";
+        mLastCapturedUriStr = "";
         flushNow();
         return removed;
     }
@@ -928,6 +974,8 @@ public class TextVaultManager {
             deleteEntryMediaFile(e);
         }
         mCachedEntries = new ArrayList<>();
+        mLastCapturedClipFp = "";
+        mLastCapturedUriStr = "";
         flushNow();
     }
 

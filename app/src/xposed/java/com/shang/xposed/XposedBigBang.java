@@ -29,6 +29,8 @@ import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XC_MethodReplacement;
 import de.robv.android.xposed.XSharedPreferences;
+import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 import static com.shang.xposed.XposedConstant.EXTRA_VAULT_METHOD;
@@ -92,8 +94,11 @@ public class XposedBigBang implements IXposedHookLoadPackage {
         final String pkg = loadPackageParam.packageName;
         setXpoedEnable(loadPackageParam);
 
+        if ("android".equals(pkg)) {
+            hookSystemClipboardAccess(loadPackageParam);
+            return;
+        }
         if (PACKAGE_NAME.equals(pkg)
-                || "android".equals(pkg)
                 || "com.android.systemui".equals(pkg)
                 || "org.lsposed.manager".equals(pkg)
                 || "de.robv.android.xposed.installer".equals(pkg)) {
@@ -238,19 +243,22 @@ public class XposedBigBang implements IXposedHookLoadPackage {
                     }
                     String copied = text.toString().trim();
                     long now = System.currentTimeMillis();
-                    // Defeat rapid "copy-then-overwrite-with-decoy" pattern (< 900ms after real copy)
+                    // Defeat instantaneous programmatic decoy overwrite (< 220ms after real copy),
+                    // while ALWAYS preserving rapid consecutive user copies!
                     if (!TextUtils.isEmpty(mLastMirroredClip)
                             && !copied.equals(mLastMirroredClip)
-                            && (now - mLastLegitCopyMs) < 900L) {
+                            && (now - mLastLegitCopyMs) < 220L) {
                         param.setResult(null);
                         return;
                     }
+                    boolean isDuplicateBurst = copied.equals(mLastMirroredClip) && (now - mLastLegitCopyMs) < 2000L;
                     mLastLegitCopyMs = now;
-                    if (!copied.equals(mLastMirroredClip)) {
+                    if (!isDuplicateBurst) {
                         mLastMirroredClip = copied;
                         Activity top = mUniversalCopyHandler.getCurrentActivity();
-                        if (top != null) {
-                            sendToBigBangVault(top, pkg, copied, "LSPosed剪贴板直取");
+                        Context sendCtx = XposedUniversalCopyHandler.getRealHostContext(top);
+                        if (sendCtx != null) {
+                            sendToBigBangVault(sendCtx, pkg, copied, "Vector剪贴板直取");
                         }
                     }
                 }
@@ -565,10 +573,39 @@ public class XposedBigBang implements IXposedHookLoadPackage {
         return false;
     }
 
+    /**
+     * When "System Framework (android)" is checked in Vector / LSPosed Manager,
+     * grants WanNengFenCi (com.xjl.bigbangplus) official OS-level background clipboard read & change notifications
+     * across ALL apps & ALL users with 0% idle battery and zero focus-peek overhead!
+     */
+    private void hookSystemClipboardAccess(XC_LoadPackage.LoadPackageParam lpparam) {
+        try {
+            Class<?> csClass = XposedHelpers.findClassIfExists(
+                    "com.android.server.clipboard.ClipboardService", lpparam.classLoader);
+            if (csClass == null) return;
+            XC_MethodHook allowHook = new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.args == null) return;
+                    for (Object arg : param.args) {
+                        if (PACKAGE_NAME.equals(arg)) {
+                            param.setResult(true);
+                            return;
+                        }
+                    }
+                }
+            };
+            XposedBridge.hookAllMethods(csClass, "clipboardAccessAllowed", allowHook);
+            XposedBridge.hookAllMethods(csClass, "isClipboardAccessAllowed", allowHook);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void sendToBigBangVault(Context context, String pkg, String text, String method) {
         try {
             Intent intent = new Intent(LSPOSED_VAULT_TEXT_BROADCAST);
             intent.setPackage(PACKAGE_NAME);
+            intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
             intent.putExtra(EXTRA_VAULT_PKG, pkg);
             intent.putExtra(EXTRA_VAULT_TEXT, text);
             intent.putExtra(EXTRA_VAULT_METHOD, method);

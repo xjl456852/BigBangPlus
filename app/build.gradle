@@ -9,8 +9,8 @@ android {
         applicationId "com.xjl.bigbangplus"
         minSdk 29
         targetSdk 35
-        versionCode 303
-        versionName "2.10.3"
+        versionCode 304
+        versionName "2.10.4"
         manifestPlaceholders = [UMENG_CHANNEL_VALUE: "bigbangplus"]
         buildConfigField "String", "OCR_MODEL_TIER", "\"PP-OCRv6_medium\""
         buildConfigField "long", "OCR_DET_MIN_BYTES", "50000000L"
