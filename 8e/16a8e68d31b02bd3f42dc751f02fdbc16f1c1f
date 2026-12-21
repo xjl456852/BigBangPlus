@@ -1,0 +1,16 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/component/service/BigBangMonitorService.java
+  h_7377e0f7ae09dc 412,722,730,732,742,746,749,816,821,842,847-850,852-854,869,878-879,908-909,1005,1011,1031,1037,1045-1065,1068-1076,1094,3043
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8e16a8e68d31b02bd3f42dc751f02fdbc16f1c1f",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
