@@ -1,0 +1,26 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/component/service/BigBangMonitorService.java
+  h_7377e0f7ae09dc 228-230,355,366,562-576,832-836,847,1026-1069,1073-1074,1115-1145,1194-1198,1200,1211,1213,1216-1219,1223,1231-1238,1240,1246,1253-1254,1256-1258,1260,1275,1277,1279,1291,1296-1303,1310,1313-1314,1316,1318,1322,1325,1328-1331,1334-1340,1346,1362,1368,1371,1374,1377,1380,1382-1384,1405,1410,1412-1427,1432-1455,1457-1462,1464-1469,1475-1478,1485-1491,1496-1498,1505-1563,1566,1582
+app/src/main/java/com/forfan/bigbang/util/ConstantUtil.java
+  h_7377e0f7ae09dc 206
+app/src/main/java/com/forfan/bigbang/vault/QuickVaultOverlayController.java
+  h_7377e0f7ae09dc 114,1123-1125,1140,1151-1153,1164
+app/src/xposed/java/com/shang/xposed/XposedBigBang.java
+  h_7377e0f7ae09dc 4,21,57-58,93-95,324,335-401,471-472
+app/src/xposed/java/com/shang/xposed/XposedConstant.java
+  h_7377e0f7ae09dc 33
+app/src/xposed/java/com/shang/xposed/XposedUniversalCopyHandler.java
+  h_7377e0f7ae09dc 14,38,59-61,276-277,288,292-295,313-322,340,445-446,575-608,699-718
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7b6ed66045e3852052ace56a3c196ee63dcb826f",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
