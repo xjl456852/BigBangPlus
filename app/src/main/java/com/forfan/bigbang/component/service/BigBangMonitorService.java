@@ -409,12 +409,10 @@ public class BigBangMonitorService extends AccessibilityService {
         return t;
     });
     private final ClipboardManager.OnPrimaryClipChangedListener mVaultClipListener =
-            () -> scheduleSilentClipboardCapture(mCurrentPackage, 30, true);
+            () -> scheduleSilentClipboardCapture(mCurrentPackage, 30, true, false);
     private Runnable mPendingClipCaptureRunnable;
     private volatile boolean mFocusPeekActive = false;
     private volatile long mLastFocusPeekMs = 0L;
-    private long mHadNonEmptySelectionMs = 0L;
-    private String mHadNonEmptySelectionPkg = "";
     private AccessibilityNodeInfo mLastEditableNode;
     private long mLastInputTapMs = 0L;
     private String mLastInputTapPkg = "";
@@ -721,7 +719,7 @@ public class BigBangMonitorService extends AccessibilityService {
             String notifPkg = event.getPackageName() == null ? "" : event.getPackageName().toString();
             if (!getPackageName().equals(notifPkg) && isCopyToastOrNotificationEvent(event)) {
                 String src = "com.android.systemui".equals(notifPkg) ? sLastForegroundPackage : notifPkg;
-                scheduleSilentClipboardCapture(src, 150, true);
+                scheduleSilentClipboardCapture(src, 180, true, true);
             }
             return;
         }
@@ -729,9 +727,9 @@ public class BigBangMonitorService extends AccessibilityService {
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             mWindowClassName = event.getClassName();
             String newPkg = event.getPackageName() == null ? "" : event.getPackageName().toString();
-            // Android 13-17 / ColorOS SystemUI Clipboard preview bubble fires on EVERY copy in ANY app!
+            // Android 13-17 / ColorOS SystemUI post-copy Clipboard preview bubble (NEVER selection toolbars!)
             if ("com.android.systemui".equals(newPkg) && isSystemUiClipboardOverlayEvent(event)) {
-                scheduleSilentClipboardCapture(sLastForegroundPackage, 180, true);
+                scheduleSilentClipboardCapture(sLastForegroundPackage, 200, true, true);
                 return;
             }
             String prevPkg = mCurrentPackage;
@@ -741,13 +739,14 @@ public class BigBangMonitorService extends AccessibilityService {
                 recordForegroundPackage(getPackageName(), newPkg);
                 Integer selectType = selections != null ? selections.get(mCurrentPackage) : null;
                 mCurrentType = selectType == null ? TYPE_VIEW_NONE : (selectType + 1);
-                // Silent sync on app switch so even icon-only copy buttons without Toast are archived!
+                // Passive zero-focus clipboard sync on app switch (NEVER steals window focus -> never kills selection menus!)
                 if (!TextUtils.isEmpty(newPkg)
                         && !getPackageName().equals(newPkg)
                         && !"com.android.systemui".equals(newPkg)
+                        && !"android".equals(newPkg)
                         && !newPkg.contains("inputmethod") && !newPkg.contains("keyboard")) {
                     scheduleSilentClipboardCapture(
-                            !TextUtils.isEmpty(prevPkg) ? prevPkg : sLastForegroundPackage, 260, false);
+                            !TextUtils.isEmpty(prevPkg) ? prevPkg : sLastForegroundPackage, 260, false, false);
                 }
                 // 🛡️ Anti-Clipboard-Hijack Shield: if user just copied from an anti-copy app that
                 // secretly overwrote the clipboard with fake text, restore the REAL text on app switch!
@@ -814,30 +813,12 @@ public class BigBangMonitorService extends AccessibilityService {
             }
         }
 
-        // Silent realtime clipboard capture on explicit Copy/Cut taps (works even for consecutive copies in ANY app!)
+        // Silent realtime clipboard capture ONLY on explicit Copy/Cut clicks (NEVER on selection/handle drag!)
         if (type == TYPE_VIEW_CLICKED) {
             String clickPkg = event.getPackageName() == null ? "" : event.getPackageName().toString();
             if (!getPackageName().equals(clickPkg) && isCopyOrCutClickEvent(event)) {
                 String src = "com.android.systemui".equals(clickPkg) ? sLastForegroundPackage : clickPkg;
-                scheduleSilentClipboardCapture(src, 200, true);
-            }
-        } else if (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
-            String selPkg = event.getPackageName() == null ? "" : event.getPackageName().toString();
-            if (!TextUtils.isEmpty(selPkg) && !getPackageName().equals(selPkg)) {
-                int fromIdx = event.getFromIndex();
-                int toIdx = event.getToIndex();
-                long nowSel = SystemClock.elapsedRealtime();
-                if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) {
-                    mHadNonEmptySelectionMs = nowSel;
-                    mHadNonEmptySelectionPkg = selPkg;
-                } else if (fromIdx >= 0 && fromIdx == toIdx
-                        && mHadNonEmptySelectionMs > 0L
-                        && (nowSel - mHadNonEmptySelectionMs) < 4000L
-                        && selPkg.equals(mHadNonEmptySelectionPkg)) {
-                    // Text selection just collapsed (user tapped Copy/Cut from floating text action bar!)
-                    mHadNonEmptySelectionMs = 0L;
-                    scheduleSilentClipboardCapture(selPkg, 230, false);
-                }
+                scheduleSilentClipboardCapture(src, 240, true, true);
             }
         }
 
@@ -858,18 +839,19 @@ public class BigBangMonitorService extends AccessibilityService {
     // ==================== v2.0 Pro Clipboard Capture, Input Double-Tap & 3-Tier Direct Paste ====================
 
     private void captureSystemClipboardAsync() {
-        scheduleSilentClipboardCapture(mCurrentPackage, 0, false);
+        scheduleSilentClipboardCapture(mCurrentPackage, 0, false, false);
     }
 
     /**
      * Event-driven 0%-idle-battery silent clipboard archiver for Android 10-17!
-     * 1. Fast path: tries ClipboardManager.getPrimaryClip() directly (0ms UI impact when allowed by Vector/ROM).
-     * 2. Universal Android 10-17 fallback: when OS denies background read, attaches an invisible 1x1 alpha=0
-     *    TYPE_ACCESSIBILITY_OVERLAY probe with FLAG_ALT_FOCUSABLE_IM (never hides IME, zero flicker!) for ~25ms,
-     *    reads the full ClipData (Text / Image / File) inside onWindowFocusChanged(true), removes the probe
-     *    immediately, and persists silently into TextVaultManager!
+     * 1. Fast path: tries ClipboardManager.getPrimaryClip() directly (0ms UI impact, never touches focus).
+     * 2. Universal Android 10-17 fallback: ONLY when `allowFocusPeek == true` (i.e. AFTER an explicit
+     *    Copy/Cut click, post-copy Toast, Clipboard preview bubble, or Ctrl+C — NEVER during text
+     *    selection or cursor-handle dragging!), attaches a 25ms invisible 1x1 probe to read ClipData.
      */
-    private void scheduleSilentClipboardCapture(final String sourcePkg, long delayMs, final boolean isExplicitUserCopy) {
+    private void scheduleSilentClipboardCapture(final String sourcePkg, long delayMs,
+                                                final boolean isExplicitUserCopy,
+                                                final boolean allowFocusPeek) {
         if (isSecondaryUser() || !TextVaultManager.isClipboardCaptureEnabled()) {
             return;
         }
@@ -884,7 +866,7 @@ public class BigBangMonitorService extends AccessibilityService {
                 ? sourcePkg : sLastForegroundPackage;
         mPendingClipCaptureRunnable = () -> {
             mPendingClipCaptureRunnable = null;
-            executeSilentClipboardCapture(resolvedPkg, isExplicitUserCopy);
+            executeSilentClipboardCapture(resolvedPkg, isExplicitUserCopy, allowFocusPeek);
         };
         if (delayMs <= 0L) {
             handler.post(mPendingClipCaptureRunnable);
@@ -893,7 +875,8 @@ public class BigBangMonitorService extends AccessibilityService {
         }
     }
 
-    private void executeSilentClipboardCapture(final String sourcePkg, final boolean isExplicitUserCopy) {
+    private void executeSilentClipboardCapture(final String sourcePkg, final boolean isExplicitUserCopy,
+                                               final boolean allowFocusPeek) {
         if (isSecondaryUser() || !TextVaultManager.isClipboardCaptureEnabled()) {
             return;
         }
@@ -922,16 +905,12 @@ public class BigBangMonitorService extends AccessibilityService {
         } catch (Throwable ignored) {
         }
 
-        // Universal Android 10-17 fallback: brief 25ms invisible 1x1 focus-peek via TYPE_ACCESSIBILITY_OVERLAY
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        // Strict guard: NEVER steal window focus on passive triggers (prevents dismissing Notes/Editor Copy/Cut ActionMode!)
+        if (!allowFocusPeek || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return;
         }
         long now = SystemClock.elapsedRealtime();
         if (mFocusPeekActive || (now - mLastFocusPeekMs) < 350L) {
-            return;
-        }
-        // For passive triggers (app_switch / selection_collapse), avoid peeking right during active typing
-        if (!isExplicitUserCopy && (now - mLastTextChangedMs) < 550L) {
             return;
         }
         final WindowManager wm = getAccessibilityWindowManager();
@@ -1023,13 +1002,13 @@ public class BigBangMonitorService extends AccessibilityService {
             List<CharSequence> texts = event.getText();
             if (texts != null) {
                 for (CharSequence cs : texts) {
-                    if (cs != null && containsCopyKeyword(cs.toString(), true)) {
+                    if (cs != null && containsPostCopyToastPhrase(cs.toString())) {
                         return true;
                     }
                 }
             }
             CharSequence desc = event.getContentDescription();
-            if (desc != null && containsCopyKeyword(desc.toString(), true)) {
+            if (desc != null && containsPostCopyToastPhrase(desc.toString())) {
                 return true;
             }
         } catch (Throwable ignored) {
@@ -1049,13 +1028,13 @@ public class BigBangMonitorService extends AccessibilityService {
             List<CharSequence> texts = event.getText();
             if (texts != null) {
                 for (CharSequence cs : texts) {
-                    if (cs != null && containsCopyKeyword(cs.toString(), true)) {
+                    if (cs != null && containsPostCopyToastPhrase(cs.toString())) {
                         return true;
                     }
                 }
             }
             CharSequence desc = event.getContentDescription();
-            if (desc != null && containsCopyKeyword(desc.toString(), true)) {
+            if (desc != null && containsPostCopyToastPhrase(desc.toString())) {
                 return true;
             }
         } catch (Throwable ignored) {
@@ -1063,8 +1042,38 @@ public class BigBangMonitorService extends AccessibilityService {
         return false;
     }
 
+    /**
+     * Strictly matches POST-COPY confirmation messages ("已复制" / "Copied" / "复制成功"),
+     * NEVER matching bare action-bar button labels ("复制" / "剪切" / "剪贴板") on an open selection toolbar!
+     */
+    private boolean containsPostCopyToastPhrase(String s) {
+        if (TextUtils.isEmpty(s)) return false;
+        String trimmed = s.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 64) return false;
+        if (trimmed.contains("已复制") || trimmed.contains("复制成功") || trimmed.contains("拷贝成功")
+                || trimmed.contains("已拷贝") || trimmed.contains("已剪切") || trimmed.contains("剪切成功")
+                || trimmed.contains("复制到剪贴板") || trimmed.contains("存入剪贴板")
+                || trimmed.contains("保存到剪贴板") || trimmed.contains("添加到剪贴板")) {
+            return true;
+        }
+        String lower = trimmed.toLowerCase(java.util.Locale.US);
+        return lower.contains("copied")
+                || lower.contains("saved to clipboard")
+                || lower.contains("added to clipboard")
+                || lower.contains("cut to clipboard");
+    }
+
     private boolean isCopyOrCutClickEvent(AccessibilityEvent event) {
         try {
+            // Tapping inside an EditText / Notes editor (even if its content contains "复制") is NEVER a Copy button click!
+            CharSequence cls = event.getClassName();
+            if (cls != null && isInputClassName(cls.toString(), false)) {
+                return false;
+            }
+            AccessibilityNodeInfo src = event.getSource();
+            if (src != null && isEditableNode(src, false)) {
+                return false;
+            }
             List<CharSequence> texts = event.getText();
             if (texts != null) {
                 for (CharSequence cs : texts) {
@@ -1077,13 +1086,12 @@ public class BigBangMonitorService extends AccessibilityService {
             if (desc != null && containsCopyKeyword(desc.toString(), false)) {
                 return true;
             }
-            AccessibilityNodeInfo src = event.getSource();
             if (src != null) {
                 if (nodeLooksLikeCopyButton(src)) {
                     return true;
                 }
                 AccessibilityNodeInfo parent = src.getParent();
-                if (parent != null && nodeLooksLikeCopyButton(parent)) {
+                if (parent != null && !isEditableNode(parent, false) && nodeLooksLikeCopyButton(parent)) {
                     return true;
                 }
             }
@@ -3032,7 +3040,7 @@ public class BigBangMonitorService extends AccessibilityService {
                     || kc == KeyEvent.KEYCODE_CUT
                     || (paramKeyEvent.isCtrlPressed() && (kc == KeyEvent.KEYCODE_C || kc == KeyEvent.KEYCODE_X));
             if (isCopyShortcut) {
-                scheduleSilentClipboardCapture(mCurrentPackage, 180, true);
+                scheduleSilentClipboardCapture(mCurrentPackage, 180, true, true);
             }
         }
         return false;
