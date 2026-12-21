@@ -4,17 +4,19 @@
 
 # 万能分词 · BigBangPlus
 
-**新一代 100% 全离线 Android AI 识图、防复制深度取词与智能分词引擎**  
-**Next-Generation 100% Offline Android AI OCR, Anti-Block Text Extraction & Smart Word-Segmentation Toolkit**
+**新一代 100% 全离线 Android AI 识图、防复制深度取词、离线全量词典与智能分词引擎**  
+**Next-Generation 100% Offline Android AI OCR, Anti-Block Text Extraction, Offline Dictionaries & Smart Word-Segmentation Toolkit**
 
+[![Release](https://img.shields.io/badge/Release-v2.10.1-00897B?logo=github)](https://github.com/xjl456852/BigBangPlus/releases/latest)
 [![Android](https://img.shields.io/badge/Android-10%20--%2017%20(API%2029--37)-3DDC84?logo=android&logoColor=white)](https://github.com/xjl456852/BigBangPlus)
 [![16KB Page Size](https://img.shields.io/badge/16%20KB%20Page%20Size-Native%20Compliant-00BFA5)](#)
 [![OCR](https://img.shields.io/badge/Offline%20OCR-PaddleOCR%20PP--OCRv6__medium%20(50%20Langs)-283593)](#)
+[![Offline Dict](https://img.shields.io/badge/Offline%20Dict-310k%2B%20CN%20%2B%20ECDICT-00695C)](#)
 [![Segmenter](https://img.shields.io/badge/Offline%20NLP-Jieba%20350k%20%2B%20HMM-3949AB)](#)
-[![No Root](https://img.shields.io/badge/No--Root-Shizuku%20Boosted-FF6D00)](#)
 [![Author](https://img.shields.io/badge/Author-%E8%A7%A3%E6%B1%9F%E7%A3%8A-1A237E)](https://github.com/xjl456852/BigBangPlus)
 
 <p>
+  <a href="https://github.com/xjl456852/BigBangPlus/releases/latest">⬇️ 下载最新 APK (v2.10.1)</a> •
   <a href="#-中文文档">中文文档</a> •
   <a href="#-english-documentation">English Docs</a> •
   <a href="#-架构与工作原理--architecture">核心架构</a> •
@@ -28,33 +30,43 @@
 
 ---
 
+## ⬇️ 下载成品安装包 / Download APK
+
+👉 前往 **[GitHub Releases (v2.10.1)](https://github.com/xjl456852/BigBangPlus/releases/latest)** 直接下载单文件免配置安装包：
+
+- **安装包名**：`WanNengFenCi_v2.10.1_PPOCRv6_medium_arm64.apk`（`arm64-v8a`，单 APK 内置全部离线 OCR 模型 + Jieba 35 万词库 + 31 万条离线中文词典/成语/注音库 + 全量离线 ECDICT 英汉词典）
+- **独立包名**：`com.xjl.bigbangplus`（与原版 BigBang 完全独立，支持直接覆盖升级）
+- **Android 17 / 16 KB 内存页**：全部 4 个原生 `.so` 均通过 `zipalign -P 16` 严格校验，零兼容性警告
+
+---
+
 <a name="-中文文档"></a>
 ## 🇨🇳 中文文档
 
 ### ✨ 为什么打造「万能分词 (BigBangPlus)」？
 
-手机上大量 App（如企业安全软件、聊天工具、自研防泄密应用、最新微信等）禁止外部粘贴、禁用剪贴板甚至屏蔽系统无障碍文本节点；而多年前的经典取词工具早已停更，既不兼容 **Android 15–17（16 KB 内存页）**，又充斥着过期云端接口和后台轮询耗电。
+手机上大量 App（如企业安全软件、聊天工具、自研防泄密应用、最新微信与系统应用分身等）禁止外部粘贴、禁用剪贴板甚至屏蔽系统无障碍文本节点；而多年前的经典取词工具早已停更，既不兼容 **Android 15–17（16 KB 内存页）**，又充斥着过期云端接口、后台轮询耗电以及失效的翻译/搜索引擎。
 
-**万能分词（BigBangPlus）** 由 **解江磊** 深度重构并独立演进（独立包名 `com.xjl.bigbangplus`，全新图标与 Indigo-Teal 视觉风格），将最先进的端侧离线 AI 识图与中文分词塞进单个 APK，真正做到 **零联网、零广告、零后台空闲耗电、免 Root 即满血**。
+**万能分词（BigBangPlus）** 由 **解江磊** 深度重构并独立演进（独立包名 `com.xjl.bigbangplus`，全新图标与 Indigo-Teal 视觉风格），将端侧旗舰离线 AI 识图、中文分词、离线新华字典/汉语词典/成语大词典与跨用户粘贴引擎融为一体，真正做到 **零广告、零后台空闲耗电、离线即满血、支持免 Root Shizuku 与 Root (SukiSU Nova) + Vector 全场景增强**。
 
 ---
 
-### 🚀 核心亮点一览
+### 🚀 核心亮点一览（至 `v2.10.1`）
 
 | 模块 | 能力特性 | 技术细节 |
 | :--- | :--- | :--- |
+| **📖 全量离线中文字典·词典·成语（v2.10）** | **断网秒查汉字、词语、成语与整句注音，全带标准声调拼音** | 纯 Android 内置 SQLite（零额外 `.so`，16 KB 绝对安全），内置 **新华字典（2.67 万汉字，含部首/笔画/繁体/组词）+ 现代汉语词典（26.4 万词）+ 汉语成语大词典（3.09 万条，含出处/例句/首字母反查如 `hldj`）+ 15.3 万多音字短语整句注音**，`<1ms` 秒出结果 |
+| **🌐 智能翻译 10 语种下拉 + 离线 ECDICT 词典** | **点击右上角下拉直选 10 种目标语种，断网仍可秒查英汉词典** | 翻译面板与中文字典采用双标签一键切换；支持 **自动中英 / 简中 / 英语 / 日语 / 韩语 / 法语 / 德语 / 俄语 / 西班牙语 / 繁中** 下拉直选并记忆；内置全量 **ECDICT 离线英汉 SQLite 词典**，联网自动级联 **微软 Bing LLM（国内直连）→ Google GTX → MyMemory → 有道词典** |
+| **🔍 搜索引擎下拉即切即存 + 长按速切（v2.10）** | **一键切换并持久化默认引擎，支持自定义新增/排序** | 内置浏览器顶栏升级为直观 `🔍 百度 ▾` 下拉切换并自动保存，支持 **百度 / 必应 / 谷歌 / 知乎 / 维基百科 / 哔哩哔哩 / 淘宝** 及自定义引擎；**长按分词顶栏搜索图标**也可直接弹出切换菜单；开启 `DOMStorage` 并拦截 App 劫持跳转 |
+| **⚡ 5 层自校验万能粘贴 + 双击输入框零误触（v2.6–v2.9）** | **微信/分身/加密密码框精准单次粘贴，便签长按与拖光标不误弹** | 结合 **Vector 原生进程内注入（`EditText` / `Editable` / `InputConnection.commitText`）+ 无障碍 + Root/Shizuku HID 硬件按键回填**，单次 ACK 确认彻底杜绝微信连粘 2 遍；支持 3 信号密码框校验与防误触冷却算法（屏蔽便签长按选字与拖拽光标） |
+| **🔄 ColorOS 系统应用分身（USER 999）跨用户互通（v2.9）** | **微信分身双击直接弹出主用户完整历史并精准回填，零权限报错** | 检测到非主用户（如 `USER 999`）时自动进入**轻量中继模式**，不挂载冲突悬浮窗、避免 `OplusViewRootImpl` 报错，通过 `am broadcast --user 0 / --user 999` 与主用户 `USER 0` 实时共享同一份历史库与单次粘贴回执 |
+| **✂️ 全离线智能分词 + 空格/换行独立开关（v2.9）** | **毫秒级精准分词，跨行连续滑选不断档，默认保留原文空格** | 内置 **Jieba 35 万词库 + HMM 维特比算法** + URL/邮箱/日期/代码正则预保护；底栏与极速弹窗均提供**空格保留开关（默认开）**、回车分段开关与标点开关；分词顶栏新增 **`典`** 字快捷查词典按钮 |
 | **🛡️ 反剪贴板劫持盾（v2.1）** | 专克「后台自动替换剪贴板」的防复制加密软件 | 检测到防复制软件在后台用假文字覆盖剪贴板时，自动拦截假文本不污染历史，并在**切出该软件的瞬间自动恢复真实复制内容**回系统剪贴板 |
-| **📋 全系统多媒体剪贴板历史** | **文字 + 图片 + 文件**全自动收录保存，永不丢失 | 分词复制、全局复制、任意外部 App 复制的文本/图片/PDF/文档（≤24MB）均持久备份至私有安全库，支持 **📌置顶收藏**、自定义保存上限、**一键图片离线 OCR**、存相册与分享 |
-| **⚡ 输入框双击极速弹窗（v2.4 Vector 原生穿透）** | 微信空白输入框/企业微信/浏览器双击 100% 秒弹，**原位分词零闪退回填** | 新增 **Vector 原生 `Activity.dispatchTouchEvent` 触控 Hook** + 无障碍双引擎，彻底攻克微信 `CustomTextView (cedit)` 与空白输入框不发无障碍事件难题；内置**原位 Jieba 35万词分词面板**与三层回填通道 |
-| **📂 应用缓存探测 & 指定目录另存为（v2.4）** | 专治没有「保存」按钮且文件管理器搜不到的缓存文件/图片 | 长按悬浮球「截屏」或在历史 `☰ 功能` 进入：一键扫描当前前台 App 的 `Android/data` 与 Root `/data/data` 最近文件，通过**文件头魔数**自动识别无后缀图片/PDF/Word/Excel/PPT/音视频并标出疑似加密块，显示完整路径并支持 **SAF 自定义文件夹另存为** |
-| **🧠 全离线旗舰 OCR** | 50 种语言高精度识图，智能滤除背景水印 | 内置 **PaddleOCR `PP-OCRv6_medium`**（34.5M 参数）+ **ONNX Runtime 1.24.3** + **OpenCV 4.12.0** + 倾斜角度与低对比度双重水印过滤，支持 `流畅 768px` / `超清 1088px` 一键切换 |
-| **✂️ 全离线智能分词** | 毫秒级精准分词，跨行连续滑选不断档 | 内置 **Jieba 35 万词库 + HMM 维特比算法** + URL/邮箱/日期/代码正则预保护，连续多行拖拽自动覆盖整段文字 |
-| **🌐 离线全量词典 + 多路免费神经翻译（v2.5）** | **断网秒查全量 ECDICT 词典 + 联网免费 LLM 整句互译** | 内置预索引 **ECDICT 全量离线英汉 SQLite 词典**（含音标、牛津/柯林斯/四六级/考研/雅思/托福标签与中英反查，零常驻内存、`<2ms` 瞬查）；联网自动级联 **微软 Bing LLM（国内直连）→ Google GTX → MyMemory → 有道词典**，零 API Key、无次数限制 |
-| **🎯 定格原图 0px 视觉选框（零提示遮挡）** | 攻克微信 8.0.52+ / 支付宝「我的」/ 自绘引擎防抓取页面 | 截屏前自动静默消除并抑制所有自身 Toast 提示（绝不遮挡原文或被误识别），截屏定格原图后叠加 `PP-OCRv6` 完整行选框；顶栏/底栏均可**上下自由拖动**并支持一键 `隐栏/显栏` |
-| **📜 无缝连续滚动采集** | **自然下滑、无需停顿**，全程零 Toast 干扰 | 异步**生产者-消费者双线程流水线**：支持「无障碍 + Shizuku」双通道 ~460ms 高速采样、`<1ms` 画面差异去重、84% 近似句智能去重与边缘残行修复 |
-| **🫧 永不掉线贴边侧边条（v2.3）** | 支付宝/支付页常驻可见，横竖屏独立记忆，永不漂移消失 | 采用系统无障碍穿透级 **`TYPE_ACCESSIBILITY_OVERLAY`** + 重力锁定贴边（横竖屏各自独立记住左右边与高度）+ 0% 耗电事件驱动自愈看门狗，彻底根治后台回收导致的侧边条消失问题 |
-| **🗂️ 极简历史界面 + 统一「功能」抽屉** | 历史页清爽直达搜索与记录，全部控制收纳于单一「功能」菜单 | 顶部仅保留**即时搜索栏 + `☰ 功能`按钮 + 分类标签**；导出（`.md`/`.txt`/`.json`）、提取链接、OCR 切换、权限授权与批量清理全部优雅收纳于底部功能面板 |
-| **🛡️ Root (SukiSU Nova) + Vector + Shizuku 三擎** | 免 Root 可用，Root + Vector 全满血增强 | 优先直连原生 Root (`su` UID=0) 与 Shizuku 备选，一键放行 Android 17 受限设置、悬浮窗、后台剪贴板与防杀白名单；内置 **Vector / LSPosed 模块** 强制突破 `setHideOverlayWindows` 与后台剪贴板替换 |
+| **📋 全系统多媒体剪贴板历史 + 全入口设置中心** | **文字 + 图片 + 文件**全自动收录保存，编辑再复制同步入库 | 分词复制、编辑复制、全局复制及外部 App 复制的文本/图片/PDF/文档（≤24MB）自动持久归档，支持 **📌置顶收藏**、即时搜索、一键图片离线 OCR、多格式导出（`.md`/`.txt`/`.json`）；历史页顶栏、功能抽屉与双击浮窗均直达 **⚙ 完整设置中心** 与 **📖 离线词典** |
+| **📂 应用缓存探测 & 指定目录另存为（v2.4）** | 专治没有「保存」按钮且文件管理器搜不到的缓存文件/图片 | 长按悬浮球「截屏」或在历史顶栏点 **`📂 缓存`** 进入：一键扫描当前前台 App 的 `Android/data` 与 Root `/data/data` 最近文件，按**文件头魔数**自动识别无后缀图片/PDF/Office/音视频并支持 **SAF 指定文件夹另存为** |
+| **🧠 全离线旗舰 OCR + 定格原图 0px 选框** | 50 种语言高精度识图，零 Toast 遮挡，智能滤除背景水印 | 内置 **PaddleOCR `PP-OCRv6_medium`**（34.5M 参数）+ **ONNX Runtime 1.24.3** + **OpenCV 4.12.0**；截屏前自动抑制自身提示避免挡字，支持 `流畅 768px` / `超清 1088px` 一键切换与上下自由拖动工具栏 |
+| **📜 无缝连续滚动采集** | **自然下滑、无需停顿**，后台双线程自动去重拼接 | 异步**生产者-消费者流水线**：支持「无障碍 + Shizuku」双通道 ~460ms 高速采样、`<1ms` 画面差异去重、84% 近似句智能去重与边缘残行修复 |
+| **🫧 永不掉线贴边侧边条** | 支付宝/支付页常驻可见，横竖屏独立记忆，永不漂移消失 | 采用系统无障碍穿透级 **`TYPE_ACCESSIBILITY_OVERLAY`** + 重力锁定贴边（横竖屏各自独立记住左右边与高度）+ 0% 耗电事件驱动自愈看门狗 |
 | **📱 原生 Android 17 适配** | 告别 16 KB 页面大小兼容性弹窗 | 全部 4 个 `arm64-v8a` 原生 `.so` 库均通过 `PT_LOAD 0x4000` 与 `zipalign -P 16` 严格校验，0% 后台空闲耗电 |
 
 ---
@@ -64,38 +76,39 @@
 
 ```mermaid
 flowchart LR
-    A["任意 App 页面<br/>(微信 / 防复制软件 / 浏览器)"] --> B{"智能感知路由"}
+    A["任意 App / 系统分身 USER 999<br/>(微信 / 防复制软件 / 支付宝 / 浏览器)"] --> B{"智能感知路由"}
     B -->|"开放无障碍节点"| C["无障碍深度提取<br/>(0% 空闲功耗 · 事件驱动)"]
-    B -->|"屏蔽节点 / 自绘页面"| D["混合无延迟截屏<br/>(A11y + Shizuku 双通道)"]
+    B -->|"屏蔽节点 / 自绘页面"| D["混合无延迟截屏<br/>(A11y + Shizuku/Root)"]
     D --> E["视觉选框模式<br/>定格原图 0px 精准映射"]
     D --> F["异步连续滚动队列<br/>(Producer ~460ms 采样)"]
     F --> G["后台离线识图 Consumer<br/>PaddleOCR PP-OCRv6_medium"]
     E --> G
-    C --> H["TextVault 自动去重归档<br/>(边缘残行修复 · 历史中心)"]
+    C --> H["TextVault 多媒体历史库<br/>(反劫持盾 · 跨用户共享)"]
     G --> H
-    H --> I["Jieba 35万词离线分词<br/>(连续跨行滑选 / 编辑 / 复制)"]
-    H --> J["多格式本地导出<br/>(.md / .txt / .json)"]
+    H --> I["Jieba 35万词离线分词<br/>(连续滑选 / 保留空格 / 搜引擎)"]
+    I --> K["离线中文字典·词典·成语<br/>(31万词条带声调拼音)"]
+    I --> L["10语种智能翻译 + 离线 ECDICT"]
+    H --> M["5层自校验万能回填粘贴<br/>(Vector直写 / A11y / Root HID)"]
 ```
 
 ---
 
 ### 📱 上手指南（3 步起飞）
 
-1. **安装并授权基础权限**：安装 `万能分词` 后，在首页卡片点击 **「历史 / 导出」** → 开启 **无障碍服务** 与 **悬浮窗权限**（若手机已激活 **Shizuku**，点一下 **「Shizuku 授权」** 即可自动放行受限设置并一键开启无障碍）。
-2. **开启悬浮球**：点击首页 **「开启悬浮球」**，悬浮球会自动收起为一条紧贴屏幕边缘的细线，不挡视野。
-3. **在任意 App 随时取词**：
-   - **轻点悬浮球 → `全局`**：普通 App 瞬间弹出精简选框；微信/防抓 App 自动定格画面并用 `PP-OCRv6` 框出每一行完整文字。
-   - **轻点悬浮球 → `滚动`**：直接自然往下滑动长聊天记录或长文（无需停顿），滑完点边缘红球自动去重拼接并直达分词！长按 `滚动` 还可切换 **自动翻页**、**强制 PP-OCRv6 滚动**、**视觉框选**。
-   - **轻点悬浮球 → `OCR` / `截屏`**：`OCR` 一键静默全屏离线识图并分词；`截屏` 手动框选区域保存、分享或识图。
-   - **任意输入框快速双击**：在微信、浏览器、备忘录等任意输入框内**快速连点两下**，立即弹出磨砂极速历史窗口——支持多词搜索、分类筛选，点条目**直接粘贴到光标处**，或点 **「分词粘贴」** 精准选词后自动回填！双击间隔与历史上限均可在 **「剪贴板与双击设置」** 中自由定制。
-   - **轻点悬浮球 → `历史`**：打开超级历史中心（即时搜索、置顶收藏、图片离线 OCR、提取全部链接、清理非置顶及导出 `.md` / `.txt` / `.json`）；**长按 `历史`** 随时在任意界面唤出极速悬浮历史弹窗！
+1. **安装并授权基础权限**：安装 `万能分词` 后，在 **设置中心** 首页卡片开启 **无障碍服务** 与 **悬浮窗权限**（若手机已 Root 或激活 **Shizuku**，点一下 **「Root / Shizuku 授权」** 即可自动放行 Android 17 受限设置并一键恢复无障碍）。
+2. **开启悬浮球**：点击首页 **「开启悬浮球」**，悬浮球会自动收起为一条紧贴屏幕边缘的细线，横竖屏各自记忆位置且穿透支付宝等支付页面。
+3. **在任意 App 随时取词、查词典与极速粘贴**：
+   - **分词与离线词典**：选中任意词句后，点分词顶栏 **`典`** 按钮立即离线查 **新华字典 / 现代汉语词典 / 成语大词典（全带标准声调拼音与整句注音）**；点翻译图标可下拉直选 **10 种语言**；点搜索图标或**长按搜索图标**自由切换搜索引擎。
+   - **轻点悬浮球 → `全局` / `滚动` / `OCR` / `截屏`**：普通 App 秒出精简文字块；微信/支付宝「我的」/自绘防抓 App 自动定格原图并用 `PP-OCRv6` 精准框选；`滚动` 支持自然下滑无缝采集。
+   - **任意输入框快速双击**：在微信、微信分身（USER 999）、浏览器、密码框等输入框内**快速连点两下**，秒弹磨砂极速历史窗口——支持多词搜索、直接粘贴或**原位「分词粘贴」**，且自动过滤便签长按与拖动光标误触。
+   - **历史与设置中心互通**：轻点悬浮球 → `历史` 打开多媒体历史中心（顶栏常驻 **`📖 词典`**、**`⚙ 设置`**、**`📂 缓存`** 与 **`☰ 功能`** 抽屉），所有设置与词典工具 1 步直达。
 
 ---
 
 <a name="-编译指南--build-from-source"></a>
 ### 🛠️ 编译指南 / Build from Source
 
-仓库已包含完整的 `PP-OCRv6_medium` 离线模型与 Jieba 离线词库，克隆后即可直接编译出单 APK：
+仓库已包含完整的 `PP-OCRv6_medium` 离线模型、Jieba 35 万词库、全量离线中文词典/成语/注音库及全量离线 ECDICT 词典，克隆后即可直接编译出单 APK：
 
 - **环境要求**：JDK 17+（已在 JDK 21 验证）、Android SDK（API 35 + Build Tools 36.0.0）、Gradle 8.10.2（Wrapper 已内置）
 
@@ -105,11 +118,11 @@ cd BigBangPlus
 
 # Windows PowerShell
 $env:ANDROID_HOME="D:\soft\sdk"
-.\gradlew.bat assembleDebug --no-daemon
+.\gradlew.bat :app:assembleDebug --no-daemon
 
 # Linux / macOS
 export ANDROID_HOME=~/Android/Sdk
-./gradlew assembleDebug --no-daemon
+./gradlew :app:assembleDebug --no-daemon
 ```
 
 编译产物位于：`app/build/outputs/apk/debug/app-debug.apk`（独立包名 `com.xjl.bigbangplus`，可与原版共存）。
@@ -121,19 +134,17 @@ export ANDROID_HOME=~/Android/Sdk
 
 ### Overview
 
-**BigBangPlus (万能分词)** is a completely modernized, independent, **100% offline** Android text-extraction, AI OCR, and smart word-segmentation utility authored by **Xie Jianglei (解江磊)**. Built for modern **Android 10–17** devices (including strict **16 KB ELF page-size** kernels), it solves the toughest mobile text-copying barriers — including apps that block external paste, obfuscate Accessibility trees (such as WeChat 8.0.52+), or disable selection altogether.
+**BigBangPlus (万能分词)** is a completely modernized, independent, **offline-first** Android text-extraction, AI OCR, offline dictionary, and smart word-segmentation toolkit authored by **Xie Jianglei (解江磊)**. Built for modern **Android 10–17** devices (including strict **16 KB ELF page-size** kernels), it solves the toughest mobile text-copying barriers — including anti-copy enterprise apps, obfuscated Accessibility trees (such as WeChat 8.0.52+ & Alipay), dual-app sandboxes (`USER 999`), and clipboard-hijacking apps.
 
-### Key Highlights
+### Key Highlights (`v2.10.1`)
 
-- **Universal Multimedia Clipboard Vault (`v2.0`)**: Automatically records copied **Text**, **Images**, and **Files** (up to 24 MB) from BigBang or any external app, with persistent local backup, **Pin/Unpin favorites** (protected from max-count pruning), **1-tap Image Offline OCR**, Gallery save, Share, Link Extraction, and configurable max history limits.
-- **Input-Box Rapid Double-Tap Quick History Popup (`v2.0`)**: Rapidly double-tapping **any input box** pops up an obsidian-glass floating history sheet without disturbing cursor position — featuring live multi-keyword search, category filters (`All / Pinned / Text / Image / File / Links`), configurable double-tap speed (`150–800ms`), **1-tap Direct Paste**, and **Segment-Then-Paste-Back** (`分词粘贴`) via a 3-tier paste pipeline (`ACTION_PASTE` → `ACTION_SET_TEXT` → Root/Shizuku `KEYCODE_PASTE`).
-- **100% Offline Flagship OCR**: Ships with **PaddleOCR `PP-OCRv6_medium`** (50 languages) running on **ONNX Runtime 1.24.3** + **OpenCV 4.12.0** with dual physical watermark filtering and switchable `Smooth 768px` / `Ultra-HD 1088px` presets — zero cloud calls, zero API keys.
-- **100% Offline Smart Word Segmentation**: Powered by **Jieba (349,045-word DAG + HMM Viterbi)** plus regex preservation for URLs, emails, dates, and identifiers, paired with gap-free continuous multi-line drag selection.
-- **Zero-Drift Frozen Visual Selection (`Global Copy`)**: Automatically detects Accessibility-shielded screens, freezes the exact captured frame behind `PP-OCRv6` full-line bounding boxes (`0.0px` alignment error), with freely draggable top/bottom toolbars and 1-tap hide/show.
-- **Seamless Zero-Pause Continuous Scroll OCR**: Asynchronous **Producer-Consumer pipeline** captures frames smoothly while you scroll naturally (~460ms cadence with Shizuku dual-channel capture), deduplicates overlapping lines, heals edge-clipped fragments, and opens the segmented text automatically when you tap Stop.
-- **Native 16 KB Alignment & Zero Idle Battery Drain**: Event-driven AccessibilityService (zero idle polling), single unified process, and verified `zipalign -P 16` native `.so` libraries for Android 15–17.
-- **No-Root Shizuku + Optional Root/LSPosed**: Full power without root via Shizuku; includes optional LSPosed hooks (`FLAG_SECURE` & clipboard-wipe bypass) for rooted devices.
-- **Independent Package & Refreshed Design**: Separate `applicationId` (`com.xjl.bigbangplus`), custom flagship icon, modern Deep Indigo & Cyber Teal UI, and automatic local vault exporting to `.md`, `.txt`, and `.json`.
+- **Complete Offline Chinese Dictionaries with Tone-Marked Pinyin (`v2.10`)**: Pure Android SQLite (zero extra `.so`, 100% 16 KB safe) bundling **Xinhua Character Dictionary (26.7k Hanzi)**, **Modern Chinese Word Dictionary (264k words)**, **Chinese Idiom Dictionary (30.9k idioms with derivations, examples & initial-letter reverse lookup like `hldj`)**, plus **152.8k polyphone phrase entries** for full-sentence Pinyin annotation — `<1ms` lookup with zero network.
+- **10-Language Translation Dropdown + Offline ECDICT (`v2.5–v2.10`)**: Direct `PopupMenu` target selector (`Auto CN↔EN / Simplified CN / English / Japanese / Korean / French / German / Russian / Spanish / Traditional CN`) with a dual-tab Translate & Chinese Dictionary panel, instant offline **ECDICT** English-Chinese lookup, and keyless multi-route online failover (**Bing LLM → Google GTX → MyMemory → Youdao**).
+- **Fixed Search Engine Switcher & Ubiquitous Settings Access (`v2.10`)**: One-tap persistent engine dropdown inside the built-in browser (`Baidu / Bing / Google / Zhihu / Wikipedia / Bilibili / Taobao` + custom engines), long-press Search icon quick-switcher in BigBang, and prominent 1-tap Settings Center & Offline Dictionary shortcuts across History, Quick Overlay, and Home Dashboard.
+- **5-Tier Self-Verifying Universal Paste & Multi-User Relay (`v2.6–v2.9`)**: Eliminates WeChat double-paste via single-shot ACK barriers, handles password fields via 3-signal verification + Root/Shizuku HID keystrokes, eliminates Notes long-press/cursor-drag false triggers, and relays ColorOS `USER 999` dual-app triggers seamlessly to `USER 0` with a shared history vault.
+- **Universal Multimedia Clipboard Vault & Anti-Hijack Shield**: Automatically archives copied Text, Images, and Files (≤24 MB), blocks background fake-clipboard replacements, supports space-preservation toggle during segmentation (default ON), edit-and-copy auto-archiving, and SAF-powered App Cache Sniffing.
+- **100% Offline Flagship OCR & Jieba 350k Segmentation**: Ships with **PaddleOCR `PP-OCRv6_medium`** (50 languages) on **ONNX Runtime 1.24.3** + **OpenCV 4.12.0**, dual watermark filtering, zero-drift frozen visual selection, seamless continuous scroll OCR, and **Jieba 350k + HMM Viterbi** segmentation.
+- **Native Android 17 16 KB Alignment & Zero Idle Drain**: All 4 `arm64-v8a` `.so` libraries verified with `zipalign -P 16`, event-driven Accessibility overlay (`TYPE_ACCESSIBILITY_OVERLAY`) with per-orientation edge memory, and full Root (SukiSU Nova) / Vector / Shizuku integration.
 
 ---
 
@@ -160,5 +171,6 @@ If **BigBangPlus** saves you time and frustration, feel free to leave a ⭐ **St
 - [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) (`PP-OCRv6_medium`) & [RapidOCR](https://github.com/RapidAI/RapidOCR)
 - [ONNX Runtime](https://github.com/microsoft/onnxruntime) & [OpenCV](https://opencv.org/)
 - [Jieba Analysis](https://github.com/huaban/jieba-analysis)
+- [chinese-xinhua](https://github.com/pwxcoo/chinese-xinhua), [pinyin-data](https://github.com/mozillazg/pinyin-data), [phrase-pinyin-data](https://github.com/mozillazg/phrase-pinyin-data) & [ECDICT](https://github.com/skywind3000/ECDICT)
 - [Shizuku](https://github.com/RikkaApps/Shizuku)
 - Inspired by the classic open-source Android BigBang concept, thoroughly rebuilt for the modern Android 17 & offline AI era.
