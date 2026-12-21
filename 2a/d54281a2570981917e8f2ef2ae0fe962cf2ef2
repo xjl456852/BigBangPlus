@@ -1,0 +1,24 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/component/service/BigBangMonitorService.java
+  h_7377e0f7ae09dc 231-232,486-499,778-858,860,930,933,937,966,973,990,992-993,1021-1034,1039-1051,1305,1311-1313,1317-1353,1373,3107-3108,3114,3116-3118
+app/src/main/java/com/forfan/bigbang/util/ConstantUtil.java
+  h_7377e0f7ae09dc 201,210-213
+app/src/xposed/java/com/shang/xposed/XposedBigBang.java
+  h_7377e0f7ae09dc 17-18,37,40-41,73,77-79,117,121,273-276,283,291-294,304,315-316,321-369,375-481
+app/src/xposed/java/com/shang/xposed/XposedConstant.java
+  h_7377e0f7ae09dc 26,31,37-40
+app/src/xposed/java/com/shang/xposed/XposedUniversalCopyHandler.java
+  h_7377e0f7ae09dc 18,24-25,37,48,54-55,73-74,85-111,115,122-137,160,165,172-177,180,321-331,335,355-362,365-370,373-374,377-378,406-423,425-434,441,454-455,469-470
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2ad54281a2570981917e8f2ef2ae0fe962cf2ef2",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
