@@ -1,0 +1,22 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/AndroidManifest.xml
+  h_7377e0f7ae09dc 25-27
+app/src/main/java/com/forfan/bigbang/component/service/BigBangMonitorService.java
+  h_7377e0f7ae09dc 18,32,34,412-417,539,551,720-728,732-737,744-751,817-843,861-920,922-1136,3029-3037
+app/src/main/java/com/forfan/bigbang/vault/TextVaultManager.java
+  h_7377e0f7ae09dc 193-196,283-284,286-288,694,697-700,710-724,734,737-740,745,766,769-789,792,948-949,965-966,977-978
+app/src/xposed/java/com/shang/xposed/XposedBigBang.java
+  h_7377e0f7ae09dc 32-33,97-100,246-247,250,254,256,259-261,576-603,608
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3bc08934baf6622b4c1948b57cdb07db9f18641c",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
