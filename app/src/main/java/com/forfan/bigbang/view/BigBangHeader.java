@@ -26,6 +26,7 @@ class BigBangHeader extends ViewGroup implements View.OnClickListener {
     ImageView mCopy;
 //    ImageView mDrag;
     ImageView mTrans;
+    ImageView mDict;
 
 //    ImageView mSelectAll;
 //    ImageView mSelectOther;
@@ -66,6 +67,13 @@ class BigBangHeader extends ViewGroup implements View.OnClickListener {
         mSearch = new ImageView(context);
         mSearch.setImageResource(R.mipmap.bigbang_action_search);
         mSearch.setOnClickListener(this);
+        mSearch.setOnLongClickListener(v -> {
+            if (mActionListener != null) {
+                mActionListener.onSearchLongClick(mSearch);
+                return true;
+            }
+            return false;
+        });
         mSearch.setContentDescription(getContext().getString(R.string.search));
         mShare = new ImageView(context);
         mShare.setImageResource(R.mipmap.bigbang_action_share);
@@ -76,27 +84,21 @@ class BigBangHeader extends ViewGroup implements View.OnClickListener {
         mCopy.setOnClickListener(this);
         mCopy.setContentDescription(getContext().getString(R.string.copy_));
 
-//        mDrag=new ImageView(context);
-//        mDrag.setImageResource(R.mipmap.ic_sort_white_36dp);
-//        mDrag.setOnClickListener(this);
-
-        mTrans=new ImageView(context);
+        mTrans = new ImageView(context);
         mTrans.setImageResource(R.mipmap.ic_compare_arrows_white_36dp);
         mTrans.setOnClickListener(this);
         mTrans.setContentDescription(getContext().getString(R.string.translate));
 
-//        mSelectAll=new ImageView(context);
-//        mSelectAll.setImageResource(R.mipmap.bigbang_action_select_all);
-//        mSelectAll.setOnClickListener(this);
-//
-//        mSelectOther=new ImageView(context);
-//        mSelectOther.setImageResource(R.mipmap.bigbang_action_select_other);
-//        mSelectOther.setOnClickListener(this);
+        mDict = new ImageView(context);
+        mDict.setImageResource(R.mipmap.bigbang_action_dict);
+        mDict.setOnClickListener(this);
+        mDict.setContentDescription("中文字典 / 词典 / 成语");
 
         addView(mSearch, createLayoutParams());
         addView(mShare, createLayoutParams());
         addView(mCopy, createLayoutParams());
         addView(mTrans, createLayoutParams());
+        addView(mDict, createLayoutParams());
 
 
 //        addView(mDrag, createLayoutParams());
@@ -136,27 +138,31 @@ class BigBangHeader extends ViewGroup implements View.OnClickListener {
 
         int width = MeasureSpec.getSize(widthMeasureSpec);
         int height = MeasureSpec.getSize(heightMeasureSpec);
+        int barH = Math.max(mSearch.getMeasuredHeight(), mDict != null ? mDict.getMeasuredHeight() : 0);
 
-        setMeasuredDimension(width, height + mContentPadding + mSearch.getMeasuredHeight());
+        setMeasuredDimension(width, height + mContentPadding + barH);
     }
 
     @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
         int width = getMeasuredWidth();
         int height = getMeasuredHeight();
+        int barH = Math.max(mSearch.getMeasuredHeight(), mDict != null ? mDict.getMeasuredHeight() : 0);
 
-        layoutSubView(mSearch, mActionGap, 0);
-        layoutSubView(mShare, 2 * mActionGap + mSearch.getMeasuredWidth() , 0);
-        layoutSubView(mTrans, 3 * mActionGap + mTrans.getMeasuredWidth()+ mShare.getMeasuredWidth() , 0);
-
-//        layoutSubView(mSelectAll, 2 * mActionGap + mSearch.getMeasuredWidth() , 0);
-//        layoutSubView(mSelectOther, 3 * mActionGap + mTrans.getMeasuredWidth()+ mShare.getMeasuredWidth() , 0);
-//
-//        layoutSubView(mDrag, width - mActionGap * 2 - mShare.getMeasuredWidth() - mCopy.getMeasuredWidth(), 0);
-        layoutSubView(mCopy, width - mActionGap - mCopy.getMeasuredWidth(), 0);
+        int x = mActionGap;
+        layoutSubView(mSearch, x, (barH - mSearch.getMeasuredHeight()) / 2);
+        x += mSearch.getMeasuredWidth() + mActionGap;
+        layoutSubView(mShare, x, (barH - mShare.getMeasuredHeight()) / 2);
+        x += mShare.getMeasuredWidth() + mActionGap;
+        layoutSubView(mTrans, x, (barH - mTrans.getMeasuredHeight()) / 2);
+        x += mTrans.getMeasuredWidth() + mActionGap;
+        if (mDict != null) {
+            layoutSubView(mDict, x, (barH - mDict.getMeasuredHeight()) / 2);
+        }
+        layoutSubView(mCopy, width - mActionGap - mCopy.getMeasuredWidth(), (barH - mCopy.getMeasuredHeight()) / 2);
 
         Rect oldBounds = mBorder.getBounds();
-        Rect newBounds = new Rect(0, mSearch.getMeasuredHeight() / 2, width, height);
+        Rect newBounds = new Rect(0, barH / 2, width, height);
 
         if (!stickHeader && !oldBounds.equals(newBounds)) {
             ObjectAnimator.ofObject(new BoundWrapper(oldBounds), "bound", new RectEvaluator(), oldBounds, newBounds).setDuration(200).start();
@@ -219,30 +225,10 @@ class BigBangHeader extends ViewGroup implements View.OnClickListener {
             mActionListener.onShare();
         } else if (v == mCopy) {
             mActionListener.onCopy();
-        }else if (v==mTrans){
+        } else if (v == mTrans) {
             mActionListener.onTrans();
-//        }else if (v==mDrag){
-//            dragMode=!dragMode;
-//            if (dragMode) {
-//                mDrag.setImageResource(R.mipmap.ic_done_white_36dp);
-//                mSearch.setVisibility(GONE);
-//                mShare.setVisibility(GONE);
-//                mTrans.setVisibility(GONE);
-//                mSelectAll.setVisibility(VISIBLE);
-//                mSelectOther.setVisibility(VISIBLE);
-//            }else {
-//                mDrag.setImageResource(R.mipmap.ic_sort_white_36dp);
-//                mSearch.setVisibility(VISIBLE);
-//                mShare.setVisibility(VISIBLE);
-//                mTrans.setVisibility(VISIBLE);
-//                mSelectAll.setVisibility(GONE);
-//                mSelectOther.setVisibility(GONE);
-//            }
-//            mActionListener.onDrag();
-//        }else if (v==mSelectAll){
-//            mActionListener.onSelectAll();
-//        }else if (v==mSelectOther){
-//            mActionListener.onSelectOther();
+        } else if (v == mDict) {
+            mActionListener.onDict();
         }
     }
 
@@ -251,5 +237,7 @@ class BigBangHeader extends ViewGroup implements View.OnClickListener {
         void onShare();
         void onCopy();
         void onTrans();
+        default void onDict() {}
+        default void onSearchLongClick(View anchor) {}
     }
 }

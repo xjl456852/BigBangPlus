@@ -22,6 +22,7 @@ import com.forfan.bigbang.entity.SearchEngine;
 import com.forfan.bigbang.util.ConstantUtil;
 import com.forfan.bigbang.util.SearchEngineUtil;
 import com.forfan.bigbang.util.SnackBarUtil;
+import com.forfan.bigbang.util.ToastUtil;
 import com.forfan.bigbang.util.UrlCountUtil;
 import com.forfan.bigbang.view.Dialog;
 import com.forfan.bigbang.view.DialogFragment;
@@ -74,6 +75,12 @@ public class SearchEngineActivity extends BaseActivity {
                 int toPosition = target.getBindingAdapterPosition();
                 if (fromPosition >= 0 && toPosition >= 0) {
                     Collections.swap(searchEngines, fromPosition, toPosition);
+                    int curSel = SPHelper.getInt(ConstantUtil.BROWSER_SELECTION, 0);
+                    if (curSel == fromPosition) {
+                        SPHelper.save(ConstantUtil.BROWSER_SELECTION, toPosition);
+                    } else if (curSel == toPosition) {
+                        SPHelper.save(ConstantUtil.BROWSER_SELECTION, fromPosition);
+                    }
                     mMenuAdapter.notifyItemMoved(fromPosition, toPosition);
                     SearchEngineUtil.getInstance().save(searchEngines);
                     return true;
@@ -91,11 +98,14 @@ public class SearchEngineActivity extends BaseActivity {
                 }
                 UrlCountUtil.onEvent(UrlCountUtil.CLICK_SEARCH_ENGINE_DEL);
                 searchEngines.remove(pos);
-                mMenuAdapter.notifyItemRemoved(pos);
-                if (SPHelper.getInt(ConstantUtil.BROWSER_SELECTION, 0) == pos) {
+                int curSel = SPHelper.getInt(ConstantUtil.BROWSER_SELECTION, 0);
+                if (curSel == pos) {
                     SPHelper.save(ConstantUtil.BROWSER_SELECTION, 0);
+                } else if (curSel > pos) {
+                    SPHelper.save(ConstantUtil.BROWSER_SELECTION, curSel - 1);
                 }
                 SearchEngineUtil.getInstance().save(searchEngines);
+                mMenuAdapter.notifyDataSetChanged();
             }
         }).attachToRecyclerView(swipeMenuRecyclerView);
 
@@ -118,11 +128,14 @@ public class SearchEngineActivity extends BaseActivity {
                         }
                         UrlCountUtil.onEvent(UrlCountUtil.CLICK_SEARCH_ENGINE_DEL);
                         searchEngines.remove(position);
-                        mMenuAdapter.notifyItemRemoved(position);
-                        if (SPHelper.getInt(ConstantUtil.BROWSER_SELECTION, 0) == position) {
+                        int curSel = SPHelper.getInt(ConstantUtil.BROWSER_SELECTION, 0);
+                        if (curSel == position) {
                             SPHelper.save(ConstantUtil.BROWSER_SELECTION, 0);
+                        } else if (curSel > position) {
+                            SPHelper.save(ConstantUtil.BROWSER_SELECTION, curSel - 1);
                         }
                         SearchEngineUtil.getInstance().save(searchEngines);
+                        mMenuAdapter.notifyDataSetChanged();
                     }
                 })
                 .show();
@@ -169,8 +182,10 @@ public class SearchEngineActivity extends BaseActivity {
     private OnItemClickListener onItemClickListener = new OnItemClickListener() {
         @Override
         public void onItemClick(int position) {
+            if (position < 0 || position >= searchEngines.size()) return;
             SPHelper.save(ConstantUtil.BROWSER_SELECTION, position);
-            SnackBarUtil.show(swipeMenuRecyclerView, getString(R.string.set_search_pre) + searchEngines.get(position).title + getString(R.string.set_search_end));
+            String title = searchEngines.get(position).title;
+            ToastUtil.show("已设为默认搜索引擎：" + title);
             mMenuAdapter.notifyDataSetChanged();
         }
     };

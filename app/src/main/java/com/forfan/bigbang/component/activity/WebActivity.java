@@ -4,34 +4,36 @@ import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Message;
-import androidx.annotation.NonNull;
-import androidx.core.widget.ContentLoadingProgressBar;
-import androidx.appcompat.widget.AppCompatSpinner;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
+import android.view.Menu;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.webkit.WebBackForwardList;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import androidx.appcompat.widget.PopupMenu;
+import androidx.core.widget.ContentLoadingProgressBar;
 
 import com.forfan.bigbang.R;
 import com.forfan.bigbang.component.activity.screen.CaptureResultActivity;
-import com.forfan.bigbang.component.activity.screen.ScreenCaptureActivity;
 import com.forfan.bigbang.component.activity.searchengine.SearchEngineActivity;
 import com.forfan.bigbang.component.base.BaseActivity;
+import com.forfan.bigbang.entity.SearchEngine;
 import com.forfan.bigbang.util.ConstantUtil;
-import com.forfan.bigbang.util.LogUtil;
 import com.forfan.bigbang.util.SearchEngineUtil;
 import com.forfan.bigbang.util.ToastUtil;
 import com.forfan.bigbang.util.UrlCountUtil;
@@ -43,27 +45,24 @@ import java.lang.reflect.Field;
 import java.net.URLEncoder;
 import java.util.ArrayList;
 
-
-public class WebActivity
-        extends BaseActivity {
-    private static final java.lang.String TAG = "webActivity";
+public class WebActivity extends BaseActivity {
+    private static final String TAG = "webActivity";
     private LinearLayout mContentLayout;
     private ObjectAnimator mEnterAnim;
     private FrameLayout mFrameLayout;
     private ContentLoadingProgressBar mProgressBar;
-    private AppCompatSpinner mTitleSpinner;
+    private TextView mEnginePickerBtn;
     private String mUrl;
     private WebView mWebView;
     private int browserSelection;
     private String mQuery;
-    private boolean isrefreshNotreload;
-    private int mHisSize;
+    private boolean mReturnedFromEngineManager = false;
 
     private void initAnim() {
-        this.mEnterAnim = ObjectAnimator.ofFloat(this.mFrameLayout, "_enter", new float[]{0.0F, 1.0F}).setDuration(250L);
+        this.mEnterAnim = ObjectAnimator.ofFloat(this.mFrameLayout, "_enter", new float[]{0.0F, 1.0F}).setDuration(220L);
         this.mEnterAnim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
-            public void onAnimationUpdate(ValueAnimator paramAnonymousValueAnimator) {
-                float f = ((Float) paramAnonymousValueAnimator.getAnimatedValue()).floatValue();
+            public void onAnimationUpdate(ValueAnimator anim) {
+                float f = ((Float) anim.getAnimatedValue()).floatValue();
                 WebActivity.this.mFrameLayout.setScaleX(f);
                 WebActivity.this.mFrameLayout.setScaleY(f);
                 if (f == 0.0F) {
@@ -73,151 +72,166 @@ public class WebActivity
         });
     }
 
-    private boolean isFistIn = true;
-
     private void initViews() {
-        refreshSpinner();
+        browserSelection = SearchEngineUtil.getInstance().getSelectedIndex();
 
-        browserSelection = SPHelper.getInt(ConstantUtil.BROWSER_SELECTION, 0);
-        this.mFrameLayout = ((FrameLayout) findViewById(android.R.id.content));
-        this.mContentLayout = ((LinearLayout) findViewById(R.id.content_view));
+        this.mEnginePickerBtn = findViewById(R.id.engine_picker_btn);
+        if (mEnginePickerBtn != null) {
+            GradientDrawable pill = new GradientDrawable();
+            pill.setColor(Color.WHITE);
+            pill.setCornerRadius(ViewUtil.dp2px(17));
+            pill.setStroke(ViewUtil.dp2px(1), Color.parseColor("#CBD5E1"));
+            mEnginePickerBtn.setBackground(pill);
+            mEnginePickerBtn.setOnClickListener(this::showSearchEngineDropdown);
+            updateEnginePickerLabel();
+        }
+
+        this.mFrameLayout = findViewById(android.R.id.content);
+        this.mContentLayout = findViewById(R.id.content_view);
         mContentLayout.removeAllViews();
         this.mWebView = new WebView(this);
         this.mContentLayout.addView(this.mWebView, -1, -1);
-        this.mProgressBar = ((ContentLoadingProgressBar) findViewById(R.id.progress));
+        this.mProgressBar = findViewById(R.id.progress);
         mProgressBar.onAttachedToWindow();
-        this.mWebView.getSettings().setJavaScriptEnabled(true);
-        this.mWebView.setBackgroundColor(-1);
-        findViewById(R.id.finish).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                UrlCountUtil.onEvent(UrlCountUtil.CLICK_BROWSER_EXIT);
-                finish();
-            }
-        });
-        findViewById(R.id.open_chrome).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                UrlCountUtil.onEvent(UrlCountUtil.CLICK_BROWSER_TO_SYS_BROWSER);
-                Uri uri = getUri();
-                if (uri != null) {
-                    try {
-                        Intent intent = new Intent(Intent.ACTION_VIEW, uri);
-                        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        startActivity(intent);
-                        finish();
-                    } catch (Exception e) {
-                        e.printStackTrace();
-                    }
-                }
 
+        WebSettings settings = this.mWebView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(true);
+        settings.setBuiltInZoomControls(true);
+        settings.setDisplayZoomControls(false);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+        }
+        this.mWebView.setBackgroundColor(-1);
+
+        findViewById(R.id.finish).setOnClickListener(v -> {
+            UrlCountUtil.onEvent(UrlCountUtil.CLICK_BROWSER_EXIT);
+            finish();
+        });
+        findViewById(R.id.open_chrome).setOnClickListener(v -> {
+            UrlCountUtil.onEvent(UrlCountUtil.CLICK_BROWSER_TO_SYS_BROWSER);
+            Uri uri = getUri();
+            if (uri != null) {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                    intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                    finish();
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
             }
         });
+
         LinearLayout.LayoutParams localLayoutParams = (LinearLayout.LayoutParams) this.mWebView.getLayoutParams();
         int i = (int) ViewUtil.dp2px(2.0F);
         localLayoutParams.setMargins(i, 0, i, i);
         this.mWebView.setLayoutParams(localLayoutParams);
         this.mWebView.setWebViewClient(new WebViewClient() {
-            public void onFormResubmission(WebView paramAnonymousWebView, Message paramAnonymousMessage1, Message paramAnonymousMessage2) {
-                paramAnonymousMessage2.sendToTarget();
+            @Override
+            public void onFormResubmission(WebView view, Message dontResend, Message resend) {
+                resend.sendToTarget();
             }
 
-            public boolean shouldOverrideUrlLoading(WebView paramAnonymousWebView, String paramAnonymousString) {
-                mUrl = paramAnonymousWebView.getUrl();
-                return super.shouldOverrideUrlLoading(paramAnonymousWebView, paramAnonymousString);
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri u = request != null ? request.getUrl() : null;
+                return handleUrlIntercept(u != null ? u.toString() : null);
+            }
 
+            @Override
+            @SuppressWarnings("deprecation")
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return handleUrlIntercept(url);
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
-
                 super.onPageFinished(view, url);
-                WebBackForwardList webBackForwardList = mWebView.copyBackForwardList();
-                if (webBackForwardList.getCurrentIndex() != -1 && webBackForwardList.getCurrentIndex() != webBackForwardList.getSize() - 1)
-                    refreshSpinnerTitle(url);
-
+                if (!TextUtils.isEmpty(url)) {
+                    mUrl = url;
+                }
             }
         });
         this.mWebView.setWebChromeClient(new WebChromeClient() {
-            public void onProgressChanged(WebView paramAnonymousWebView, int paramAnonymousInt) {
-                if (paramAnonymousInt == 100) {
+            @Override
+            public void onProgressChanged(WebView view, int newProgress) {
+                if (newProgress == 100) {
                     WebActivity.this.mProgressBar.hide();
                     return;
                 }
-                WebActivity.this.mProgressBar.setProgress(paramAnonymousInt);
+                WebActivity.this.mProgressBar.setProgress(newProgress);
                 WebActivity.this.mProgressBar.show();
             }
-
         });
-        this.mWebView.getSettings().setCacheMode(WebSettings.LOAD_DEFAULT);
     }
 
-    private void refreshSpinnerTitle(String mUrl) {
-        for (int i = 0; i < SearchEngineUtil.getInstance().getSearchEngines().size(); i++) {
-            String url = SearchEngineUtil.getInstance().getSearchEngines().get(i).url;
-            if (mUrl.contains(url)) {
-                isrefreshNotreload = true;
-                mTitleSpinner.setSelection(i);
-                return;
-            }
+    private boolean handleUrlIntercept(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        String lower = url.toLowerCase();
+        if (lower.startsWith("http://") || lower.startsWith("https://")) {
+            mUrl = url;
+            return false;
         }
+        // Block custom app-jump schemes (baiduboxapp://, zhihu://, intent://) from breaking in-app search
+        return true;
     }
 
-    @NonNull
-    private void refreshSpinner() {
-        ArrayList<String> engines = SearchEngineUtil.getInstance().getSearchEngineNames();
-        engines.add(getResources().getString(R.string.setting_search_engine_web));
-        this.mTitleSpinner = ((AppCompatSpinner) findViewById(R.id.title));
-        mTitleSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                if (position == engines.size() - 1) {
-                    UrlCountUtil.onEvent(UrlCountUtil.CLICK_SETTINGS_SEARCH_ENGINE_WEB);
-                    Intent intent = new Intent(WebActivity.this, SearchEngineActivity.class);
-                    startActivity(intent);
-                } else {
-                    UrlCountUtil.onEvent(UrlCountUtil.STATE_BROWSER_ENGINES, engines.get(position));
-//                SPHelper.save(ConstantUtil.BROWSER_SELECTION, position);
-                    browserSelection = position;
-                    if (isFistIn) {
-                        isFistIn = false;
-                        return;
-                    }
-                    if (isrefreshNotreload) {
-                        isrefreshNotreload = false;
-                        return;
-                    }
-                    toLoadUrl("", mQuery);
-                }
-            }
+    private void updateEnginePickerLabel() {
+        if (mEnginePickerBtn == null) return;
+        SearchEngine engine = SearchEngineUtil.getInstance().getEngineAt(browserSelection);
+        String name = (engine != null && !TextUtils.isEmpty(engine.title)) ? engine.title : "搜索";
+        mEnginePickerBtn.setText("🔍 " + name + " ▾");
+    }
 
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {
-                LogUtil.d(TAG, "onNothingSelected:");
+    private void showSearchEngineDropdown(View anchor) {
+        ArrayList<SearchEngine> engines = SearchEngineUtil.getInstance().getSearchEngines();
+        PopupMenu popup = new PopupMenu(this, anchor);
+        for (int i = 0; i < engines.size(); i++) {
+            String prefix = (i == browserSelection) ? "✓ " : "   ";
+            popup.getMenu().add(Menu.NONE, i, i, prefix + engines.get(i).title);
+        }
+        final int manageId = 9999;
+        popup.getMenu().add(Menu.NONE, manageId, engines.size(), "⚙ 管理 / 新增搜索引擎…");
 
+        popup.setOnMenuItemClickListener(item -> {
+            int id = item.getItemId();
+            if (id == manageId) {
+                UrlCountUtil.onEvent(UrlCountUtil.CLICK_SETTINGS_SEARCH_ENGINE_WEB);
+                mReturnedFromEngineManager = true;
+                startActivity(new Intent(WebActivity.this, SearchEngineActivity.class));
+                return true;
             }
+            if (id >= 0 && id < engines.size()) {
+                UrlCountUtil.onEvent(UrlCountUtil.STATE_BROWSER_ENGINES, engines.get(id).title);
+                browserSelection = id;
+                SPHelper.save(ConstantUtil.BROWSER_SELECTION, id);
+                updateEnginePickerLabel();
+                mUrl = null;
+                ToastUtil.show("已切换搜索引擎：" + engines.get(id).title);
+                toLoadUrl("", mQuery);
+                return true;
+            }
+            return false;
         });
-        ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, R.layout.simple_spinner_item, engines);
-        mTitleSpinner.setAdapter(adapter);
-        mTitleSpinner.setSelection(browserSelection);
-        adapter.setDropDownViewResource(R.layout.simple_spinner_dropdown_item);
-        return;
+        popup.show();
     }
 
     private Uri getUri() {
         if (!TextUtils.isEmpty(mUrl)) {
             return Uri.parse(mUrl);
-        } else {
-            if (!TextUtils.isEmpty(mQuery))
-                return Uri.parse(getUrlStrBySelect(mQuery));
+        } else if (!TextUtils.isEmpty(mQuery)) {
+            return Uri.parse(getUrlStrBySelect(mQuery));
         }
         return null;
     }
 
-    /**
-     *
-     */
     private void toLoadUrl(String url, String query) {
+        if (mWebView == null) return;
         if (!TextUtils.isEmpty(url)) {
             mWebView.loadUrl(url);
         } else if (!TextUtils.isEmpty(query)) {
@@ -225,34 +239,33 @@ public class WebActivity
             mWebView.loadUrl(url_);
         } else {
             ToastUtil.show(R.string.no_query);
-            mWebView.loadUrl("http://www.baidu.com");
+            mWebView.loadUrl("https://m.baidu.com");
         }
-
     }
 
-
     private String getUrlStrBySelect(String query) {
-        query = query.replaceAll("\n", "");
-        String url = SearchEngineUtil.getInstance().getSearchEngines().get(browserSelection).url;
-        if (!url.startsWith("http"))
-            url = "http://" + url;
+        query = query == null ? "" : query.replaceAll("\n", " ").trim();
+        SearchEngine engine = SearchEngineUtil.getInstance().getEngineAt(browserSelection);
+        String url = (engine != null && !TextUtils.isEmpty(engine.url))
+                ? engine.url : "https://m.baidu.com/s?word=";
+        if (!url.startsWith("http")) {
+            url = "https://" + url;
+        }
         try {
             return url + URLEncoder.encode(query, "utf-8");
         } catch (UnsupportedEncodingException e) {
             e.printStackTrace();
-
         }
         return url + query;
     }
-
 
     private void initWindow() {
         WindowManager.LayoutParams localLayoutParams = getWindow().getAttributes();
         DisplayMetrics localDisplayMetrics = new DisplayMetrics();
         ((WindowManager) getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay().getMetrics(localDisplayMetrics);
-        localLayoutParams.width = ((int) (localDisplayMetrics.widthPixels * 0.9D));
+        localLayoutParams.width = ((int) (localDisplayMetrics.widthPixels * 0.92D));
         localLayoutParams.gravity = 17;
-        localLayoutParams.height = ((int) (localDisplayMetrics.heightPixels * 0.8D));
+        localLayoutParams.height = ((int) (localDisplayMetrics.heightPixels * 0.82D));
         getWindow().setAttributes(localLayoutParams);
         getWindow().setGravity(17);
         getWindow().getAttributes().windowAnimations = R.anim.anim_scale_in;
@@ -269,12 +282,11 @@ public class WebActivity
             localField = localField.getType().getDeclaredField("mWindowManager");
             localField.setAccessible(true);
             localField.set(localObject, paramWindowManager);
-            return;
-        } catch (Exception ex) {
+        } catch (Exception ignored) {
         }
     }
 
-
+    @Override
     protected void onCreate(Bundle paramBundle) {
         super.onCreate(paramBundle);
         setFinishOnTouchOutside(true);
@@ -285,11 +297,11 @@ public class WebActivity
         initViews();
         initAnim();
         this.mEnterAnim.start();
-        if(!TextUtils.isEmpty(mUrl) && mUrl.startsWith(CaptureResultActivity.HTTP_IMAGE_BAIDU_COM)){
-            mTitleSpinner.setVisibility(View.GONE);
+        if (!TextUtils.isEmpty(mUrl) && mUrl.startsWith(CaptureResultActivity.HTTP_IMAGE_BAIDU_COM)) {
+            if (mEnginePickerBtn != null) mEnginePickerBtn.setVisibility(View.GONE);
             findViewById(R.id.title_).setVisibility(View.VISIBLE);
-        }else {
-            mTitleSpinner.setVisibility(View.VISIBLE);
+        } else {
+            if (mEnginePickerBtn != null) mEnginePickerBtn.setVisibility(View.VISIBLE);
             findViewById(R.id.title_).setVisibility(View.GONE);
         }
         toLoadUrl(mUrl, mQuery);
@@ -299,14 +311,28 @@ public class WebActivity
     @Override
     protected void onResume() {
         super.onResume();
-        refreshSpinner();
+        int latestSel = SearchEngineUtil.getInstance().getSelectedIndex();
+        boolean changed = latestSel != browserSelection;
+        browserSelection = latestSel;
+        updateEnginePickerLabel();
+        if (mReturnedFromEngineManager) {
+            mReturnedFromEngineManager = false;
+            if (changed && !TextUtils.isEmpty(mQuery)) {
+                mUrl = null;
+                toLoadUrl("", mQuery);
+            }
+        }
     }
 
+    @Override
     protected void onDestroy() {
         setConfigCallback(null);
         super.onDestroy();
         if (this.mWebView != null) {
-            ((ViewGroup) this.mWebView.getParent()).removeView(this.mWebView);
+            ViewGroup parent = (ViewGroup) this.mWebView.getParent();
+            if (parent != null) {
+                parent.removeView(this.mWebView);
+            }
             this.mWebView.removeAllViews();
             this.mWebView.destroy();
             this.mWebView = null;
@@ -314,12 +340,11 @@ public class WebActivity
         if (mProgressBar != null) {
             mProgressBar.onDetachedFromWindow();
         }
-        finish();
     }
 
     @Override
     public void onBackPressed() {
-        if (mWebView.isFocused() && mWebView.canGoBack()) {
+        if (mWebView != null && mWebView.canGoBack()) {
             mWebView.goBack();
         } else {
             super.onBackPressed();

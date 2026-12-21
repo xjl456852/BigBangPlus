@@ -41,6 +41,8 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import com.forfan.bigbang.BuildConfig;
 import com.forfan.bigbang.R;
 import com.forfan.bigbang.component.activity.BigBangActivity;
+import com.forfan.bigbang.component.activity.searchengine.SearchEngineActivity;
+import com.forfan.bigbang.component.activity.setting.SettingActivity;
 import com.forfan.bigbang.component.base.BaseActivity;
 import com.forfan.bigbang.component.service.BigBangMonitorService;
 import com.forfan.bigbang.ocr.OfflineOcrEngine;
@@ -185,7 +187,51 @@ public class TextVaultActivity extends BaseActivity {
         Toolbar toolbar = new Toolbar(this);
         toolbar.setBackgroundColor(getResources().getColor(R.color.colorPrimary));
         toolbar.setTitleTextColor(Color.WHITE);
-        toolbar.setTitle("万能分词 · 历史记录");
+        toolbar.setTitle("万能分词 · 历史");
+
+        // Prominent 1-tap Settings & Offline Dictionary shortcuts right in the Toolbar!
+        LinearLayout toolbarActions = new LinearLayout(this);
+        toolbarActions.setOrientation(LinearLayout.HORIZONTAL);
+        toolbarActions.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView tbDictBtn = new TextView(this);
+        tbDictBtn.setText("📖 词典");
+        tbDictBtn.setTextColor(Color.WHITE);
+        tbDictBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
+        tbDictBtn.getPaint().setFakeBoldText(true);
+        tbDictBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        GradientDrawable tbDictBg = new GradientDrawable();
+        tbDictBg.setColor(Color.parseColor("#33FFFFFF"));
+        tbDictBg.setCornerRadius(dp(14));
+        tbDictBtn.setBackground(tbDictBg);
+        tbDictBtn.setOnClickListener(v -> openOfflineDictionaryTool());
+        LinearLayout.LayoutParams tbDictLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tbDictLp.rightMargin = dp(6);
+        toolbarActions.addView(tbDictBtn, tbDictLp);
+
+        TextView tbSettingsBtn = new TextView(this);
+        tbSettingsBtn.setText("⚙ 设置");
+        tbSettingsBtn.setTextColor(Color.WHITE);
+        tbSettingsBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
+        tbSettingsBtn.getPaint().setFakeBoldText(true);
+        tbSettingsBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        GradientDrawable tbSetBg = new GradientDrawable();
+        tbSetBg.setColor(Color.parseColor("#44FFFFFF"));
+        tbSetBg.setCornerRadius(dp(14));
+        tbSettingsBtn.setBackground(tbSetBg);
+        tbSettingsBtn.setOnClickListener(v -> {
+            Intent i = new Intent(this, SettingActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(i);
+        });
+        toolbarActions.addView(tbSettingsBtn);
+
+        Toolbar.LayoutParams tbActLp = new Toolbar.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL);
+        tbActLp.rightMargin = dp(10);
+        toolbar.addView(toolbarActions, tbActLp);
+
         root.addView(toolbar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setSupportActionBar(toolbar);
@@ -440,6 +486,34 @@ public class TextVaultActivity extends BaseActivity {
         panel.addView(tvStatus, stLp);
 
         // Section 1: Core Control & Settings
+        panel.addView(makeSectionLabel("设置中心与词典工具"));
+
+        LinearLayout rowSettings = makeButtonRow();
+        Button btnFullSettings = makeActionButton("⚙ 完整设置中心", "#1565C0", false);
+        btnFullSettings.setOnClickListener(v -> {
+            sheet.dismiss();
+            Intent i = new Intent(this, SettingActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(i);
+        });
+        Button btnSearchEngines = makeActionButton("🔍 搜索引擎设置", "#00838F", true);
+        btnSearchEngines.setOnClickListener(v -> {
+            sheet.dismiss();
+            startActivity(new Intent(this, SearchEngineActivity.class));
+        });
+        rowSettings.addView(btnFullSettings);
+        rowSettings.addView(btnSearchEngines);
+        panel.addView(rowSettings);
+
+        LinearLayout rowDict = makeButtonRow();
+        Button btnOfflineDict = makeActionButton("📖 离线中文字典 · 词典 · 成语 · 智能翻译", "#00695C", true);
+        btnOfflineDict.setOnClickListener(v -> {
+            sheet.dismiss();
+            openOfflineDictionaryTool();
+        });
+        rowDict.addView(btnOfflineDict);
+        panel.addView(rowDict);
+
         panel.addView(makeSectionLabel("核心控制与权限"));
 
         LinearLayout row1 = makeButtonRow();
@@ -557,6 +631,13 @@ public class TextVaultActivity extends BaseActivity {
         sheet.setContentView(scroll);
         mToolsSheet = sheet;
         sheet.show();
+    }
+
+    private void openOfflineDictionaryTool() {
+        Intent i = new Intent(this, BigBangActivity.class);
+        i.putExtra(BigBangActivity.EXTRA_OPEN_DICT_DIRECT, true);
+        i.putExtra(BigBangActivity.EXTRA_FROM_VAULT, true);
+        startActivity(i);
     }
 
     private TextView makeSectionLabel(String text) {

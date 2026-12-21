@@ -1112,6 +1112,22 @@ public class BigBangLayout extends ViewGroup implements BigBangHeader.ActionList
         }
     }
 
+    @Override
+    public void onDict() {
+        if (mActionListener != null) {
+            String text = makeSelectedText();
+            mActionListener.onDict(text);
+        }
+    }
+
+    @Override
+    public void onSearchLongClick(View anchor) {
+        if (mActionListener != null) {
+            String text = makeSelectedText();
+            mActionListener.onSearchLongClick(anchor, text);
+        }
+    }
+
     public void onSelectOther() {
         for (Line line : mLines) {
             List<Item> items = line.getItems();
@@ -1275,6 +1291,10 @@ public class BigBangLayout extends ViewGroup implements BigBangHeader.ActionList
         void onCopy(String text);
 
         void onTrans(String text);
+
+        default void onDict(String text) {}
+
+        default void onSearchLongClick(View anchor, String text) {}
 
         void onDrag();
 

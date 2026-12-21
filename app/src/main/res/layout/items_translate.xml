@@ -6,10 +6,45 @@
     android:orientation="vertical"
     android:padding="14dp">
 
-    <!-- Header bar: Title + Engine Badge + Language Toggle + Retranslate -->
+    <!-- Mode Tabs: Smart Translate vs Offline Chinese Dictionary (字典·词典·成语·带拼音) -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="36dp"
+        android:background="#26000000"
+        android:orientation="horizontal"
+        android:padding="3dp">
+
+        <androidx.appcompat.widget.AppCompatTextView
+            android:id="@+id/tab_translate"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="#FF00897B"
+            android:gravity="center"
+            android:text="🌐 智能翻译"
+            android:textColor="@color/white"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <androidx.appcompat.widget.AppCompatTextView
+            android:id="@+id/tab_cn_dict"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginLeft="4dp"
+            android:layout_weight="1"
+            android:background="@android:color/transparent"
+            android:gravity="center"
+            android:text="📖 字典·词典·成语"
+            android:textColor="#CCFFFFFF"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Sub-Header bar: Title + Dropdown Language Selector + Query/Refresh -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
@@ -22,7 +57,7 @@
             android:singleLine="true"
             android:text="离线词典 + 智能翻译"
             android:textColor="@color/white"
-            android:textSize="15sp"
+            android:textSize="14sp"
             android:textStyle="bold" />
 
         <androidx.appcompat.widget.AppCompatTextView
@@ -30,14 +65,14 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginLeft="6dp"
-            android:background="#33FFFFFF"
-            android:paddingLeft="10dp"
+            android:background="#3DFFFFFF"
+            android:paddingLeft="11dp"
             android:paddingTop="5dp"
-            android:paddingRight="10dp"
+            android:paddingRight="11dp"
             android:paddingBottom="5dp"
             android:text="自动中英 ▾"
             android:textColor="@color/white"
-            android:textSize="12sp"
+            android:textSize="12.5sp"
             android:textStyle="bold" />
 
         <androidx.appcompat.widget.AppCompatImageView
@@ -56,7 +91,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:text="正在翻译…"
+        android:text="就绪"
         android:textColor="#B2EBF2"
         android:textSize="11.5sp" />
 
@@ -67,8 +102,9 @@
         android:layout_marginTop="8dp"
         android:background="#1AFFFFFF"
         android:gravity="top|start"
-        android:hint="输入或修改待翻译文字"
-        android:maxLines="5"
+        android:hint="输入或修改待翻译/查询文字"
+        android:imeOptions="actionSearch"
+        android:maxLines="4"
         android:minLines="2"
         android:padding="10dp"
         android:textColor="@color/white"
@@ -82,13 +118,14 @@
         android:layout_marginTop="8dp"
         android:background="#26000000"
         android:gravity="top|start"
-        android:maxLines="10"
-        android:minLines="4"
+        android:lineSpacingExtra="2dp"
+        android:maxLines="14"
+        android:minLines="5"
         android:padding="10dp"
         android:textColor="@color/white"
-        android:textSize="14.5sp" />
+        android:textSize="14sp" />
 
-    <!-- Action Bar: Copy Translation + Back to Segmentation -->
+    <!-- Action Bar: Copy Result + Back to Segmentation -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -103,7 +140,7 @@
             android:layout_weight="1"
             android:background="#FF00897B"
             android:gravity="center"
-            android:text="复制译文"
+            android:text="复制结果"
             android:textColor="@color/white"
             android:textSize="13.5sp"
             android:textStyle="bold" />

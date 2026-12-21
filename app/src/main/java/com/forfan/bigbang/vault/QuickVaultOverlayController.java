@@ -39,6 +39,7 @@ import androidx.core.content.FileProvider;
 
 import com.forfan.bigbang.BigBangApp;
 import com.forfan.bigbang.R;
+import com.forfan.bigbang.component.activity.setting.SettingActivity;
 import com.forfan.bigbang.component.activity.vault.TextVaultActivity;
 import com.forfan.bigbang.component.service.BigBangMonitorService;
 import com.forfan.bigbang.ocr.OfflineOcrEngine;
@@ -326,13 +327,21 @@ public class QuickVaultOverlayController {
 
         header.addView(new View(mUiContext), new LinearLayout.LayoutParams(0, 1, 1f));
 
-        TextView btnOpenCenter = makeHeaderAction("管理/设置", "#93C5FD");
+        TextView btnOpenCenter = makeHeaderAction("历史", "#93C5FD");
         btnOpenCenter.setOnClickListener(v -> {
             Intent i = new Intent(mAppContext, TextVaultActivity.class);
             BigBangMonitorService.launchActivitySafe(i);
             mMainHandler.postDelayed(this::dismissInternal, 140);
         });
         header.addView(btnOpenCenter);
+
+        TextView btnOpenSettings = makeHeaderAction("⚙设置", "#5EEAD4");
+        btnOpenSettings.setOnClickListener(v -> {
+            Intent i = new Intent(mAppContext, SettingActivity.class);
+            BigBangMonitorService.launchActivitySafe(i);
+            mMainHandler.postDelayed(this::dismissInternal, 140);
+        });
+        header.addView(btnOpenSettings);
 
         TextView btnClose = makeHeaderAction("✕", "#FCA5A5");
         btnClose.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);

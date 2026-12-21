@@ -15,17 +15,23 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import android.text.TextUtils;
 import android.view.LayoutInflater;
+import android.view.Menu;
 import android.view.View;
 import android.view.ViewStub;
+import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
+import androidx.appcompat.widget.PopupMenu;
 
 import com.forfan.bigbang.R;
+import com.forfan.bigbang.component.activity.searchengine.SearchEngineActivity;
 import com.forfan.bigbang.component.base.BaseActivity;
+import com.forfan.bigbang.entity.SearchEngine;
 import com.forfan.bigbang.network.RetrofitHelper;
 import com.forfan.bigbang.onestep.AppsAdapter;
 import com.forfan.bigbang.onestep.ResolveInfoWrap;
+import com.forfan.bigbang.translate.OfflineChineseDictionary;
 import com.forfan.bigbang.translate.SmartTranslator;
 import com.forfan.bigbang.util.ClipboardUtils;
 import com.forfan.bigbang.util.ColorUtil;
@@ -63,16 +69,27 @@ public class BigBangActivity extends BaseActivity {
     public static final String EXTRA_FROM_VAULT = "extra_from_vault";
     public static final String EXTRA_SOURCE_METHOD = "extra_source_method";
     public static final String EXTRA_PASTE_BACK_MODE = "extra_paste_back_mode";
+    public static final String EXTRA_OPEN_DICT_DIRECT = "extra_open_dict_direct";
+    public static final String EXTRA_OPEN_TRANS_DIRECT = "extra_open_trans_direct";
+    private static final String SP_KEY_TRANS_TARGET_MODE = "sp_trans_target_mode";
+
     private BigBangLayout bigBangLayout;
     private BigBangLayoutWrapper bigBangLayoutWrapper;
     private ContentLoadingProgressBar loading;
     private boolean remainSymbol = true;
     private boolean mPasteBackMode = false;
+    private boolean mDirectToolMode = false;
+    private boolean mIsCnDictMode = false;
     private EditText toTrans;
     private EditText transResult;
     private View transRl;
+    private TextView transTitleTv;
     private TextView transEngineBadge;
     private TextView transLangToggle;
+    private TextView tabTranslate;
+    private TextView tabCnDict;
+    private TextView transCopyBtn;
+    private TextView transBackBtn;
     private String mTransTargetMode = SmartTranslator.TARGET_AUTO;
     private int mTransSeq = 0;
     private String originString;
@@ -159,16 +176,24 @@ public class BigBangActivity extends BaseActivity {
             }
         }
 
-        if (TextUtils.isEmpty(str)) {
+        boolean openDictDirect = intent != null && intent.getBooleanExtra(EXTRA_OPEN_DICT_DIRECT, false);
+        boolean openTransDirect = intent != null && intent.getBooleanExtra(EXTRA_OPEN_TRANS_DIRECT, false);
+        mDirectToolMode = openDictDirect || openTransDirect;
+        mTransTargetMode = SPHelper.getString(SP_KEY_TRANS_TARGET_MODE, SmartTranslator.TARGET_AUTO);
+
+        if (TextUtils.isEmpty(str) && !mDirectToolMode) {
             finish();
             return;
         }
+        if (str == null) {
+            str = "";
+        }
 
-        // Auto-save every captured text into local History by default (skip if opened from History itself)
-        mPasteBackMode = intent.getBooleanExtra(EXTRA_PASTE_BACK_MODE, false);
-        boolean fromVault = intent.getBooleanExtra(EXTRA_FROM_VAULT, false);
-        if (!fromVault) {
-            String sourceMethod = intent.getStringExtra(EXTRA_SOURCE_METHOD);
+        // Auto-save every captured text into local History by default (skip if opened from History or standalone Dict)
+        mPasteBackMode = intent != null && intent.getBooleanExtra(EXTRA_PASTE_BACK_MODE, false);
+        boolean fromVault = intent != null && intent.getBooleanExtra(EXTRA_FROM_VAULT, false);
+        if (!fromVault && !TextUtils.isEmpty(str)) {
+            String sourceMethod = intent != null ? intent.getStringExtra(EXTRA_SOURCE_METHOD) : null;
             if (TextUtils.isEmpty(sourceMethod)) {
                 sourceMethod = "分词捕获";
             }
@@ -206,20 +231,24 @@ public class BigBangActivity extends BaseActivity {
         bigBangLayout.setLineSpace(line);
         bigBangLayout.setItemSpace(item);
         bigBangLayout.setTextPadding(padding);
-//        bigBangLayoutWrapper.setBackgroundColorWithAlpha(lastPickedColor, alpha);
 
-
-//        if (!remainSymbol){
-//            str = str.replaceAll("[,\\./:\"\\\\\\[\\]\\|`~!@#\\$%\\^&\\*\\(\\)_\\+=<->\\?;'，。、；：‘’“”【】《》？\\{\\}！￥…（）—=]","");
-//        }
         bigBangLayoutWrapper.setShowSymbol(remainSymbol);
         bigBangLayoutWrapper.setShowSection(SPHelper.getBoolean(ConstantUtil.REMAIN_SECTION, false));
         bigBangLayoutWrapper.setShowSpace(SPHelper.getBoolean(ConstantUtil.REMAIN_SPACE, true));
         hasInitializedSpace = true;
         originString = str;
-        String finalStr = str;
         bigBangLayoutWrapper.setActionListener(bigBangActionListener);
-        bigBangLayoutWrapper.onSwitchType(SPHelper.getBoolean(ConstantUtil.DEFAULT_LOCAL, false));
+
+        if (mDirectToolMode) {
+            loading.hide();
+            bigBangLayoutWrapper.setVisibility(View.GONE);
+            if (mAppsRecyclerViewLL != null) {
+                mAppsRecyclerViewLL.setVisibility(View.GONE);
+            }
+            openUnifiedLookupPanel(openDictDirect, str);
+        } else {
+            bigBangLayoutWrapper.onSwitchType(SPHelper.getBoolean(ConstantUtil.DEFAULT_LOCAL, false));
+        }
     }
 
     @Override
@@ -227,7 +256,8 @@ public class BigBangActivity extends BaseActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         netWordSegments = null;
-        originString=null;
+        originString = null;
+        transRl = null;
         hasInitializedMode = false;
         hasInitializedSpace = false;
         init();
@@ -323,7 +353,10 @@ public class BigBangActivity extends BaseActivity {
                 Pattern p = Pattern.compile("^((https?|ftp|news):\\/\\/)?([a-z]([a-z0-9\\-]*[\\.。])+([a-z]{2}|aero|arpa|biz|com|coop|edu|gov|info|int|jobs|mil|museum|name|nato|net|org|pro|travel)|(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5]))(\\/[a-z0-9_\\-\\.~]+)*(\\/([a-z0-9_\\-\\.]*)(\\?[a-z0-9+_\\-\\.%=&]*)?)?(#[a-z][a-z0-9_]*)?$", Pattern.CASE_INSENSITIVE);
                 Matcher matcher = p.matcher(text);
                 if (!matcher.matches()) {
-                    uri = Uri.parse(SearchEngineUtil.getInstance().getSearchEngines().get(SPHelper.getInt(ConstantUtil.BROWSER_SELECTION,0)).url + URLEncoder.encode(text, "utf-8"));
+                    SearchEngine engine = SearchEngineUtil.getInstance().getSelectedEngine();
+                    String baseUrl = engine != null && !TextUtils.isEmpty(engine.url)
+                            ? engine.url : "https://m.baidu.com/s?word=";
+                    uri = Uri.parse(baseUrl + URLEncoder.encode(text, "utf-8"));
                     isUrl = false;
                 } else {
                     uri = Uri.parse(text);
@@ -423,60 +456,32 @@ public class BigBangActivity extends BaseActivity {
         }
 
         @Override
+        public void onSearchLongClick(View anchor, String text) {
+            final String queryText = TextUtils.isEmpty(text) ? originString : text;
+            showSearchEnginePickerPopup(anchor, queryText);
+        }
+
+        @Override
         public void onTrans(String text) {
-            if (mAppsRecyclerView != null)
+            if (mAppsRecyclerView != null && mAppsRecyclerViewLL != null) {
                 mAppsRecyclerViewLL.setVisibility(View.GONE);
+            }
             if (TextUtils.isEmpty(text)) {
                 text = originString;
             }
             UrlCountUtil.onEvent(UrlCountUtil.CLICK_BIGBANG_TRANSLATE);
+            openUnifiedLookupPanel(false, text);
+        }
 
-//                loading.show();
-            if (transRl == null) {
-                ViewStub viewStub = (ViewStub) findViewById(R.id.trans_view_stub);
-                viewStub.inflate();
-                transRl = findViewById(R.id.trans_rl);
-                toTrans = (EditText) findViewById(R.id.to_translate);
-                transResult = (EditText) findViewById(R.id.translate_result);
-                transEngineBadge = (TextView) findViewById(R.id.trans_engine_badge);
-                transLangToggle = (TextView) findViewById(R.id.trans_lang_toggle);
-                TextView title = (TextView) findViewById(R.id.title);
-
-                int propColor = ColorUtil.getPropertyTextColor(lastPickedColor, alpha);
-                title.setTextColor(propColor);
-                toTrans.setTextColor(propColor);
-                transResult.setTextColor(propColor);
-
-                if (transLangToggle != null) {
-                    transLangToggle.setOnClickListener(v -> cycleTranslateTargetMode());
-                }
-                findViewById(R.id.trans_again).setOnClickListener(v -> {
-                    if (!TextUtils.isEmpty(toTrans.getText())) {
-                        translate(toTrans.getText().toString());
-                    }
-                    ViewUtil.hideInputMethod(toTrans);
-                });
-                View copyBtn = findViewById(R.id.trans_copy_btn);
-                if (copyBtn != null) {
-                    copyBtn.setOnClickListener(v -> {
-                        String res = transResult != null ? transResult.getText().toString().trim() : "";
-                        if (TextUtils.isEmpty(res) || res.startsWith("正在翻译")) {
-                            ToastUtil.show("暂无可复制译文");
-                            return;
-                        }
-                        TextVaultManager vault = TextVaultManager.getInstance(getApplicationContext());
-                        vault.addEntry("", "翻译结果", res, "智能翻译");
-                        vault.markSelfClipboardWrite(res);
-                        ClipboardUtils.setText(getApplicationContext(), res);
-                        ToastUtil.show("已复制译文并存入历史");
-                    });
-                }
-                View backBtn = findViewById(R.id.trans_back_btn);
-                if (backBtn != null) {
-                    backBtn.setOnClickListener(v -> onBackPressed());
-                }
+        @Override
+        public void onDict(String text) {
+            if (mAppsRecyclerView != null && mAppsRecyclerViewLL != null) {
+                mAppsRecyclerViewLL.setVisibility(View.GONE);
             }
-            translate(text);
+            if (TextUtils.isEmpty(text)) {
+                text = originString;
+            }
+            openUnifiedLookupPanel(true, text);
         }
 
         @Override
@@ -549,42 +554,246 @@ public class BigBangActivity extends BaseActivity {
         return LocalWordSegmenter.segmentFine(str);
     }
 
-    private void cycleTranslateTargetMode() {
-        String label;
-        if (SmartTranslator.TARGET_AUTO.equals(mTransTargetMode)) {
-            mTransTargetMode = SmartTranslator.TARGET_ZH;
-            label = "→ 译为中文 ▾";
-        } else if (SmartTranslator.TARGET_ZH.equals(mTransTargetMode)) {
-            mTransTargetMode = SmartTranslator.TARGET_EN;
-            label = "→ 译为英文 ▾";
-        } else if (SmartTranslator.TARGET_EN.equals(mTransTargetMode)) {
-            mTransTargetMode = SmartTranslator.TARGET_JA;
-            label = "→ 译为日语 ▾";
-        } else if (SmartTranslator.TARGET_JA.equals(mTransTargetMode)) {
-            mTransTargetMode = SmartTranslator.TARGET_KO;
-            label = "→ 译为韩语 ▾";
-        } else {
-            mTransTargetMode = SmartTranslator.TARGET_AUTO;
-            label = "自动中英 ▾";
+    private void showSearchEnginePickerPopup(View anchor, final String queryText) {
+        ArrayList<SearchEngine> engines = SearchEngineUtil.getInstance().getSearchEngines();
+        int curIdx = SearchEngineUtil.getInstance().getSelectedIndex();
+        PopupMenu menu = new PopupMenu(this, anchor != null ? anchor : bigBangLayoutWrapper);
+        for (int i = 0; i < engines.size(); i++) {
+            String title = (i == curIdx ? "✓ " : "   ") + engines.get(i).title;
+            menu.getMenu().add(Menu.NONE, i, i, title);
+        }
+        final int manageId = 9999;
+        menu.getMenu().add(Menu.NONE, manageId, engines.size(), "⚙ 管理 / 新增搜索引擎…");
+        menu.setOnMenuItemClickListener(item -> {
+            int id = item.getItemId();
+            if (id == manageId) {
+                startActivity(new Intent(BigBangActivity.this, SearchEngineActivity.class));
+                return true;
+            }
+            if (id >= 0 && id < engines.size()) {
+                SPHelper.save(ConstantUtil.BROWSER_SELECTION, id);
+                ToastUtil.show("已切换搜索引擎：" + engines.get(id).title);
+                bigBangActionListener.onSearch(queryText);
+                return true;
+            }
+            return false;
+        });
+        menu.show();
+    }
+
+    private void ensureTransPanelInflated() {
+        if (transRl != null) {
+            return;
+        }
+        ViewStub viewStub = (ViewStub) findViewById(R.id.trans_view_stub);
+        if (viewStub != null) {
+            viewStub.inflate();
+        }
+        transRl = findViewById(R.id.trans_rl);
+        toTrans = (EditText) findViewById(R.id.to_translate);
+        transResult = (EditText) findViewById(R.id.translate_result);
+        transEngineBadge = (TextView) findViewById(R.id.trans_engine_badge);
+        transLangToggle = (TextView) findViewById(R.id.trans_lang_toggle);
+        transTitleTv = (TextView) findViewById(R.id.title);
+        tabTranslate = (TextView) findViewById(R.id.tab_translate);
+        tabCnDict = (TextView) findViewById(R.id.tab_cn_dict);
+        transCopyBtn = (TextView) findViewById(R.id.trans_copy_btn);
+        transBackBtn = (TextView) findViewById(R.id.trans_back_btn);
+
+        int propColor = ColorUtil.getPropertyTextColor(lastPickedColor, alpha);
+        if (transTitleTv != null) transTitleTv.setTextColor(propColor);
+        if (toTrans != null) toTrans.setTextColor(propColor);
+        if (transResult != null) transResult.setTextColor(propColor);
+
+        if (transLangToggle != null) {
+            transLangToggle.setText(SmartTranslator.getTargetPillLabel(mTransTargetMode));
+            transLangToggle.setOnClickListener(this::showTranslateTargetDropdown);
+        }
+        if (tabTranslate != null) {
+            tabTranslate.setOnClickListener(v -> {
+                String q = toTrans != null ? toTrans.getText().toString() : "";
+                openUnifiedLookupPanel(false, q);
+            });
+        }
+        if (tabCnDict != null) {
+            tabCnDict.setOnClickListener(v -> {
+                String q = toTrans != null ? toTrans.getText().toString() : "";
+                openUnifiedLookupPanel(true, q);
+            });
+        }
+        View againBtn = findViewById(R.id.trans_again);
+        if (againBtn != null) {
+            againBtn.setOnClickListener(v -> {
+                String q = toTrans != null ? toTrans.getText().toString() : "";
+                if (!TextUtils.isEmpty(q)) {
+                    runActivePanelQuery(q);
+                }
+                if (toTrans != null) ViewUtil.hideInputMethod(toTrans);
+            });
+        }
+        if (toTrans != null) {
+            toTrans.setOnEditorActionListener((v, actionId, event) -> {
+                if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
+                    String q = toTrans.getText().toString();
+                    if (!TextUtils.isEmpty(q)) {
+                        runActivePanelQuery(q);
+                    }
+                    ViewUtil.hideInputMethod(toTrans);
+                    return true;
+                }
+                return false;
+            });
+        }
+        if (transCopyBtn != null) {
+            transCopyBtn.setOnClickListener(v -> {
+                String res = transResult != null ? transResult.getText().toString().trim() : "";
+                if (TextUtils.isEmpty(res) || res.startsWith("正在翻译") || res.startsWith("正在检索")) {
+                    ToastUtil.show("暂无可复制内容");
+                    return;
+                }
+                String label = mIsCnDictMode ? "词典释义" : "翻译结果";
+                String method = mIsCnDictMode ? "离线词典" : "智能翻译";
+                TextVaultManager vault = TextVaultManager.getInstance(getApplicationContext());
+                vault.addEntry("", label, res, method);
+                vault.markSelfClipboardWrite(res);
+                ClipboardUtils.setText(getApplicationContext(), res);
+                ToastUtil.show("已复制" + (mIsCnDictMode ? "释义" : "译文") + "并存入历史");
+            });
+        }
+        if (transBackBtn != null) {
+            transBackBtn.setOnClickListener(v -> onBackPressed());
+        }
+    }
+
+    private void showTranslateTargetDropdown(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        String[] modes = SmartTranslator.ALL_TARGET_MODES;
+        String[] labels = SmartTranslator.ALL_TARGET_MENU_LABELS;
+        for (int i = 0; i < modes.length; i++) {
+            boolean active = modes[i].equals(mTransTargetMode);
+            menu.getMenu().add(Menu.NONE, i, i, (active ? "✓ " : "   ") + labels[i]);
+        }
+        menu.setOnMenuItemClickListener(item -> {
+            int idx = item.getItemId();
+            if (idx >= 0 && idx < modes.length) {
+                mTransTargetMode = modes[idx];
+                SPHelper.save(SP_KEY_TRANS_TARGET_MODE, mTransTargetMode);
+                if (transLangToggle != null) {
+                    transLangToggle.setText(SmartTranslator.getTargetPillLabel(mTransTargetMode));
+                }
+                if (toTrans != null && !TextUtils.isEmpty(toTrans.getText())) {
+                    translate(toTrans.getText().toString());
+                }
+                return true;
+            }
+            return false;
+        });
+        menu.show();
+    }
+
+    private void openUnifiedLookupPanel(boolean cnDictMode, String text) {
+        ensureTransPanelInflated();
+        mIsCnDictMode = cnDictMode;
+        if (bigBangLayoutWrapper != null) {
+            bigBangLayoutWrapper.setVisibility(View.GONE);
+        }
+        if (transRl != null) {
+            transRl.setVisibility(View.VISIBLE);
+        }
+
+        // Update tab visuals
+        if (tabTranslate != null && tabCnDict != null) {
+            tabTranslate.setBackgroundColor(cnDictMode ? Color.TRANSPARENT : Color.parseColor("#FF00897B"));
+            tabTranslate.setTextColor(cnDictMode ? Color.parseColor("#CCFFFFFF") : Color.WHITE);
+            tabCnDict.setBackgroundColor(cnDictMode ? Color.parseColor("#FF00897B") : Color.TRANSPARENT);
+            tabCnDict.setTextColor(cnDictMode ? Color.WHITE : Color.parseColor("#CCFFFFFF"));
         }
         if (transLangToggle != null) {
-            transLangToggle.setText(label);
+            transLangToggle.setVisibility(cnDictMode ? View.GONE : View.VISIBLE);
+            transLangToggle.setText(SmartTranslator.getTargetPillLabel(mTransTargetMode));
         }
-        if (toTrans != null && !TextUtils.isEmpty(toTrans.getText())) {
-            translate(toTrans.getText().toString());
+        if (transTitleTv != null) {
+            transTitleTv.setText(cnDictMode ? "新华字典 · 词典 · 成语（离线带拼音）" : "离线词典 + 智能翻译");
         }
+        if (toTrans != null) {
+            toTrans.setHint(cnDictMode
+                    ? "输入汉字、词语、成语、首字母(如 hldj) 或整句注音"
+                    : "输入或修改待翻译文字");
+        }
+        if (transCopyBtn != null) {
+            transCopyBtn.setText(cnDictMode ? "复制释义" : "复制译文");
+        }
+        if (transBackBtn != null) {
+            boolean standaloneEmpty = mDirectToolMode && TextUtils.isEmpty(originString);
+            transBackBtn.setText(standaloneEmpty ? "关闭" : "返回分词");
+        }
+
+        String safeText = text == null ? "" : text;
+        if (toTrans != null) {
+            toTrans.setText(safeText);
+            toTrans.setSelection(safeText.length());
+        }
+        if (TextUtils.isEmpty(safeText.trim())) {
+            if (transEngineBadge != null) {
+                transEngineBadge.setText(cnDictMode
+                        ? "离线库：新华字典 1.6万字 · 汉语词典 26.4万词 · 成语 3.1万条（全带标准拼音）"
+                        : "引擎：离线 ECDICT 全量词典 + 多路免费神经翻译（点右侧下拉切语种）");
+            }
+            if (transResult != null) {
+                transResult.setText(cnDictMode
+                        ? "请输入任意汉字、词语、成语、成语拼音首字母（如 hldj）或整段中文，点右上角图标或回车立即离线查询。\n\n示例：\n• 单字：龘 / 饕 / 行（查拼音、部首、笔画、繁体、释义、组词）\n• 词语：韬光养晦 / 银行（查多音字拼音、现代汉语释义）\n• 成语：画龙点睛 或 hldj（查拼音、释义、出处、例句）\n• 整句：自动全句注音 + 提取句中成语词语释义"
+                        : "请输入待翻译文本，支持中英自动互译及 10 种目标语言下拉直选。");
+            }
+            return;
+        }
+        runActivePanelQuery(safeText);
+    }
+
+    private void runActivePanelQuery(String text) {
+        if (mIsCnDictMode) {
+            lookupChineseDictionary(text);
+        } else {
+            translate(text);
+        }
+    }
+
+    private void lookupChineseDictionary(String text) {
+        if (TextUtils.isEmpty(text)) {
+            if (transResult != null) transResult.setText("");
+            return;
+        }
+        if (transResult != null) {
+            transResult.setText("正在检索本地离线新华字典 / 现代汉语词典 / 成语大词典…");
+        }
+        if (transEngineBadge != null) {
+            transEngineBadge.setText("引擎：全离线中文词典（带标准声调拼音，0流量）");
+        }
+        final int seq = ++mTransSeq;
+        OfflineChineseDictionary.lookupAsync(this, text, result -> {
+            if (isFinishing() || isDestroyed() || seq != mTransSeq) return;
+            if (transResult != null && result != null) {
+                transResult.setText(result.formattedText);
+            }
+            if (transEngineBadge != null && result != null && !TextUtils.isEmpty(result.badge)) {
+                transEngineBadge.setText("引擎：" + result.badge);
+            }
+        });
     }
 
     private void translate(String text) {
         if (TextUtils.isEmpty(text)) {
-            transResult.setText("");
+            if (transResult != null) transResult.setText("");
             return;
         }
-        bigBangLayoutWrapper.setVisibility(View.GONE);
-        transRl.setVisibility(View.VISIBLE);
-        toTrans.setText(text);
-        toTrans.setSelection(text.length());
-        transResult.setText("正在翻译（离线词典 + 微软 Bing LLM 翻译）…");
+        if (bigBangLayoutWrapper != null) bigBangLayoutWrapper.setVisibility(View.GONE);
+        if (transRl != null) transRl.setVisibility(View.VISIBLE);
+        if (toTrans != null && !TextUtils.equals(toTrans.getText().toString(), text)) {
+            toTrans.setText(text);
+            toTrans.setSelection(text.length());
+        }
+        if (transResult != null) {
+            transResult.setText("正在翻译（离线词典 + 微软 Bing LLM 翻译）…");
+        }
         if (transEngineBadge != null) {
             transEngineBadge.setText("引擎：离线 ECDICT 全量词典 + 多路免费神经翻译");
         }
@@ -602,6 +811,10 @@ public class BigBangActivity extends BaseActivity {
 
     @Override
     public void onBackPressed() {
+        if (mDirectToolMode && TextUtils.isEmpty(originString)) {
+            finish();
+            return;
+        }
         if (bigBangLayoutWrapper != null && bigBangLayoutWrapper.getVisibility() == View.GONE) {
             boolean stickSharebar = SPHelper.getBoolean(ConstantUtil.IS_STICK_SHAREBAR, false);
             if (mAppsRecyclerViewLL != null)
@@ -609,6 +822,9 @@ public class BigBangActivity extends BaseActivity {
             bigBangLayoutWrapper.setVisibility(View.VISIBLE);
             if (transRl != null) {
                 transRl.setVisibility(View.GONE);
+            }
+            if (netWordSegments == null && !TextUtils.isEmpty(originString)) {
+                bigBangLayoutWrapper.onSwitchType(SPHelper.getBoolean(ConstantUtil.DEFAULT_LOCAL, false));
             }
         } else {
             super.onBackPressed();

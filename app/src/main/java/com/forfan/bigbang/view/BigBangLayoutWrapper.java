@@ -105,6 +105,20 @@ public class BigBangLayoutWrapper extends FrameLayout  {
             }
 
             @Override
+            public void onDict(String text) {
+                if (mActionListener != null) {
+                    mActionListener.onDict(text);
+                }
+            }
+
+            @Override
+            public void onSearchLongClick(android.view.View anchor, String text) {
+                if (mActionListener != null) {
+                    mActionListener.onSearchLongClick(anchor, text);
+                }
+            }
+
+            @Override
             public void onDrag() {
                 if (mActionListener!=null){
                     mActionListener.onDrag();
@@ -136,6 +150,16 @@ public class BigBangLayoutWrapper extends FrameLayout  {
             @Override
             public void onTrans() {
                 mBigBangLayout.onTrans();
+            }
+
+            @Override
+            public void onDict() {
+                mBigBangLayout.onDict();
+            }
+
+            @Override
+            public void onSearchLongClick(android.view.View anchor) {
+                mBigBangLayout.onSearchLongClick(anchor);
             }
         });
         mBottom.setActionListener(new BigBangBottom.ActionListener() {
@@ -295,6 +319,10 @@ public class BigBangLayoutWrapper extends FrameLayout  {
         void onCopy(String text);
 
         void onTrans(String text);
+
+        default void onDict(String text) {}
+
+        default void onSearchLongClick(android.view.View anchor, String text) {}
 
         void onDrag();
 

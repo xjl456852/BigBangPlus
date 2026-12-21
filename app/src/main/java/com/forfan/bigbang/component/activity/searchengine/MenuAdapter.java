@@ -82,9 +82,13 @@ public class MenuAdapter extends RecyclerView.Adapter<MenuAdapter.DefaultViewHol
         }
 
         public void setData(SearchEngine searchEngine, int position) {
-            this.tvTitle.setText(searchEngine.title);
+            boolean selected = SPHelper.getInt(ConstantUtil.BROWSER_SELECTION, 0) == position;
+            this.tvTitle.setText(selected ? ("✓ " + searchEngine.title + "（当前默认）") : searchEngine.title);
+            this.tvTitle.setTextColor(selected ? android.graphics.Color.parseColor("#00796B")
+                    : android.graphics.Color.parseColor("#1E293B"));
+            this.tvTitle.getPaint().setFakeBoldText(selected);
             this.tvUrl.setText(searchEngine.url);
-            if (SPHelper.getInt(ConstantUtil.BROWSER_SELECTION, 0) == position) {
+            if (selected) {
                 backGround.setBackgroundResource(R.drawable.borders);
             } else {
                 backGround.setBackgroundResource(R.drawable.transpate);

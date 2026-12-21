@@ -15,7 +15,9 @@ import android.widget.TextView;
 
 import com.forfan.bigbang.BuildConfig;
 import com.forfan.bigbang.baseCard.AbsCard;
+import com.forfan.bigbang.component.activity.BigBangActivity;
 import com.forfan.bigbang.component.activity.DonateActivity;
+import com.forfan.bigbang.component.activity.searchengine.SearchEngineActivity;
 import com.forfan.bigbang.component.activity.vault.ClipboardSettingsDialog;
 import com.forfan.bigbang.component.activity.vault.TextVaultActivity;
 import com.forfan.bigbang.shizuku.ShizukuBridge;
@@ -81,7 +83,7 @@ public class AntiBlockCollectorCard extends AbsCard {
                 : (ShizukuBridge.isShizukuOnlyGranted() ? "Shizuku 已就绪" : "支持 Root / Shizuku");
         TextView desc = new TextView(context);
         desc.setText("内置 PaddleOCR " + BuildConfig.OCR_MODEL_TIER
-                + "（50语言）+ Jieba 35万词离线分词 · 支持侧边条穿透支付宝/支付页、反剪贴板劫持盾与全系统多媒体历史。\n"
+                + " + Jieba 35万词 + 离线中文字典/词典/成语（31万词条带拼音）+ 多路免费智能翻译。\n"
                 + "作者：解江磊  |  " + privStatus + "  |  历史 " + count + " 条");
         desc.setTextColor(Color.parseColor("#DDE8FF"));
         desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
@@ -150,6 +152,31 @@ public class AntiBlockCollectorCard extends AbsCard {
         btnRow2.addView(btnClipSettings);
         btnRow2.addView(btnDonate);
         container.addView(btnRow2);
+
+        LinearLayout btnRow3 = new LinearLayout(context);
+        btnRow3.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams row3Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        row3Lp.topMargin = dp(8);
+        btnRow3.setLayoutParams(row3Lp);
+
+        Button btnOfflineDict = makeBtn(context, "📖 离线字典/成语/翻译", "#00897B", false);
+        btnOfflineDict.setOnClickListener(v -> {
+            Intent intent = new Intent(context, BigBangActivity.class);
+            intent.putExtra(BigBangActivity.EXTRA_OPEN_DICT_DIRECT, true);
+            intent.putExtra(BigBangActivity.EXTRA_FROM_VAULT, true);
+            context.startActivity(intent);
+        });
+
+        Button btnSearchEngine = makeBtn(context, "🔍 搜索引擎管理", "#1565C0", true);
+        btnSearchEngine.setOnClickListener(v -> {
+            Intent intent = new Intent(context, SearchEngineActivity.class);
+            context.startActivity(intent);
+        });
+
+        btnRow3.addView(btnOfflineDict);
+        btnRow3.addView(btnSearchEngine);
+        container.addView(btnRow3);
     }
 
     private void openOverlaySettings(Context context) {

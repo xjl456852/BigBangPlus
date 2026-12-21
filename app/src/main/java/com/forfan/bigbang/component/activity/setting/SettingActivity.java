@@ -1,16 +1,23 @@
 package com.forfan.bigbang.component.activity.setting;
 
 import android.Manifest;
+import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewStub;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import androidx.appcompat.widget.Toolbar;
 import androidx.core.app.ActivityCompat;
@@ -20,6 +27,8 @@ import androidx.fragment.app.FragmentPagerAdapter;
 import androidx.viewpager.widget.ViewPager;
 
 import com.forfan.bigbang.R;
+import com.forfan.bigbang.component.activity.BigBangActivity;
+import com.forfan.bigbang.component.activity.vault.TextVaultActivity;
 import com.forfan.bigbang.component.base.BaseActivity;
 import com.forfan.bigbang.component.service.BigBangMonitorService;
 import com.forfan.bigbang.shizuku.ShizukuBridge;
@@ -170,7 +179,56 @@ public class SettingActivity extends BaseActivity {
         toolbar = findViewById(R.id.toolbar);
         setSupportActionBar(toolbar);
         if (getSupportActionBar() != null) {
-            getSupportActionBar().setTitle(R.string.app_name);
+            getSupportActionBar().setTitle("万能分词 · 设置中心");
+        }
+        if (toolbar != null) {
+            LinearLayout actions = new LinearLayout(this);
+            actions.setOrientation(LinearLayout.HORIZONTAL);
+            actions.setGravity(Gravity.CENTER_VERTICAL);
+            int padH = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 10, getResources().getDisplayMetrics());
+            int padV = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 5, getResources().getDisplayMetrics());
+            int rad = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 14, getResources().getDisplayMetrics());
+            int gap = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 6, getResources().getDisplayMetrics());
+
+            TextView dictBtn = new TextView(this);
+            dictBtn.setText("📖 词典");
+            dictBtn.setTextColor(Color.WHITE);
+            dictBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
+            dictBtn.getPaint().setFakeBoldText(true);
+            dictBtn.setPadding(padH, padV, padH, padV);
+            GradientDrawable dictBg = new GradientDrawable();
+            dictBg.setColor(Color.parseColor("#33FFFFFF"));
+            dictBg.setCornerRadius(rad);
+            dictBtn.setBackground(dictBg);
+            dictBtn.setOnClickListener(v -> {
+                Intent i = new Intent(this, BigBangActivity.class);
+                i.putExtra(BigBangActivity.EXTRA_OPEN_DICT_DIRECT, true);
+                i.putExtra(BigBangActivity.EXTRA_FROM_VAULT, true);
+                startActivity(i);
+            });
+            LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dLp.rightMargin = gap;
+            actions.addView(dictBtn, dLp);
+
+            TextView histBtn = new TextView(this);
+            histBtn.setText("📜 历史");
+            histBtn.setTextColor(Color.WHITE);
+            histBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
+            histBtn.getPaint().setFakeBoldText(true);
+            histBtn.setPadding(padH, padV, padH, padV);
+            GradientDrawable histBg = new GradientDrawable();
+            histBg.setColor(Color.parseColor("#44FFFFFF"));
+            histBg.setCornerRadius(rad);
+            histBtn.setBackground(histBg);
+            histBtn.setOnClickListener(v -> startActivity(new Intent(this, TextVaultActivity.class)));
+            actions.addView(histBtn);
+
+            Toolbar.LayoutParams lp = new Toolbar.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.END | Gravity.CENTER_VERTICAL);
+            lp.rightMargin = padH;
+            toolbar.addView(actions, lp);
         }
     }
 

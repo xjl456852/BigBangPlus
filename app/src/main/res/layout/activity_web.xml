@@ -2,59 +2,67 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/frame_layout"
-    android:background="@color/white"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:background="@color/white"
     android:orientation="vertical">
 
     <RelativeLayout
         android:layout_width="match_parent"
-        android:layout_height="@dimen/tab_indicator_long_width"
-        android:background="#dddddd">
+        android:layout_height="48dp"
+        android:background="#F1F5F9"
+        android:paddingLeft="4dp"
+        android:paddingRight="4dp">
 
         <ImageView
-            android:src="@mipmap/ic_close"
             android:id="@+id/finish"
-            android:layout_width="@dimen/tab_indicator_long_width"
-            android:layout_height="@dimen/tab_indicator_long_width"
-            android:padding="@dimen/ic_close_width"/>
-
-        <androidx.appcompat.widget.AppCompatSpinner
-            android:id="@+id/title"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_centerHorizontal="true"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
             android:layout_centerVertical="true"
-            android:textColor="@color/secondary_text"
-            android:textSize="@dimen/text_size_normal"
-            style="@style/spinnerBrowserStyle"
-            app:theme="@style/BrowserMonthDropTheme"
-            android:layout_gravity="center|center_horizontal"
-            android:text="@string/ocr_picture" />
+            android:padding="@dimen/ic_close_width"
+            android:src="@mipmap/ic_close" />
+
+        <androidx.appcompat.widget.AppCompatTextView
+            android:id="@+id/engine_picker_btn"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_centerInParent="true"
+            android:background="#E2E8F0"
+            android:gravity="center"
+            android:paddingLeft="14dp"
+            android:paddingRight="14dp"
+            android:singleLine="true"
+            android:text="🔍 百度 ▾"
+            android:textColor="#0F172A"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
         <androidx.appcompat.widget.AppCompatTextView
             android:id="@+id/title_"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_centerHorizontal="true"
-            android:layout_centerVertical="true"
-            android:visibility="gone"
+            android:layout_centerInParent="true"
+            android:text="@string/search_"
             android:textColor="@color/secondary_text"
             android:textSize="@dimen/text_size_normal"
-            android:text="@string/search_" />
+            android:visibility="gone" />
+
         <ImageView
             android:id="@+id/open_chrome"
-            android:layout_width="@dimen/tab_indicator_long_width"
-            android:layout_height="@dimen/tab_indicator_long_width"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
             android:layout_alignParentRight="true"
+            android:layout_centerVertical="true"
             android:padding="@dimen/ic_bowser_width"
             android:scaleType="centerInside"
-            android:src="@mipmap/ic_browser"/>
+            android:src="@mipmap/ic_browser" />
     </RelativeLayout>
 
     <View
         android:layout_width="match_parent"
         android:layout_height="1dp"
-        android:background="@color/text_color_grey"/>
+        android:background="#CBD5E1" />
+
     <androidx.core.widget.ContentLoadingProgressBar
         android:id="@+id/progress"
         android:layout_width="match_parent"
@@ -65,9 +73,6 @@
         android:id="@+id/content_view"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:orientation="vertical">
-
-
-    </LinearLayout>
+        android:orientation="vertical" />
 
 </LinearLayout>

@@ -41,9 +41,45 @@ public final class SmartTranslator {
 
     public static final String TARGET_AUTO = "auto";
     public static final String TARGET_ZH = "zh";
+    public static final String TARGET_ZH_TW = "zh-TW";
     public static final String TARGET_EN = "en";
     public static final String TARGET_JA = "ja";
     public static final String TARGET_KO = "ko";
+    public static final String TARGET_FR = "fr";
+    public static final String TARGET_DE = "de";
+    public static final String TARGET_RU = "ru";
+    public static final String TARGET_ES = "es";
+
+    public static final String[] ALL_TARGET_MODES = {
+            TARGET_AUTO, TARGET_ZH, TARGET_EN, TARGET_JA, TARGET_KO,
+            TARGET_FR, TARGET_DE, TARGET_RU, TARGET_ES, TARGET_ZH_TW
+    };
+
+    public static final String[] ALL_TARGET_MENU_LABELS = {
+            "自动互译（中 ↔ 英）",
+            "译为 简体中文",
+            "译为 英语 (English)",
+            "译为 日语 (日本語)",
+            "译为 韩语 (한국어)",
+            "译为 法语 (Français)",
+            "译为 德语 (Deutsch)",
+            "译为 俄语 (Русский)",
+            "译为 西班牙语 (Español)",
+            "译为 繁体中文（繁體）"
+    };
+
+    public static String getTargetPillLabel(String mode) {
+        if (TARGET_ZH.equals(mode)) return "→ 简体中文 ▾";
+        if (TARGET_ZH_TW.equals(mode)) return "→ 繁体中文 ▾";
+        if (TARGET_EN.equals(mode)) return "→ 英语 ▾";
+        if (TARGET_JA.equals(mode)) return "→ 日语 ▾";
+        if (TARGET_KO.equals(mode)) return "→ 韩语 ▾";
+        if (TARGET_FR.equals(mode)) return "→ 法语 ▾";
+        if (TARGET_DE.equals(mode)) return "→ 德语 ▾";
+        if (TARGET_RU.equals(mode)) return "→ 俄语 ▾";
+        if (TARGET_ES.equals(mode)) return "→ 西班牙语 ▾";
+        return "自动中英 ▾";
+    }
 
     private static final String UA =
             "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
@@ -221,9 +257,14 @@ public final class SmartTranslator {
 
     private static String resolveTargetLang(String text, String mode) {
         if (TARGET_ZH.equals(mode)) return TARGET_ZH;
+        if (TARGET_ZH_TW.equals(mode)) return TARGET_ZH_TW;
         if (TARGET_EN.equals(mode)) return TARGET_EN;
         if (TARGET_JA.equals(mode)) return TARGET_JA;
         if (TARGET_KO.equals(mode)) return TARGET_KO;
+        if (TARGET_FR.equals(mode)) return TARGET_FR;
+        if (TARGET_DE.equals(mode)) return TARGET_DE;
+        if (TARGET_RU.equals(mode)) return TARGET_RU;
+        if (TARGET_ES.equals(mode)) return TARGET_ES;
         return isMostlyChinese(text) ? TARGET_EN : TARGET_ZH;
     }
 
@@ -234,6 +275,11 @@ public final class SmartTranslator {
         if (TARGET_EN.equals(target)) bingTo = "en";
         else if (TARGET_JA.equals(target)) bingTo = "ja";
         else if (TARGET_KO.equals(target)) bingTo = "ko";
+        else if (TARGET_FR.equals(target)) bingTo = "fr";
+        else if (TARGET_DE.equals(target)) bingTo = "de";
+        else if (TARGET_RU.equals(target)) bingTo = "ru";
+        else if (TARGET_ES.equals(target)) bingTo = "es";
+        else if (TARGET_ZH_TW.equals(target)) bingTo = "zh-Hant";
         else bingTo = "zh-Hans";
 
         for (int attempt = 0; attempt < 2; attempt++) {
@@ -373,6 +419,11 @@ public final class SmartTranslator {
             if (TARGET_EN.equals(target)) tl = "en";
             else if (TARGET_JA.equals(target)) tl = "ja";
             else if (TARGET_KO.equals(target)) tl = "ko";
+            else if (TARGET_FR.equals(target)) tl = "fr";
+            else if (TARGET_DE.equals(target)) tl = "de";
+            else if (TARGET_RU.equals(target)) tl = "ru";
+            else if (TARGET_ES.equals(target)) tl = "es";
+            else if (TARGET_ZH_TW.equals(target)) tl = "zh-TW";
             else tl = "zh-CN";
 
             String urlStr = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl="
@@ -416,6 +467,11 @@ public final class SmartTranslator {
             if (TARGET_EN.equals(target)) to = "en";
             else if (TARGET_JA.equals(target)) to = "ja";
             else if (TARGET_KO.equals(target)) to = "ko";
+            else if (TARGET_FR.equals(target)) to = "fr";
+            else if (TARGET_DE.equals(target)) to = "de";
+            else if (TARGET_RU.equals(target)) to = "ru";
+            else if (TARGET_ES.equals(target)) to = "es";
+            else if (TARGET_ZH_TW.equals(target)) to = "zh-TW";
             else to = "zh-CN";
             if (from.equals(to)) from = TARGET_EN.equals(to) ? "zh-CN" : "en";
 
