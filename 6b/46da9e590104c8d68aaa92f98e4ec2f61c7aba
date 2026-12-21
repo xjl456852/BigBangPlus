@@ -1,0 +1,32 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/aidl/android/content/IOnPrimaryClipChangedListener.aidl
+  h_7377e0f7ae09dc 1-5
+app/src/main/java/com/forfan/bigbang/component/activity/vault/ClipboardSettingsDialog.java
+  h_7377e0f7ae09dc 22,49,51-58,209,212-213,247-248
+app/src/main/java/com/forfan/bigbang/component/activity/vault/TextVaultActivity.java
+  h_7377e0f7ae09dc 49,167
+app/src/main/java/com/forfan/bigbang/component/service/BigBangMonitorService.java
+  h_7377e0f7ae09dc 51,492,629,637-640,736-737,914-918,1030-1037,1109,1122-1137
+app/src/main/java/com/forfan/bigbang/shizuku/ClipboardWatcherMain.java
+  h_7377e0f7ae09dc 1-302
+app/src/main/java/com/forfan/bigbang/shizuku/PrivilegedClipboardMonitor.java
+  h_7377e0f7ae09dc 1-421
+app/src/main/java/com/forfan/bigbang/shizuku/ShizukuBridge.java
+  h_7377e0f7ae09dc 160-163,172-178,403-404,463-464
+app/src/main/java/com/forfan/bigbang/vault/TextVaultManager.java
+  h_7377e0f7ae09dc 793-797,803-899
+app/src/main/res/xml/accessibility.xml
+  h_7377e0f7ae09dc 4
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6b46da9e590104c8d68aaa92f98e4ec2f61c7aba",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
