@@ -48,6 +48,7 @@ import com.forfan.bigbang.component.service.BigBangMonitorService;
 import com.forfan.bigbang.ocr.OfflineOcrEngine;
 import com.forfan.bigbang.shizuku.ShizukuBridge;
 import com.forfan.bigbang.util.ArcTipViewController;
+import com.forfan.bigbang.util.ConstantUtil;
 import com.forfan.bigbang.util.ToastUtil;
 import com.forfan.bigbang.util.XposedEnableUtil;
 import com.forfan.bigbang.vault.TextVaultManager;
@@ -75,6 +76,8 @@ import rikka.shizuku.Shizuku;
 public class TextVaultActivity extends BaseActivity {
 
     public static final String EXTRA_LAUNCH_COLLECTOR_ONLY = "launch_collector_only";
+    public static final String EXTRA_RETURN_TARGET_PKG = "return_target_pkg";
+    public static final String EXTRA_FROM_FLOAT_BALL = "from_float_ball";
 
     private LinearLayout mCrashBanner;
     private EditText mEtSearch;
@@ -86,6 +89,7 @@ public class TextVaultActivity extends BaseActivity {
 
     private String mCurrentCategory = TextVaultManager.CAT_ALL;
     private String mCurrentQuery = "";
+    private String mReturnTargetPkg = "";
 
     private final Shizuku.OnRequestPermissionResultListener mShizukuPermListener =
             (requestCode, grantResult) -> {
@@ -113,11 +117,29 @@ public class TextVaultActivity extends BaseActivity {
             finish();
             return;
         }
+        captureReturnTargetFromIntent(getIntent());
         try {
             Shizuku.addRequestPermissionResultListener(mShizukuPermListener);
         } catch (Throwable ignored) {
         }
         buildLayout();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        captureReturnTargetFromIntent(intent);
+    }
+
+    private void captureReturnTargetFromIntent(Intent intent) {
+        String pkg = intent != null ? intent.getStringExtra(EXTRA_RETURN_TARGET_PKG) : null;
+        if (TextUtils.isEmpty(pkg) || getPackageName().equals(pkg)) {
+            pkg = BigBangMonitorService.getLastForegroundPackage();
+        }
+        if (!TextUtils.isEmpty(pkg) && !getPackageName().equals(pkg)) {
+            mReturnTargetPkg = pkg;
+        }
     }
 
     @Override
@@ -883,21 +905,24 @@ public class TextVaultActivity extends BaseActivity {
         actionRow.setLayoutParams(actLp);
 
         if (entry.isImage()) {
-            actionRow.addView(makeCardChip("图片OCR", "#8E24AA", false, v -> runImageOcr(entry)));
-            actionRow.addView(makeCardChip("复制图", "#00897B", false, v -> copyMediaEntry(entry)));
-            actionRow.addView(makeCardChip("存相册", "#1E88E5", false, v -> saveImageToGallery(entry)));
-            actionRow.addView(makeCardChip(entry.pinned ? "取消顶" : "置顶", "#D97706", false, v -> togglePinEntry(entry)));
+            actionRow.addView(makeCardChip("粘贴", "#00ACC1", false, v -> pasteBackToPreviousApp(entry)));
+            actionRow.addView(makeCardChip("OCR", "#8E24AA", false, v -> runImageOcr(entry)));
+            actionRow.addView(makeCardChip("复制", "#00897B", false, v -> copyMediaEntry(entry)));
+            actionRow.addView(makeCardChip("相册", "#1E88E5", false, v -> saveImageToGallery(entry)));
+            actionRow.addView(makeCardChip(entry.pinned ? "取顶" : "置顶", "#D97706", false, v -> togglePinEntry(entry)));
             actionRow.addView(makeCardChip("删", "#E53935", true, v -> deleteEntryAndRefresh(entry)));
         } else if (entry.isFile()) {
-            actionRow.addView(makeCardChip("复制文件", "#00897B", false, v -> copyMediaEntry(entry)));
-            actionRow.addView(makeCardChip("分享文件", "#1E88E5", false, v -> shareMediaEntry(entry)));
-            actionRow.addView(makeCardChip(entry.pinned ? "取消顶" : "置顶", "#D97706", false, v -> togglePinEntry(entry)));
+            actionRow.addView(makeCardChip("粘贴", "#00ACC1", false, v -> pasteBackToPreviousApp(entry)));
+            actionRow.addView(makeCardChip("复制", "#00897B", false, v -> copyMediaEntry(entry)));
+            actionRow.addView(makeCardChip("分享", "#1E88E5", false, v -> shareMediaEntry(entry)));
+            actionRow.addView(makeCardChip(entry.pinned ? "取顶" : "置顶", "#D97706", false, v -> togglePinEntry(entry)));
             actionRow.addView(makeCardChip("删", "#E53935", true, v -> deleteEntryAndRefresh(entry)));
         } else {
+            actionRow.addView(makeCardChip("粘贴", "#00ACC1", false, v -> pasteBackToPreviousApp(entry)));
             actionRow.addView(makeCardChip("分词", "#1E88E5", false, v -> openInBigBang(entry.text)));
             actionRow.addView(makeCardChip("复制", "#00897B", false, v -> copyToClipboard(entry.text)));
             actionRow.addView(makeCardChip("编辑", "#546E7A", false, v -> showEntryDetailDialog(entry)));
-            actionRow.addView(makeCardChip(entry.pinned ? "取消顶" : "置顶", "#D97706", false, v -> togglePinEntry(entry)));
+            actionRow.addView(makeCardChip(entry.pinned ? "取顶" : "置顶", "#D97706", false, v -> togglePinEntry(entry)));
             actionRow.addView(makeCardChip("删", "#E53935", true, v -> deleteEntryAndRefresh(entry)));
         }
         card.addView(actionRow);
@@ -911,20 +936,93 @@ public class TextVaultActivity extends BaseActivity {
         btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         btn.setAllCaps(false);
         btn.setSingleLine(true);
-        btn.setPadding(dp(4), 0, dp(4), 0);
+        btn.setPadding(dp(2), 0, dp(2), 0);
         btn.setMinHeight(0);
         btn.setMinimumHeight(0);
+        btn.setMinWidth(0);
+        btn.setMinimumWidth(0);
         GradientDrawable d = new GradientDrawable();
         d.setColor(Color.parseColor(colorHex));
         d.setCornerRadius(dp(7));
         btn.setBackground(d);
         boolean compact = text.length() <= 1;
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                compact ? dp(36) : 0, dp(32), compact ? 0f : 1f);
-        lp.rightMargin = isLast ? 0 : dp(5);
+                compact ? dp(32) : 0, dp(32), compact ? 0f : 1f);
+        lp.rightMargin = isLast ? 0 : dp(4);
         btn.setLayoutParams(lp);
         btn.setOnClickListener(listener);
         return btn;
+    }
+
+    /**
+     * Copies the selected entry to clipboard while TextVaultActivity holds focus, instantly yields back
+     * to the previous foreground app (even non-EditText screens like Dialer!), and triggers the
+     * foreground-settled universal paste cascade.
+     */
+    private void pasteBackToPreviousApp(final TextVaultManager.VaultEntry entry) {
+        if (entry == null) return;
+        final TextVaultManager vault = TextVaultManager.getInstance(this);
+        if (entry.isImage() || entry.isFile()) {
+            boolean ok = vault.copyEntryToClipboard(this, entry);
+            if (!ok) {
+                ToastUtil.show("本地文件已丢失，无法粘贴");
+                return;
+            }
+        } else {
+            String text = entry.text;
+            if (TextUtils.isEmpty(text)) {
+                ToastUtil.show("内容为空");
+                return;
+            }
+            vault.markSelfClipboardWrite(text);
+            vault.armClipboardGuard(text, "");
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("WanNengFenCi", text));
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        String targetPkg = mReturnTargetPkg;
+        if (TextUtils.isEmpty(targetPkg) || getPackageName().equals(targetPkg)) {
+            targetPkg = BigBangMonitorService.getLastForegroundPackage();
+        }
+        if (getPackageName().equals(targetPkg)) {
+            targetPkg = "";
+        }
+
+        // Immediately return to the underlying app (never exposes SettingActivity underneath!)
+        moveTaskToBack(true);
+        overridePendingTransition(0, 0);
+
+        if (BigBangMonitorService.isServiceRunning()) {
+            Intent pasteIntent = new Intent(ConstantUtil.VAULT_PASTE_TO_INPUT_BROADCAST);
+            pasteIntent.setPackage(getPackageName());
+            pasteIntent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+            pasteIntent.putExtra(ConstantUtil.EXTRA_PASTE_WAIT_FOREGROUND, true);
+            if (entry.isImage() || entry.isFile()) {
+                pasteIntent.putExtra(ConstantUtil.EXTRA_PASTE_ENTRY_ID, entry.id);
+            } else {
+                pasteIntent.putExtra(ConstantUtil.EXTRA_PASTE_TEXT, entry.text);
+            }
+            if (!TextUtils.isEmpty(targetPkg)) {
+                pasteIntent.putExtra(ConstantUtil.EXTRA_VAULT_PKG, targetPkg);
+            }
+            getApplicationContext().sendBroadcast(pasteIntent);
+        } else if (ShizukuBridge.isPermissionGranted()) {
+            new Thread(() -> {
+                try {
+                    Thread.sleep(380);
+                    ShizukuBridge.runShellForText("input keyevent 279");
+                } catch (Throwable ignored) {
+                }
+                runOnUiThread(() -> ToastUtil.show("已触发粘贴并写入剪贴板"));
+            }, "BigBang-HistoryDirectPaste").start();
+        } else {
+            ToastUtil.show("已写入剪贴板并返回原界面，可直接粘贴");
+        }
     }
 
     private void togglePinEntry(TextVaultManager.VaultEntry entry) {

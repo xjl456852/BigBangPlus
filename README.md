@@ -7,7 +7,7 @@
 **新一代 100% 全离线 Android AI 识图、防复制深度取词、离线全量词典与智能分词引擎**  
 **Next-Generation 100% Offline Android AI OCR, Anti-Block Text Extraction, Offline Dictionaries & Smart Word-Segmentation Toolkit**
 
-[![Release](https://img.shields.io/badge/Release-v2.10.1-00897B?logo=github)](https://github.com/xjl456852/BigBangPlus/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v2.10.3-00897B?logo=github)](https://github.com/xjl456852/BigBangPlus/releases/latest)
 [![Android](https://img.shields.io/badge/Android-10%20--%2017%20(API%2029--37)-3DDC84?logo=android&logoColor=white)](https://github.com/xjl456852/BigBangPlus)
 [![16KB Page Size](https://img.shields.io/badge/16%20KB%20Page%20Size-Native%20Compliant-00BFA5)](#)
 [![OCR](https://img.shields.io/badge/Offline%20OCR-PaddleOCR%20PP--OCRv6__medium%20(50%20Langs)-283593)](#)
@@ -16,7 +16,7 @@
 [![Author](https://img.shields.io/badge/Author-%E8%A7%A3%E6%B1%9F%E7%A3%8A-1A237E)](https://github.com/xjl456852/BigBangPlus)
 
 <p>
-  <a href="https://github.com/xjl456852/BigBangPlus/releases/latest">⬇️ 下载最新 APK (v2.10.1)</a> •
+  <a href="https://github.com/xjl456852/BigBangPlus/releases/latest">⬇️ 下载最新 APK (v2.10.3)</a> •
   <a href="#-中文文档">中文文档</a> •
   <a href="#-english-documentation">English Docs</a> •
   <a href="#-架构与工作原理--architecture">核心架构</a> •
@@ -32,9 +32,9 @@
 
 ## ⬇️ 下载成品安装包 / Download APK
 
-👉 前往 **[GitHub Releases (v2.10.1)](https://github.com/xjl456852/BigBangPlus/releases/latest)** 直接下载单文件免配置安装包：
+👉 前往 **[GitHub Releases (v2.10.3)](https://github.com/xjl456852/BigBangPlus/releases/latest)** 直接下载单文件免配置安装包：
 
-- **安装包名**：`WanNengFenCi_v2.10.1_PPOCRv6_medium_arm64.apk`（`arm64-v8a`，单 APK 内置全部离线 OCR 模型 + Jieba 35 万词库 + 31 万条离线中文词典/成语/注音库 + 全量离线 ECDICT 英汉词典）
+- **安装包名**：`WanNengFenCi_v2.10.3_PPOCRv6_medium_arm64.apk`（`arm64-v8a`，单 APK 内置全部离线 OCR 模型 + Jieba 35 万词库 + 31 万条离线中文词典/成语/注音库 + 全量离线 ECDICT 英汉词典）
 - **独立包名**：`com.xjl.bigbangplus`（与原版 BigBang 完全独立，支持直接覆盖升级）
 - **Android 17 / 16 KB 内存页**：全部 4 个原生 `.so` 均通过 `zipalign -P 16` 严格校验，零兼容性警告
 
@@ -51,7 +51,7 @@
 
 ---
 
-### 🚀 核心亮点一览（至 `v2.10.1`）
+### 🚀 核心亮点一览（至 `v2.10.3`）
 
 | 模块 | 能力特性 | 技术细节 |
 | :--- | :--- | :--- |
@@ -62,7 +62,7 @@
 | **🔄 ColorOS 系统应用分身（USER 999）跨用户互通（v2.9）** | **微信分身双击直接弹出主用户完整历史并精准回填，零权限报错** | 检测到非主用户（如 `USER 999`）时自动进入**轻量中继模式**，不挂载冲突悬浮窗、避免 `OplusViewRootImpl` 报错，通过 `am broadcast --user 0 / --user 999` 与主用户 `USER 0` 实时共享同一份历史库与单次粘贴回执 |
 | **✂️ 全离线智能分词 + 空格/换行独立开关（v2.9）** | **毫秒级精准分词，跨行连续滑选不断档，默认保留原文空格** | 内置 **Jieba 35 万词库 + HMM 维特比算法** + URL/邮箱/日期/代码正则预保护；底栏与极速弹窗均提供**空格保留开关（默认开）**、回车分段开关与标点开关；分词顶栏新增 **`典`** 字快捷查词典按钮 |
 | **🛡️ 反剪贴板劫持盾（v2.1）** | 专克「后台自动替换剪贴板」的防复制加密软件 | 检测到防复制软件在后台用假文字覆盖剪贴板时，自动拦截假文本不污染历史，并在**切出该软件的瞬间自动恢复真实复制内容**回系统剪贴板 |
-| **📋 全系统多媒体剪贴板历史 + 全入口设置中心** | **文字 + 图片 + 文件**全自动收录保存，编辑再复制同步入库 | 分词复制、编辑复制、全局复制及外部 App 复制的文本/图片/PDF/文档（≤24MB）自动持久归档，支持 **📌置顶收藏**、即时搜索、一键图片离线 OCR、多格式导出（`.md`/`.txt`/`.json`）；历史页顶栏、功能抽屉与双击浮窗均直达 **⚙ 完整设置中心** 与 **📖 离线词典** |
+| **📋 全系统多媒体剪贴板历史 + 列表一键回贴（v2.10.3）** | **文字 + 图片 + 文件**全自动收录，历史卡片新增并列 **「粘贴」** 按钮直贴原界面 | 历史卡片提供 **`粘贴` · `分词` · `复制` · `编辑` · `置顶` · `删`** 快捷栏；点击 **`粘贴`** 自动写剪贴板、瞬切回原应用并等待焦点就绪后触发万能粘贴——**既支持常规输入框，也支持拨号盘等无输入框页面**；顶栏、功能抽屉与双击浮窗均直达 **⚙ 完整设置中心** 与 **📖 离线词典** |
 | **📂 应用缓存探测 & 指定目录另存为（v2.4）** | 专治没有「保存」按钮且文件管理器搜不到的缓存文件/图片 | 长按悬浮球「截屏」或在历史顶栏点 **`📂 缓存`** 进入：一键扫描当前前台 App 的 `Android/data` 与 Root `/data/data` 最近文件，按**文件头魔数**自动识别无后缀图片/PDF/Office/音视频并支持 **SAF 指定文件夹另存为** |
 | **🧠 全离线旗舰 OCR + 定格原图 0px 选框** | 50 种语言高精度识图，零 Toast 遮挡，智能滤除背景水印 | 内置 **PaddleOCR `PP-OCRv6_medium`**（34.5M 参数）+ **ONNX Runtime 1.24.3** + **OpenCV 4.12.0**；截屏前自动抑制自身提示避免挡字，支持 `流畅 768px` / `超清 1088px` 一键切换与上下自由拖动工具栏 |
 | **📜 无缝连续滚动采集** | **自然下滑、无需停顿**，后台双线程自动去重拼接 | 异步**生产者-消费者流水线**：支持「无障碍 + Shizuku」双通道 ~460ms 高速采样、`<1ms` 画面差异去重、84% 近似句智能去重与边缘残行修复 |
@@ -136,7 +136,7 @@ export ANDROID_HOME=~/Android/Sdk
 
 **BigBangPlus (万能分词)** is a completely modernized, independent, **offline-first** Android text-extraction, AI OCR, offline dictionary, and smart word-segmentation toolkit authored by **Xie Jianglei (解江磊)**. Built for modern **Android 10–17** devices (including strict **16 KB ELF page-size** kernels), it solves the toughest mobile text-copying barriers — including anti-copy enterprise apps, obfuscated Accessibility trees (such as WeChat 8.0.52+ & Alipay), dual-app sandboxes (`USER 999`), and clipboard-hijacking apps.
 
-### Key Highlights (`v2.10.1`)
+### Key Highlights (`v2.10.3`)
 
 - **Complete Offline Chinese Dictionaries with Tone-Marked Pinyin (`v2.10`)**: Pure Android SQLite (zero extra `.so`, 100% 16 KB safe) bundling **Xinhua Character Dictionary (26.7k Hanzi)**, **Modern Chinese Word Dictionary (264k words)**, **Chinese Idiom Dictionary (30.9k idioms with derivations, examples & initial-letter reverse lookup like `hldj`)**, plus **152.8k polyphone phrase entries** for full-sentence Pinyin annotation — `<1ms` lookup with zero network.
 - **10-Language Translation Dropdown + Offline ECDICT (`v2.5–v2.10`)**: Direct `PopupMenu` target selector (`Auto CN↔EN / Simplified CN / English / Japanese / Korean / French / German / Russian / Spanish / Traditional CN`) with a dual-tab Translate & Chinese Dictionary panel, instant offline **ECDICT** English-Chinese lookup, and keyless multi-route online failover (**Bing LLM → Google GTX → MyMemory → Youdao**).

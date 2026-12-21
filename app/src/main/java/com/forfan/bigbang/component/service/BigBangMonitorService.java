@@ -1273,6 +1273,52 @@ public class BigBangMonitorService extends AccessibilityService {
                 }
             }
         }
+        // Pass 3: non-standard pasteable nodes (e.g. Dialer digits bar where isEditable=false to hide IME,
+        // or custom views exposing ACTION_PASTE / phone-number viewIds!)
+        for (AccessibilityNodeInfo root : roots) {
+            try {
+                CharSequence pkg = root.getPackageName();
+                String pkgStr = pkg == null ? "" : pkg.toString();
+                if (getPackageName().equals(pkgStr)) continue;
+                AccessibilityNodeInfo fallback = findFallbackPasteableNode(root, 0);
+                if (fallback != null) return fallback;
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findFallbackPasteableNode(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > 14) return null;
+        try {
+            if (node.isVisibleToUser() && node.isEnabled()) {
+                List<AccessibilityNodeInfo.AccessibilityAction> actions = node.getActionList();
+                if (actions != null) {
+                    for (AccessibilityNodeInfo.AccessibilityAction act : actions) {
+                        if (act.getId() == AccessibilityNodeInfo.ACTION_PASTE) {
+                            return node;
+                        }
+                    }
+                }
+                String resId = node.getViewIdResourceName();
+                if (!TextUtils.isEmpty(resId)) {
+                    String lower = resId.toLowerCase(java.util.Locale.US);
+                    if (lower.contains("digits") || lower.contains("dial_num")
+                            || lower.contains("phone_number") || lower.contains("dialpad_input")) {
+                        return node;
+                    }
+                }
+            }
+            int n = node.getChildCount();
+            for (int i = 0; i < n; i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child != null) {
+                    AccessibilityNodeInfo hit = findFallbackPasteableNode(child, depth + 1);
+                    if (hit != null) return hit;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
         return null;
     }
 
@@ -1476,6 +1522,40 @@ public class BigBangMonitorService extends AccessibilityService {
         } catch (Throwable ignored) {
         }
         return findActiveEditableNode(targetPkg);
+    }
+
+    /**
+     * Waits until our own History Activity has actually yielded foreground back to the target app
+     * (e.g. Dialer, WeChat, Notes, Browser) before executing the multi-tier universal paste cascade.
+     */
+    private void schedulePasteAfterForegroundReturn(final String pasteText, final String entryId,
+                                                    final String targetPkg, final int explicitUserId,
+                                                    final int remainingPolls) {
+        String activePkg = "";
+        try {
+            AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
+            if (activeRoot != null && activeRoot.getPackageName() != null) {
+                activePkg = activeRoot.getPackageName().toString();
+            }
+        } catch (Throwable ignored) {
+        }
+        if (TextUtils.isEmpty(activePkg)) {
+            activePkg = mCurrentPackage;
+        }
+        boolean stillSelf = TextUtils.isEmpty(activePkg)
+                || getPackageName().equals(activePkg)
+                || "com.android.systemui".equals(activePkg);
+        if (stillSelf && remainingPolls > 0) {
+            handler.postDelayed(() -> schedulePasteAfterForegroundReturn(
+                    pasteText, entryId, targetPkg, explicitUserId, remainingPolls - 1), 60);
+            return;
+        }
+        final String resolvedPkg = (!TextUtils.isEmpty(activePkg)
+                && !getPackageName().equals(activePkg)
+                && !"com.android.systemui".equals(activePkg))
+                ? activePkg : targetPkg;
+        // Let the resumed app finish restoring view focus / clipboard listeners (~140ms)
+        handler.postDelayed(() -> pasteIntoActiveInput(pasteText, entryId, resolvedPkg, explicitUserId), 140);
     }
 
     private void pasteIntoActiveInput(final String pasteText, final String entryId,
@@ -1764,25 +1844,44 @@ public class BigBangMonitorService extends AccessibilityService {
                     }
                 }
 
-                // Blind canvas (Flutter/WebView/Game with no observable Accessibility node)
+                // Blind canvas / non-EditText screen (Dialer / Flutter / WebView / Game with no observable Accessibility node)
                 if (!canVerifyText) {
                     long startMs = SystemClock.elapsedRealtime();
-                    boolean sent;
                     if (!finalIsMedia && isPwd && isSafeShellAscii(finalText)) {
-                        sent = injectAsciiHardwareKeystrokes(finalText);
-                    } else {
-                        String cmd = Build.VERSION.SDK_INT >= 31 ? "input keycombination 113 50" : "input keyevent 279";
-                        sent = safeRunShell(cmd);
+                        boolean sent = injectAsciiHardwareKeystrokes(finalText);
+                        Thread.sleep(150);
+                        if (didInputAcceptPaste(beforeSnap, refreshOrRefindEditable(target, targetPkg), finalText, targetPkg, startMs)) {
+                            handler.post(() -> ToastUtil.show("已粘贴（" + (finalText == null ? 0 : finalText.length()) + " 字）"));
+                        } else {
+                            handler.post(() -> ToastUtil.show(sent
+                                    ? "已触发硬件输入并写入剪贴板"
+                                    : "已复制到剪贴板，请长按手动粘贴"));
+                        }
+                        return;
                     }
-                    Thread.sleep(150);
+
+                    // Try Android native KEYCODE_PASTE (279) FIRST (works on Dialers & native Views!),
+                    // then ONLY if no text mutation occurred, try Ctrl+V (113 50) for WebViews/Flutter/browsers!
+                    boolean sent279 = safeRunShell("input keyevent 279");
+                    Thread.sleep(160);
                     if (didInputAcceptPaste(beforeSnap, refreshOrRefindEditable(target, targetPkg), finalText, targetPkg, startMs)) {
                         handler.post(() -> ToastUtil.show("已粘贴（" + (finalText == null ? 0 : finalText.length()) + " 字）"));
-                    } else {
-                        final boolean finalSent = sent;
-                        handler.post(() -> ToastUtil.show(finalSent
-                                ? "已发送输入指令（若未填入请长按手动粘贴）"
-                                : "已复制到剪贴板，请长按输入框手动粘贴"));
+                        return;
                     }
+                    boolean sentCtrlV = false;
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        long tCtrlV = SystemClock.elapsedRealtime();
+                        sentCtrlV = safeRunShell("input keycombination 113 50");
+                        Thread.sleep(150);
+                        if (didInputAcceptPaste(beforeSnap, refreshOrRefindEditable(target, targetPkg), finalText, targetPkg, tCtrlV)) {
+                            handler.post(() -> ToastUtil.show("已粘贴（" + (finalText == null ? 0 : finalText.length()) + " 字）"));
+                            return;
+                        }
+                    }
+                    final boolean anySent = sent279 || sentCtrlV;
+                    handler.post(() -> ToastUtil.show(anySent
+                            ? "已触发粘贴并写入剪贴板"
+                            : "已复制到剪贴板，请长按手动粘贴"));
                     return;
                 }
 
@@ -3350,7 +3449,12 @@ public class BigBangMonitorService extends AccessibilityService {
                 String entryId = intent.getStringExtra(ConstantUtil.EXTRA_PASTE_ENTRY_ID);
                 String targetPkg = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_PKG);
                 int explicitUserId = intent.getIntExtra(ConstantUtil.EXTRA_VAULT_USER_ID, -1);
-                pasteIntoActiveInput(pasteText, entryId, targetPkg, explicitUserId);
+                boolean waitFg = intent.getBooleanExtra(ConstantUtil.EXTRA_PASTE_WAIT_FOREGROUND, false);
+                if (waitFg) {
+                    schedulePasteAfterForegroundReturn(pasteText, entryId, targetPkg, explicitUserId, 16);
+                } else {
+                    pasteIntoActiveInput(pasteText, entryId, targetPkg, explicitUserId);
+                }
             } else if (action.equals(ConstantUtil.VAULT_DIRECT_PASTE_ACK_BROADCAST)) {
                 long ackId = intent.getLongExtra(ConstantUtil.EXTRA_PASTE_REQ_ID, -1L);
                 boolean ok = intent.getBooleanExtra(ConstantUtil.EXTRA_PASTE_SUCCESS, false);

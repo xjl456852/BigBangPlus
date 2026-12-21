@@ -1092,7 +1092,7 @@ public class ArcTipViewController implements View.OnTouchListener {
         switch (position) {
             case 0: // 长按「历史」-> 弹出极速悬浮历史窗口（支持即时搜索 / 直接粘贴 / 分词粘贴 / 图片OCR）
                 showFloatImageView();
-                QuickVaultOverlayController.getInstance().show("");
+                QuickVaultOverlayController.getInstance().show(BigBangMonitorService.getLastForegroundPackage());
                 break;
             case 1: // 长按「滚动」-> 弹出采集模式选择器（手动滚 / 自动翻页 / 手动滚+OCR / Shizuku 强抓）
                 showFloatImageView();
@@ -1123,6 +1123,11 @@ public class ArcTipViewController implements View.OnTouchListener {
         try {
             Intent intent = new Intent(mContext, TextVaultActivity.class);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            String fgPkg = BigBangMonitorService.getLastForegroundPackage();
+            if (!TextUtils.isEmpty(fgPkg) && !mContext.getPackageName().equals(fgPkg)) {
+                intent.putExtra(TextVaultActivity.EXTRA_RETURN_TARGET_PKG, fgPkg);
+            }
+            intent.putExtra(TextVaultActivity.EXTRA_FROM_FLOAT_BALL, true);
             mContext.startActivity(intent);
         } catch (Throwable e) {
             ToastUtil.show("打开历史记录失败: " + e.getMessage());

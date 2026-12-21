@@ -202,6 +202,7 @@ public class ConstantUtil {
     public static final String EXTRA_PASTE_TEXT = "paste_text";
     public static final String EXTRA_PASTE_TEXT_B64 = "paste_text_b64";
     public static final String EXTRA_PASTE_ENTRY_ID = "paste_entry_id";
+    public static final String EXTRA_PASTE_WAIT_FOREGROUND = "paste_wait_foreground";
     public static final String VAULT_DIRECT_PASTE_BROADCAST = "com.xjl.bigbangplus.VAULT_DIRECT_PASTE";
     public static final String VAULT_DIRECT_PASTE_ACK_BROADCAST = "com.xjl.bigbangplus.VAULT_DIRECT_PASTE_ACK";
     public static final String EXTRA_PASTE_REQ_ID = "paste_req_id";
