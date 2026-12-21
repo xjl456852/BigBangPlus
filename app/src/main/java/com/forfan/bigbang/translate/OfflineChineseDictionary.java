@@ -12,6 +12,7 @@ import com.forfan.bigbang.util.LocalWordSegmenter;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.PushbackInputStream;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -36,10 +37,12 @@ import java.util.zip.GZIPInputStream;
  */
 public final class OfflineChineseDictionary {
 
-    private static final String ASSET_PATH = "dict/chinese_dict_offline.db.gz";
-    private static final String DB_FILE_NAME = "chinese_dict_offline_v1.db";
+    private static final String ASSET_PATH_RAW = "dict/chinese_dict_offline.db";
+    private static final String ASSET_PATH_GZ = "dict/chinese_dict_offline.db.gz";
+    private static final String DB_FILE_NAME = "chinese_dict_offline_v2.db";
 
     private static volatile SQLiteDatabase sDb;
+    private static volatile String sLastError = "";
     private static final Object LOCK = new Object();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor(r -> {
@@ -67,6 +70,14 @@ public final class OfflineChineseDictionary {
         void onResult(LookupResult result);
     }
 
+    private static InputStream openDictAssetStream(Context appCtx) throws Exception {
+        try {
+            return appCtx.getAssets().open(ASSET_PATH_RAW);
+        } catch (Throwable ignored) {
+            return appCtx.getAssets().open(ASSET_PATH_GZ);
+        }
+    }
+
     private static SQLiteDatabase getDb(Context context) {
         if (sDb != null && sDb.isOpen()) {
             return sDb;
@@ -76,33 +87,56 @@ public final class OfflineChineseDictionary {
                 return sDb;
             }
             if (context == null) return null;
+            Context appCtx = context.getApplicationContext();
             try {
-                File dir = new File(context.getApplicationContext().getFilesDir(), "dict");
+                File dir = new File(appCtx.getFilesDir(), "dict");
                 if (!dir.exists()) dir.mkdirs();
                 File dbFile = new File(dir, DB_FILE_NAME);
+                // Clean up obsolete v1 cache if present
+                File oldV1 = new File(dir, "chinese_dict_offline_v1.db");
+                if (oldV1.exists()) oldV1.delete();
+
                 if (!dbFile.exists() || dbFile.length() < 65536L) {
                     File tmp = new File(dir, DB_FILE_NAME + ".tmp");
-                    try (InputStream raw = context.getApplicationContext().getAssets().open(ASSET_PATH);
-                         GZIPInputStream gis = new GZIPInputStream(raw);
-                         FileOutputStream fos = new FileOutputStream(tmp)) {
-                        byte[] buf = new byte[32768];
-                        int n;
-                        while ((n = gis.read(buf)) != -1) {
-                            fos.write(buf, 0, n);
+                    if (tmp.exists()) tmp.delete();
+                    try (InputStream raw = openDictAssetStream(appCtx);
+                         PushbackInputStream pb = new PushbackInputStream(raw, 2)) {
+                        byte[] magic = new byte[2];
+                        int readMagic = pb.read(magic);
+                        if (readMagic > 0) {
+                            pb.unread(magic, 0, readMagic);
                         }
-                        fos.flush();
+                        boolean isGzip = readMagic == 2
+                                && (magic[0] & 0xFF) == 0x1F
+                                && (magic[1] & 0xFF) == 0x8B;
+                        try (InputStream src = isGzip ? new GZIPInputStream(pb, 32768) : pb;
+                             FileOutputStream fos = new FileOutputStream(tmp)) {
+                            byte[] buf = new byte[65536];
+                            int n;
+                            while ((n = src.read(buf)) != -1) {
+                                fos.write(buf, 0, n);
+                            }
+                            fos.flush();
+                        }
                     }
                     if (tmp.exists() && tmp.length() > 65536L) {
                         if (dbFile.exists()) dbFile.delete();
-                        tmp.renameTo(dbFile);
+                        if (!tmp.renameTo(dbFile)) {
+                            throw new IllegalStateException("rename failed: " + tmp.getAbsolutePath());
+                        }
+                    } else {
+                        throw new IllegalStateException("unpacked dict too small: " + tmp.length());
                     }
                 }
                 if (dbFile.exists() && dbFile.length() > 65536L) {
                     sDb = SQLiteDatabase.openDatabase(
                             dbFile.getAbsolutePath(), null,
                             SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS);
+                    sLastError = "";
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                sLastError = t.getClass().getSimpleName() + ": " + t.getMessage();
+                android.util.Log.e("OfflineCnDict", "Failed to open offline Chinese dict", t);
             }
             return sDb;
         }
@@ -129,7 +163,8 @@ public final class OfflineChineseDictionary {
         }
         SQLiteDatabase db = getDb(context);
         if (db == null) {
-            return new LookupResult("本地离线中文词典尚未就绪，请稍后重试。", "离线词典未就绪", false);
+            String detail = TextUtils.isEmpty(sLastError) ? "" : ("\n原因：" + sLastError);
+            return new LookupResult("本地离线中文词典尚未就绪，请稍后重试。" + detail, "离线词典未就绪", false);
         }
 
         // Case 1: Pure ASCII letters (2..10 chars) -> Idiom pinyin-initial search (e.g. "hldj" -> 画龙点睛) + English ECDICT hint!

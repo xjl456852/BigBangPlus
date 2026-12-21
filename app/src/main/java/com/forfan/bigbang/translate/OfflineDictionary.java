@@ -8,6 +8,7 @@ import android.text.TextUtils;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.PushbackInputStream;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -26,8 +27,9 @@ import java.util.zip.GZIPInputStream;
  */
 public final class OfflineDictionary {
 
-    private static final String ASSET_PATH = "dict/ecdict_offline.db.gz";
-    private static final String DB_FILE_NAME = "ecdict_offline_v1.db";
+    private static final String ASSET_PATH_RAW = "dict/ecdict_offline.db";
+    private static final String ASSET_PATH_GZ = "dict/ecdict_offline.db.gz";
+    private static final String DB_FILE_NAME = "ecdict_offline_v2.db";
     private static final Pattern EN_WORD = Pattern.compile("[a-zA-Z][a-zA-Z'\\-]{1,36}");
 
     private static volatile SQLiteDatabase sDb;
@@ -63,6 +65,14 @@ public final class OfflineDictionary {
         }
     }
 
+    private static InputStream openDictAssetStream(Context appCtx) throws Exception {
+        try {
+            return appCtx.getAssets().open(ASSET_PATH_RAW);
+        } catch (Throwable ignored) {
+            return appCtx.getAssets().open(ASSET_PATH_GZ);
+        }
+    }
+
     private static SQLiteDatabase getDb(Context context) {
         if (sDb != null && sDb.isOpen()) {
             return sDb;
@@ -72,21 +82,36 @@ public final class OfflineDictionary {
                 return sDb;
             }
             if (context == null) return null;
+            Context appCtx = context.getApplicationContext();
             try {
-                File dir = new File(context.getApplicationContext().getFilesDir(), "dict");
+                File dir = new File(appCtx.getFilesDir(), "dict");
                 if (!dir.exists()) dir.mkdirs();
                 File dbFile = new File(dir, DB_FILE_NAME);
+                File oldV1 = new File(dir, "ecdict_offline_v1.db");
+                if (oldV1.exists()) oldV1.delete();
+
                 if (!dbFile.exists() || dbFile.length() < 65536L) {
                     File tmp = new File(dir, DB_FILE_NAME + ".tmp");
-                    try (InputStream raw = context.getApplicationContext().getAssets().open(ASSET_PATH);
-                         GZIPInputStream gis = new GZIPInputStream(raw);
-                         FileOutputStream fos = new FileOutputStream(tmp)) {
-                        byte[] buf = new byte[32768];
-                        int n;
-                        while ((n = gis.read(buf)) != -1) {
-                            fos.write(buf, 0, n);
+                    if (tmp.exists()) tmp.delete();
+                    try (InputStream raw = openDictAssetStream(appCtx);
+                         PushbackInputStream pb = new PushbackInputStream(raw, 2)) {
+                        byte[] magic = new byte[2];
+                        int readMagic = pb.read(magic);
+                        if (readMagic > 0) {
+                            pb.unread(magic, 0, readMagic);
                         }
-                        fos.flush();
+                        boolean isGzip = readMagic == 2
+                                && (magic[0] & 0xFF) == 0x1F
+                                && (magic[1] & 0xFF) == 0x8B;
+                        try (InputStream src = isGzip ? new GZIPInputStream(pb, 32768) : pb;
+                             FileOutputStream fos = new FileOutputStream(tmp)) {
+                            byte[] buf = new byte[65536];
+                            int n;
+                            while ((n = src.read(buf)) != -1) {
+                                fos.write(buf, 0, n);
+                            }
+                            fos.flush();
+                        }
                     }
                     if (tmp.exists() && tmp.length() > 65536L) {
                         if (dbFile.exists()) dbFile.delete();
@@ -98,7 +123,8 @@ public final class OfflineDictionary {
                             dbFile.getAbsolutePath(), null,
                             SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS);
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                android.util.Log.e("OfflineEnDict", "Failed to open offline ECDICT", t);
             }
             return sDb;
         }
