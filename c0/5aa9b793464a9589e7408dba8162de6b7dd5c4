@@ -1,0 +1,14 @@
+README.md
+  h_7377e0f7ae09dc 7-8,10,14,19,33-42,48,50,54,58-63,65-69,79,81,86,88-91,98-104,111,121,125,137,139,141-147,174
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c05aa9b793464a9589e7408dba8162de6b7dd5c4",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
