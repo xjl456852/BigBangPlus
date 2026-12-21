@@ -19,6 +19,7 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.widget.SwitchCompat;
 
 import com.forfan.bigbang.component.service.BigBangMonitorService;
+import com.forfan.bigbang.shizuku.PrivilegedClipboardMonitor;
 import com.forfan.bigbang.shizuku.ShizukuBridge;
 import com.forfan.bigbang.util.ConstantUtil;
 import com.forfan.bigbang.util.ToastUtil;
@@ -45,9 +46,16 @@ public final class ClipboardSettingsDialog {
         // 1. Auto-capture clipboard toggle
         SwitchCompat swClip = addToggleRow(context, root,
                 "全系统剪贴板自动收录到历史",
-                "在任意软件复制文字、分词复制、或复制图片/文件，自动归档到本地历史",
+                "在任意软件复制文字、分词复制、或复制图片/文件，自动归档到本地历史（支持 Root/Shizuku 特权实时直连）",
                 TextVaultManager.isClipboardCaptureEnabled(),
-                checked -> SPHelper.save(ConstantUtil.VAULT_CLIPBOARD_CAPTURE, checked));
+                checked -> {
+                    SPHelper.save(ConstantUtil.VAULT_CLIPBOARD_CAPTURE, checked);
+                    if (checked) {
+                        PrivilegedClipboardMonitor.getInstance().ensureStarted(context);
+                    } else {
+                        PrivilegedClipboardMonitor.getInstance().stop();
+                    }
+                });
 
         // 2. Persist copied images & files toggle
         SwitchCompat swMedia = addToggleRow(context, root,
@@ -198,10 +206,11 @@ public final class ClipboardSettingsDialog {
         customRow.addView(btnApplyCustom, bLp);
         root.addView(customRow, crLp);
 
-        // 6. Live Accessibility & Input-Event Diagnostics + Shizuku 1-tap Recovery
+        // 6. Live Accessibility, Privileged IClipboard & Input-Event Diagnostics + Shizuku 1-tap Recovery
         boolean svcAlive = BigBangMonitorService.isServiceRunning();
         TextView tvDiag = new TextView(context);
-        tvDiag.setText("无障碍双击监听：" + (svcAlive ? "运行中 ✅" : "已断开 ❌（请点下方一键恢复）")
+        tvDiag.setText("后台剪贴板引擎：" + PrivilegedClipboardMonitor.getInstance().getStatusSummary()
+                + "\n无障碍双击监听：" + (svcAlive ? "运行中 ✅" : "已断开 ❌（请点下方一键恢复）")
                 + "\n最近捕获输入：" + BigBangMonitorService.sLastInputEventDebug);
         tvDiag.setTextColor(Color.parseColor(svcAlive ? "#0F766E" : "#B91C1C"));
         tvDiag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
@@ -235,7 +244,8 @@ public final class ClipboardSettingsDialog {
                     return;
                 }
                 boolean ok = ShizukuBridge.enableAccessibilityViaShizuku(context);
-                ToastUtil.show(ok ? "已通过 Root/Shizuku 解锁后台剪贴板监听 + 无障碍服务！" : "执行失败，请检查 Root/Shizuku 状态");
+                PrivilegedClipboardMonitor.getInstance().restart(context);
+                ToastUtil.show(ok ? "已通过 Root/Shizuku 启动特权后台剪贴板直连 + 恢复无障碍！" : "执行失败，请检查 Root/Shizuku 状态");
             }).start();
         });
         root.addView(btnShizukuClip, shLp);

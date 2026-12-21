@@ -46,6 +46,7 @@ import com.forfan.bigbang.component.activity.setting.SettingActivity;
 import com.forfan.bigbang.component.base.BaseActivity;
 import com.forfan.bigbang.component.service.BigBangMonitorService;
 import com.forfan.bigbang.ocr.OfflineOcrEngine;
+import com.forfan.bigbang.shizuku.PrivilegedClipboardMonitor;
 import com.forfan.bigbang.shizuku.ShizukuBridge;
 import com.forfan.bigbang.util.ArcTipViewController;
 import com.forfan.bigbang.util.ConstantUtil;
@@ -163,6 +164,7 @@ public class TextVaultActivity extends BaseActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        PrivilegedClipboardMonitor.getInstance().ensureStarted(this);
         if (!BigBangMonitorService.isServiceRunning()
                 && ShizukuBridge.isPermissionGranted()
                 && (System.currentTimeMillis() - sLastAutoHealMs) > 10_000L) {

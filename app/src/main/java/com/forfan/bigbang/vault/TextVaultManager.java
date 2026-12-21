@@ -790,9 +790,110 @@ public class TextVaultManager {
                 }
             }
             mLastCapturedClipFp = incomingFp;
-            return addEntry(sourcePackage, "剪贴板复制", text, "剪贴板复制");
+            VaultEntry saved = addEntry(sourcePackage, "剪贴板复制", text, "剪贴板复制");
+            if (saved != null) {
+                notifyVaultUpdated(context);
+            }
+            return saved;
         } catch (Throwable ignored) {
             return null;
+        }
+    }
+
+    /**
+     * Captures realtime text pushed from PrivilegedClipboardMonitor (native IClipboard daemon via Root/Shizuku).
+     * Never needs focus, never touches UI, and preserves EVERY consecutive copy in Notes/WeChat/etc.!
+     */
+    public VaultEntry capturePrivilegedText(Context context, String rawText, String sourcePackage) {
+        if (!isClipboardCaptureEnabled() || TextUtils.isEmpty(rawText)) {
+            return null;
+        }
+        try {
+            String text = rawText.trim();
+            if (text.isEmpty() || isNoiseLine(text)) {
+                return null;
+            }
+            String incomingFp = fingerprint(text);
+            long nowElapsed = SystemClock.elapsedRealtime();
+            // Ignore self-writes performed during Quick Paste / Global Copy within 2.0s
+            if (incomingFp.equals(mLastSelfWriteFp) && (nowElapsed - mLastSelfWriteElapsedMs) < 2000L) {
+                mLastCapturedClipFp = incomingFp;
+                return null;
+            }
+            // Skip duplicate if exact same text was just archived
+            if (incomingFp.equals(mLastCapturedClipFp)) {
+                return null;
+            }
+            // Anti-Clipboard-Hijack Shield: block background decoy overwrite from known anti-copy app
+            if (!TextUtils.isEmpty(mGuardedRealFp)) {
+                long guardWindow = TextUtils.isEmpty(mGuardedSourcePkg) ? 1600L : 5000L;
+                if ((nowElapsed - mGuardedArmedElapsedMs) < guardWindow) {
+                    boolean matchesGuardedPkg = !TextUtils.isEmpty(mGuardedSourcePkg)
+                            && mGuardedSourcePkg.equals(sourcePackage);
+                    if (matchesGuardedPkg && !incomingFp.equals(mGuardedRealFp)
+                            && (nowElapsed - mGuardedArmedElapsedMs) < 1200L) {
+                        mGuardedHijackDetected = true;
+                        return null;
+                    }
+                    if (!matchesGuardedPkg) {
+                        disarmClipboardGuard();
+                    }
+                } else {
+                    disarmClipboardGuard();
+                }
+            }
+            mLastCapturedClipFp = incomingFp;
+            VaultEntry saved = addEntry(sourcePackage, "剪贴板复制", text, "实时静默收录");
+            if (saved != null) {
+                notifyVaultUpdated(context);
+            }
+            return saved;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Captures a realtime copied Image / File URI pushed from PrivilegedClipboardMonitor.
+     */
+    public VaultEntry capturePrivilegedUri(Context context, String uriStr, String mimeType, String sourcePackage) {
+        if (!isClipboardCaptureEnabled() || !isMediaFileCaptureEnabled()
+                || context == null || TextUtils.isEmpty(uriStr)) {
+            return null;
+        }
+        try {
+            if ("__MEDIA__".equals(mLastSelfWriteFp)
+                    && (SystemClock.elapsedRealtime() - mLastSelfWriteElapsedMs) < 2000L) {
+                mLastCapturedUriStr = uriStr;
+                return null;
+            }
+            if (uriStr.equals(mLastCapturedUriStr)) {
+                return null;
+            }
+            Uri uri = Uri.parse(uriStr);
+            ClipDescription desc = !TextUtils.isEmpty(mimeType)
+                    ? new ClipDescription("privileged", new String[]{mimeType})
+                    : null;
+            VaultEntry mediaEntry = ingestClipboardUri(context, uri, desc, sourcePackage);
+            if (mediaEntry != null) {
+                mLastCapturedUriStr = uriStr;
+                notifyVaultUpdated(context);
+            }
+            return mediaEntry;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private void notifyVaultUpdated(Context context) {
+        try {
+            Context ctx = context != null ? context.getApplicationContext() : mAppContext;
+            if (ctx != null) {
+                android.content.Intent intent = new android.content.Intent(ACTION_VAULT_UPDATED);
+                intent.setPackage(ctx.getPackageName());
+                ctx.sendBroadcast(intent);
+            }
+        } catch (Throwable ignored) {
         }
     }
 

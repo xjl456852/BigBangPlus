@@ -157,12 +157,23 @@ public final class ShizukuBridge {
         return "待授权（支持 Root su 或 Shizuku）";
     }
 
+    public static int getShizukuUid() {
+        return safeGetUid();
+    }
+
     private static int safeGetUid() {
         try {
             return Shizuku.getUid();
         } catch (Throwable e) {
             return -1;
         }
+    }
+
+    public static Process spawnShizukuProcess(String shellCommand) throws Exception {
+        if (!isShizukuOnlyGranted()) {
+            throw new IllegalStateException("Shizuku 未授权");
+        }
+        return execShizukuCommand(new String[]{"sh", "-c", shellCommand});
     }
 
     private static Process execShizukuCommand(String[] cmd) throws Exception {
@@ -389,8 +400,8 @@ public final class ShizukuBridge {
                                 + "appops set --uid " + pkg + " ACCESS_RESTRICTED_SETTINGS allow >/dev/null 2>&1 || true; "
                                 + "appops set " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true; "
                                 + "appops set --uid " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true; "
-                                + "appops set " + pkg + " READ_CLIPBOARD_IN_BACKGROUND allow >/dev/null 2>&1 || true; "
-                                + "appops set --uid " + pkg + " READ_CLIPBOARD_IN_BACKGROUND allow >/dev/null 2>&1 || true; "
+                                + "appops set " + pkg + " READ_CLIPBOARD allow >/dev/null 2>&1 || true; "
+                                + "appops set --uid " + pkg + " READ_CLIPBOARD allow >/dev/null 2>&1 || true; "
                                 + "appops set " + pkg + " RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 || true; "
                                 + "dumpsys deviceidle whitelist +" + pkg + " >/dev/null 2>&1 || true");
             } catch (Throwable ignored) {
@@ -449,8 +460,8 @@ public final class ShizukuBridge {
                             + "appops set --uid " + pkg + " ACCESS_RESTRICTED_SETTINGS allow >/dev/null 2>&1 || true; "
                             + "appops set " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true; "
                             + "appops set --uid " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true; "
-                            + "appops set " + pkg + " READ_CLIPBOARD_IN_BACKGROUND allow >/dev/null 2>&1 || true; "
-                            + "appops set --uid " + pkg + " READ_CLIPBOARD_IN_BACKGROUND allow >/dev/null 2>&1 || true");
+                            + "appops set " + pkg + " READ_CLIPBOARD allow >/dev/null 2>&1 || true; "
+                            + "appops set --uid " + pkg + " READ_CLIPBOARD allow >/dev/null 2>&1 || true");
             return true;
         } catch (Throwable e) {
             return false;

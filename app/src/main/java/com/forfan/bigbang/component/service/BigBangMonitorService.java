@@ -48,6 +48,7 @@ import com.forfan.bigbang.component.activity.whitelist.SelectionDbHelper;
 import com.forfan.bigbang.copy.CopyActivity;
 import com.forfan.bigbang.copy.CopyNode;
 import com.forfan.bigbang.ocr.OfflineOcrEngine;
+import com.forfan.bigbang.shizuku.PrivilegedClipboardMonitor;
 import com.forfan.bigbang.shizuku.ShizukuBridge;
 import com.forfan.bigbang.util.ArcTipViewController;
 import com.forfan.bigbang.util.ConstantUtil;
@@ -488,6 +489,7 @@ public class BigBangMonitorService extends AccessibilityService {
         configureServiceInfo(false);
         readWhiteList();
         readFloatWhiteList();
+        PrivilegedClipboardMonitor.getInstance().ensureStarted(this);
     }
 
     /**
@@ -624,12 +626,16 @@ public class BigBangMonitorService extends AccessibilityService {
         if (SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
             ArcTipViewController.getInstance().refreshOverlayWindowType();
         }
-        // One-shot grant READ_CLIPBOARD_IN_BACKGROUND + Doze whitelist if Root or Shizuku is active
+        // One-shot grant READ_CLIPBOARD + Doze whitelist + launch zero-focus privileged IClipboard daemon!
         mClipboardIoExecutor.execute(() -> {
             try {
                 if (ShizukuBridge.isPermissionGranted()) {
                     ShizukuBridge.grantOverlayViaShizuku(BigBangMonitorService.this);
                 }
+            } catch (Throwable ignored) {
+            }
+            try {
+                PrivilegedClipboardMonitor.getInstance().ensureStarted(BigBangMonitorService.this);
             } catch (Throwable ignored) {
             }
         });
@@ -727,8 +733,8 @@ public class BigBangMonitorService extends AccessibilityService {
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             mWindowClassName = event.getClassName();
             String newPkg = event.getPackageName() == null ? "" : event.getPackageName().toString();
-            // Android 13-17 / ColorOS SystemUI post-copy Clipboard preview bubble (NEVER selection toolbars!)
-            if ("com.android.systemui".equals(newPkg) && isSystemUiClipboardOverlayEvent(event)) {
+            // Android 13-17 / ColorOS post-copy Clipboard preview bubble (NEVER selection toolbars!)
+            if (isClipboardOverlayPackage(newPkg) && isSystemUiClipboardOverlayEvent(event)) {
                 scheduleSilentClipboardCapture(sLastForegroundPackage, 200, true, true);
                 return;
             }
@@ -905,6 +911,11 @@ public class BigBangMonitorService extends AccessibilityService {
         } catch (Throwable ignored) {
         }
 
+        // If privileged IClipboard daemon (Root/Shizuku) is live, it ALREADY receives OS push callbacks
+        // with zero window focus impact — NEVER spawn a focus-peek window!
+        if (PrivilegedClipboardMonitor.getInstance().isActive()) {
+            return;
+        }
         // Strict guard: NEVER steal window focus on passive triggers (prevents dismissing Notes/Editor Copy/Cut ActionMode!)
         if (!allowFocusPeek || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return;
@@ -1016,6 +1027,14 @@ public class BigBangMonitorService extends AccessibilityService {
         return false;
     }
 
+    private boolean isClipboardOverlayPackage(String pkg) {
+        if (TextUtils.isEmpty(pkg)) return false;
+        return "com.android.systemui".equals(pkg)
+                || "com.oplus.clipboard".equals(pkg)
+                || "com.coloros.clipboard".equals(pkg)
+                || "com.oplus.exserviceui".equals(pkg);
+    }
+
     private boolean isSystemUiClipboardOverlayEvent(AccessibilityEvent event) {
         try {
             CharSequence cls = event.getClassName();
@@ -1087,7 +1106,7 @@ public class BigBangMonitorService extends AccessibilityService {
                 return true;
             }
             if (src != null) {
-                if (nodeLooksLikeCopyButton(src)) {
+                if (nodeOrChildrenLookLikeCopyButton(src, 0)) {
                     return true;
                 }
                 AccessibilityNodeInfo parent = src.getParent();
@@ -1096,6 +1115,22 @@ public class BigBangMonitorService extends AccessibilityService {
                 }
             }
         } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private boolean nodeOrChildrenLookLikeCopyButton(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > 3) return false;
+        if (isEditableNode(node, false)) return false;
+        if (nodeLooksLikeCopyButton(node)) {
+            return true;
+        }
+        int count = Math.min(node.getChildCount(), 6);
+        for (int i = 0; i < count; i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child != null && nodeOrChildrenLookLikeCopyButton(child, depth + 1)) {
+                return true;
+            }
         }
         return false;
     }
