@@ -46,6 +46,7 @@ public class ConstantUtil {
     public static final String SHOW_FLOAT_VIEW="show_float_view";
     public static final String REMAIN_SYMBOL="remain_symbol";
     public static final String REMAIN_SECTION="remain_section";
+    public static final String REMAIN_SPACE="remain_space";
     public static final String DEFAULT_LOCAL="default_local";
 
 
@@ -173,6 +174,7 @@ public class ConstantUtil {
     public static final String VAULT_OFFLINE_OCR_BROADCAST = "com.xjl.bigbangplus.VAULT_OFFLINE_OCR";
     public static final String LSPOSED_VAULT_TEXT_BROADCAST = "com.xjl.bigbangplus.LSPOSED_VAULT_TEXT";
     public static final String EXTRA_VAULT_TEXT = "vault_text";
+    public static final String EXTRA_VAULT_TEXT_B64 = "vault_text_b64";
     public static final String EXTRA_VAULT_PKG = "vault_pkg";
     public static final String EXTRA_VAULT_METHOD = "vault_method";
     public static final String VAULT_PROGRESS_BROADCAST = "com.xjl.bigbangplus.VAULT_PROGRESS";

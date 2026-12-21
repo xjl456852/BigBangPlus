@@ -540,6 +540,7 @@ public class ArcTipViewController implements View.OnTouchListener {
      * Fixes the stale isRemoved flag bug when overlay permission was granted at runtime.
      */
     public void ensureVisibleAndEnabled() {
+        if (BigBangMonitorService.isSecondaryUser()) return;
         if (!Settings.canDrawOverlays(mContext)) {
             ToastUtil.show("请先授予万能分词悬浮窗权限");
             return;
@@ -587,6 +588,7 @@ public class ArcTipViewController implements View.OnTouchListener {
      * if the floating sidebar should be visible but was silently detached or hidden.
      */
     public void ensureAttachedAndVisible() {
+        if (BigBangMonitorService.isSecondaryUser()) return;
         if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
             return;
         }
@@ -625,6 +627,7 @@ public class ArcTipViewController implements View.OnTouchListener {
      * during BigBangMonitorService.onDestroy() so the sidebar NEVER vanishes if Accessibility restarts.
      */
     public void downgradeToAppOverlayNow() {
+        if (BigBangMonitorService.isSecondaryUser()) return;
         if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
             remove();
             return;
@@ -783,6 +786,7 @@ public class ArcTipViewController implements View.OnTouchListener {
      * (stays 100% visible over Alipay / Banking / Payment screens!) or safely falls back when disconnected.
      */
     public void refreshOverlayWindowType() {
+        if (BigBangMonitorService.isSecondaryUser()) return;
         mainHandler.post(() -> {
             synchronized (ArcTipViewController.this) {
                 if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
@@ -1523,6 +1527,7 @@ public class ArcTipViewController implements View.OnTouchListener {
     }
 
     public void showTipViewForStartActivity(Intent intent) {
+        if (BigBangMonitorService.isSecondaryUser()) return;
         // NEVER hijack or delete the user's persistent edge floating ball!
         boolean persistentBallOn = SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false);
         boolean floatTrigger = SPHelper.getBoolean(ConstantUtil.USE_FLOAT_VIEW_TRIGGER, true);
@@ -1780,6 +1785,7 @@ public class ArcTipViewController implements View.OnTouchListener {
     }
 
     public void showHideFloatImageView() {
+        if (BigBangMonitorService.isSecondaryUser()) return;
         if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
             return;
         }
@@ -1856,6 +1862,7 @@ public class ArcTipViewController implements View.OnTouchListener {
     }
 
     public synchronized void showForSettings() {
+        if (BigBangMonitorService.isSecondaryUser()) return;
         isChangedColor = true;
         updateCurrentAlpha();
         float sizePercent = SPHelper.getFloat(ConstantUtil.FLOATVIEW_SIZE, 100) / 100f;
@@ -1873,6 +1880,10 @@ public class ArcTipViewController implements View.OnTouchListener {
     }
 
     public synchronized void show() {
+        if (BigBangMonitorService.isSecondaryUser()) {
+            isRemoved = true;
+            return;
+        }
         if (!Settings.canDrawOverlays(mContext) && !BigBangMonitorService.isServiceRunning()) {
             isRemoved = true;
             return;

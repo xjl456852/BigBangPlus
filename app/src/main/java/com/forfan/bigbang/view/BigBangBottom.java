@@ -21,6 +21,7 @@ public class BigBangBottom extends ViewGroup implements View.OnClickListener {
 
     ImageView mType;
     ImageView mSection;
+    ImageView mSpace;
     ImageView mSymbol;
 
 
@@ -32,6 +33,7 @@ public class BigBangBottom extends ViewGroup implements View.OnClickListener {
     private boolean isLocal=false;
     private boolean showSymbol=false;
     private boolean showSection = false;
+    private boolean showSpace = true;
 
     public BigBangBottom(Context context) {
         this(context, null);
@@ -87,11 +89,17 @@ public class BigBangBottom extends ViewGroup implements View.OnClickListener {
         mSection.setOnClickListener(this);
         mSection.setContentDescription(getContext().getString(R.string.no_section));
 
+        mSpace=new ImageView(context);
+        mSpace.setImageResource(R.mipmap.bigbang_action_space);
+        mSpace.setOnClickListener(this);
+        mSpace.setContentDescription("保留空格开关");
+
         addView(mDragSelect, createLayoutParams());
         addView(mDrag, createLayoutParams());
         addView(mType, createLayoutParams());
         addView(mSelectOther, createLayoutParams());
         addView(mSection, createLayoutParams());
+        addView(mSpace, createLayoutParams());
         addView(mSymbol, createLayoutParams());
 
         setWillNotDraw(false);
@@ -128,16 +136,35 @@ public class BigBangBottom extends ViewGroup implements View.OnClickListener {
     @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
         int width = getMeasuredWidth();
-        int height = getMeasuredHeight();
-        layoutSubView(mSymbol,  mActionGap , mContentPadding);
-        layoutSubView(mSection,  mActionGap * 2 + mSymbol.getMeasuredWidth() , mContentPadding);
-        layoutSubView(mType,  mActionGap * 3 + mSymbol.getMeasuredWidth()*2  , mContentPadding);
+        View[] leftViews = new View[]{mSymbol, mSection, mSpace, mType};
+        View[] rightViews = new View[]{mSelectOther, mDrag, mDragSelect};
+        int totalIconsW = 0;
+        for (View v : leftViews) totalIconsW += v.getMeasuredWidth();
+        for (View v : rightViews) totalIconsW += v.getMeasuredWidth();
 
-
-        layoutSubView(mSelectOther, width - mActionGap * 3 - mSelectOther.getMeasuredWidth() - mDragSelect.getMeasuredWidth() - mDrag.getMeasuredWidth(), mContentPadding);
-        layoutSubView(mDrag, width - mActionGap * 2 - mDragSelect.getMeasuredWidth() - mDrag.getMeasuredWidth(), mContentPadding);
-        layoutSubView(mDragSelect, width - mActionGap - mDragSelect.getMeasuredWidth(), mContentPadding);
-
+        if (width >= totalIconsW + mActionGap * 8) {
+            int x = mActionGap;
+            for (View v : leftViews) {
+                layoutSubView(v, x, mContentPadding);
+                x += v.getMeasuredWidth() + mActionGap;
+            }
+            int rx = width - mActionGap;
+            for (int i = rightViews.length - 1; i >= 0; i--) {
+                View v = rightViews[i];
+                rx -= v.getMeasuredWidth();
+                layoutSubView(v, rx, mContentPadding);
+                rx -= mActionGap;
+            }
+        } else {
+            // Compact screen fallback: distribute all 7 buttons evenly without overlap
+            View[] allViews = new View[]{mSymbol, mSection, mSpace, mType, mSelectOther, mDrag, mDragSelect};
+            int gap = Math.max(0, (width - totalIconsW) / (allViews.length + 1));
+            int x = gap;
+            for (View v : allViews) {
+                layoutSubView(v, x, mContentPadding);
+                x += v.getMeasuredWidth() + gap;
+            }
+        }
     }
 
     private void layoutSubView(View view, int l, int t) {
@@ -191,6 +218,9 @@ public class BigBangBottom extends ViewGroup implements View.OnClickListener {
         }else if (v==mSection){
             showSection= !showSection;
             setShowSection(showSection);
+        }else if (v==mSpace){
+            showSpace= !showSpace;
+            setShowSpace(showSpace);
         }else if (v==mSymbol){
             showSymbol=!showSymbol;
             setShowSymbol(showSymbol);
@@ -248,6 +278,20 @@ public class BigBangBottom extends ViewGroup implements View.OnClickListener {
         }
     }
 
+    public void setShowSpace(boolean showSpace) {
+        this.showSpace = showSpace;
+        if (mActionListener!=null){
+            mActionListener.onSwitchSpace(showSpace);
+        }
+        if (showSpace){
+            mSpace.setImageResource(R.mipmap.bigbang_action_space);
+            mSpace.setContentDescription("保留空格");
+        }else {
+            mSpace.setImageResource(R.mipmap.bigbang_action_no_space);
+            mSpace.setContentDescription("去除空格");
+        }
+    }
+
     interface ActionListener {
         void onDrag();
         void onDragSelect(boolean isDragSelect);
@@ -255,5 +299,6 @@ public class BigBangBottom extends ViewGroup implements View.OnClickListener {
         void onSelectOther();
         void onSwitchSymbol(boolean isShow);
         void onSwitchSection(boolean isShow);
+        void onSwitchSpace(boolean isShow);
     }
 }

@@ -169,6 +169,153 @@ public class BigBangMonitorService extends AccessibilityService {
 
     public static volatile String sLastInputEventDebug = "尚未捕获输入事件";
 
+    // ==================== Multi-User / ColorOS MultiApp (USER 999) Lightweight Relay ====================
+    private static final ExecutorService sRelayExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "BigBang-UserRelay");
+        t.setPriority(Thread.NORM_PRIORITY);
+        return t;
+    });
+    private static volatile long sLastRelayOpenMs = 0L;
+    private static volatile long sLastRelayedAckId = -1L;
+
+    public static int getCurrentUserId() {
+        return Process.myUid() / 100000;
+    }
+
+    public static boolean isSecondaryUser() {
+        return getCurrentUserId() != 0;
+    }
+
+    private static String sanitizeShellArg(String s) {
+        if (s == null) return "";
+        return s.replace("'", "").replace("\n", "").replace("\r", "").trim();
+    }
+
+    /**
+     * Forwards a double-tap Quick History open request from a secondary user (e.g. ColorOS USER 999 MultiApp)
+     * directly to USER 0 via Root/Shizuku so USER 0 displays the unified shared History overlay!
+     */
+    public static void relayOpenQuickOverlayToUser0(final String srcPkg, final int srcUserId) {
+        relayOpenQuickOverlayToUser0(srcPkg, srcUserId, null);
+    }
+
+    public static void relayOpenQuickOverlayToUser0(final String srcPkg, final int srcUserId, final Runnable onComplete) {
+        long now = SystemClock.elapsedRealtime();
+        if ((now - sLastRelayOpenMs) < 300L) {
+            if (onComplete != null) onComplete.run();
+            return;
+        }
+        sLastRelayOpenMs = now;
+        final String safePkg = sanitizeShellArg(srcPkg);
+        final int uid = srcUserId > 0 ? srcUserId : getCurrentUserId();
+        sRelayExecutor.execute(() -> {
+            try {
+                if (!ShizukuBridge.isPermissionGranted()) return;
+                StringBuilder cmd = new StringBuilder();
+                cmd.append("am broadcast --user 0 -a ").append(ConstantUtil.VAULT_OPEN_QUICK_OVERLAY_BROADCAST)
+                        .append(" -p ").append(BigBangApp.getInstance().getPackageName())
+                        .append(" -f 0x10000000");
+                if (!TextUtils.isEmpty(safePkg)) {
+                    cmd.append(" --es ").append(ConstantUtil.EXTRA_VAULT_PKG).append(" '").append(safePkg).append("'");
+                }
+                cmd.append(" --ei ").append(ConstantUtil.EXTRA_VAULT_USER_ID).append(" ").append(uid);
+                ShizukuBridge.runShellForText(cmd.toString());
+            } catch (Throwable ignored) {
+            } finally {
+                if (onComplete != null) {
+                    try {
+                        onComplete.run();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        });
+    }
+
+    /**
+     * Forwards a Vector in-process direct-paste ACK from a secondary user (USER 999) back to USER 0
+     * so USER 0 immediately cancels fallback tiers and prevents double-pasting!
+     */
+    public static void relayDirectPasteAckToUser0(final long ackId, final String method) {
+        relayDirectPasteAckToUser0(ackId, method, null);
+    }
+
+    public static void relayDirectPasteAckToUser0(final long ackId, final String method, final Runnable onComplete) {
+        if (ackId <= 0L || ackId == sLastRelayedAckId) {
+            if (onComplete != null) onComplete.run();
+            return;
+        }
+        sLastRelayedAckId = ackId;
+        final String safeMethod = sanitizeShellArg(method);
+        sRelayExecutor.execute(() -> {
+            try {
+                if (!ShizukuBridge.isPermissionGranted()) return;
+                StringBuilder cmd = new StringBuilder();
+                cmd.append("am broadcast --user 0 -a ").append(ConstantUtil.VAULT_DIRECT_PASTE_ACK_BROADCAST)
+                        .append(" -p ").append(BigBangApp.getInstance().getPackageName())
+                        .append(" -f 0x10000000")
+                        .append(" --el ").append(ConstantUtil.EXTRA_PASTE_REQ_ID).append(" ").append(ackId)
+                        .append(" --ez ").append(ConstantUtil.EXTRA_PASTE_SUCCESS).append(" true");
+                if (!TextUtils.isEmpty(safeMethod)) {
+                    cmd.append(" --es ").append(ConstantUtil.EXTRA_PASTE_METHOD).append(" '").append(safeMethod).append("'");
+                }
+                ShizukuBridge.runShellForText(cmd.toString());
+            } catch (Throwable ignored) {
+            } finally {
+                if (onComplete != null) {
+                    try {
+                        onComplete.run();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        });
+    }
+
+    /**
+     * Forwards Vector-captured text from a secondary user (USER 999) into USER 0's unified History vault
+     * using UTF-8 Base64 encoding to stay 100% immune to shell quoting/newline/Chinese issues.
+     */
+    public static void relayVaultTextToUser0(final String pkg, final String text, final String method) {
+        relayVaultTextToUser0(pkg, text, method, null);
+    }
+
+    public static void relayVaultTextToUser0(final String pkg, final String text, final String method, final Runnable onComplete) {
+        if (TextUtils.isEmpty(text)) {
+            if (onComplete != null) onComplete.run();
+            return;
+        }
+        final String safePkg = sanitizeShellArg(pkg);
+        final String safeMethod = sanitizeShellArg(TextUtils.isEmpty(method) ? "分身直取" : method);
+        final String bounded = text.length() > 24000 ? text.substring(0, 24000) : text;
+        sRelayExecutor.execute(() -> {
+            try {
+                if (!ShizukuBridge.isPermissionGranted()) return;
+                String b64 = android.util.Base64.encodeToString(
+                        bounded.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                        android.util.Base64.NO_WRAP);
+                StringBuilder cmd = new StringBuilder();
+                cmd.append("am broadcast --user 0 -a ").append(ConstantUtil.LSPOSED_VAULT_TEXT_BROADCAST)
+                        .append(" -p ").append(BigBangApp.getInstance().getPackageName())
+                        .append(" -f 0x10000000");
+                if (!TextUtils.isEmpty(safePkg)) {
+                    cmd.append(" --es ").append(ConstantUtil.EXTRA_VAULT_PKG).append(" '").append(safePkg).append("'");
+                }
+                cmd.append(" --es ").append(ConstantUtil.EXTRA_VAULT_METHOD).append(" '").append(safeMethod).append("'")
+                        .append(" --es ").append(ConstantUtil.EXTRA_VAULT_TEXT_B64).append(" '").append(b64).append("'");
+                ShizukuBridge.runShellForText(cmd.toString());
+            } catch (Throwable ignored) {
+            } finally {
+                if (onComplete != null) {
+                    try {
+                        onComplete.run();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        });
+    }
+
     public static boolean launchActivitySafe(Intent intent) {
         if (intent == null) return false;
         BigBangMonitorService svc = sInstance;
@@ -228,6 +375,8 @@ public class BigBangMonitorService extends AccessibilityService {
     private volatile long mLastInputTextMutatedMs = 0L;
     private volatile String mLastInputTextMutatedPkg = "";
     private volatile int mLastInputTextAddedCount = 0;
+    private long mLastLongClickOrSelectMs = 0L;
+    private long mLastCursorSlideMs = 0L;
     private volatile int mLastQuickOverlayTargetUserId = 0;
     private volatile String mLastQuickOverlayTargetPkg = "";
     private long mLastContinuousCaptureMs = 0L;
@@ -276,6 +425,19 @@ public class BigBangMonitorService extends AccessibilityService {
         super.onCreate();
         sInstance = this;
         handler = new Handler(Looper.getMainLooper());
+
+        // Secondary Android user (e.g. ColorOS USER 999 MultiApp): act strictly as a zero-UI lightweight relay to USER 0!
+        // Never attach floating sidebar, never pop local overlays, never create duplicate clipboard vaults.
+        if (isSecondaryUser()) {
+            IntentFilter relayFilter = new IntentFilter();
+            relayFilter.addAction(ConstantUtil.VAULT_OPEN_QUICK_OVERLAY_BROADCAST);
+            relayFilter.addAction(ConstantUtil.VAULT_DIRECT_PASTE_ACK_BROADCAST);
+            relayFilter.addAction(ConstantUtil.LSPOSED_VAULT_TEXT_BROADCAST);
+            NotificationHelper.registerReceiverCompat(this, bigBangBroadcastReceiver, relayFilter, true);
+            configureServiceInfo(false);
+            return;
+        }
+
         back = getVitualNavigationKey(this, "accessibility_back", "com.android.systemui", "");
         home = getVitualNavigationKey(this, "accessibility_home", "com.android.systemui", "");
         recent = getVitualNavigationKey(this, "accessibility_recent", "com.android.systemui", "");
@@ -344,6 +506,16 @@ public class BigBangMonitorService extends AccessibilityService {
         } else {
             mAccessibilityServiceInfo = info;
         }
+        if (isSecondaryUser()) {
+            info.flags = 0;
+            info.eventTypes = AccessibilityEvent.TYPE_VIEW_CLICKED;
+            info.notificationTimeout = 25;
+            try {
+                setServiceInfo(info);
+            } catch (Throwable ignored) {
+            }
+            return;
+        }
         int permanentFlags = AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
                 | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
                 | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
@@ -386,16 +558,18 @@ public class BigBangMonitorService extends AccessibilityService {
         mManualOcrCollecting = false;
         mManualOcrStopRequested = true;
         mScrollSessionSeq.incrementAndGet();
-        ArcTipViewController.getInstance().removeActionListener(actionListener);
-        // Do NOT remove the floating sidebar in onDestroy() if user has floating ball enabled —
-        // synchronously migrate from TYPE_ACCESSIBILITY_OVERLAY back to TYPE_APPLICATION_OVERLAY
-        // so the sidebar NEVER vanishes when Android restarts AccessibilityService!
-        if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
-            ArcTipViewController.getInstance().remove();
-        } else {
-            ArcTipViewController.getInstance().downgradeToAppOverlayNow();
+        if (!isSecondaryUser()) {
+            ArcTipViewController.getInstance().removeActionListener(actionListener);
+            // Do NOT remove the floating sidebar in onDestroy() if user has floating ball enabled —
+            // synchronously migrate from TYPE_ACCESSIBILITY_OVERLAY back to TYPE_APPLICATION_OVERLAY
+            // so the sidebar NEVER vanishes when Android restarts AccessibilityService!
+            if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
+                ArcTipViewController.getInstance().remove();
+            } else {
+                ArcTipViewController.getInstance().downgradeToAppOverlayNow();
+            }
+            OfflineOcrEngine.release();
         }
-        OfflineOcrEngine.release();
         try {
             unregisterReceiver(bigBangBroadcastReceiver);
         } catch (Throwable ignored) {
@@ -434,6 +608,10 @@ public class BigBangMonitorService extends AccessibilityService {
         super.onServiceConnected();
         sInstance = this;
         configureServiceInfo(false);
+        if (isSecondaryUser()) {
+            // Secondary user (USER 999) stays strictly relay-only: never touch sidebar or overlay permissions!
+            return;
+        }
         // Upgrade floating sidebar immediately to TYPE_ACCESSIBILITY_OVERLAY (penetrates Alipay/Banking!)
         if (SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
             ArcTipViewController.getInstance().refreshOverlayWindowType();
@@ -464,6 +642,7 @@ public class BigBangMonitorService extends AccessibilityService {
     @Override
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        if (isSecondaryUser()) return;
         try {
             ArcTipViewController.getInstance().onScreenOrientationChanged();
         } catch (Throwable ignored) {
@@ -495,6 +674,9 @@ public class BigBangMonitorService extends AccessibilityService {
                 handleAccessibilitySignalEvent(event, descStr);
                 return;
             }
+        }
+        if (isSecondaryUser()) {
+            return;
         }
 
         // Continuous manual scroll collector (node mode only; manual-OCR uses independent visual-diff heartbeat!)
@@ -590,6 +772,15 @@ public class BigBangMonitorService extends AccessibilityService {
             return;
         }
 
+        // Long-press on any non-self input/text suppresses double-tap history so selecting text NEVER false-triggers!
+        if (type == TYPE_VIEW_LONG_CLICKED) {
+            CharSequence lcPkg = event.getPackageName();
+            if (lcPkg != null && !getPackageName().equals(lcPkg.toString())) {
+                mLastLongClickOrSelectMs = SystemClock.elapsedRealtime();
+                mLastInputTapMs = 0L;
+            }
+        }
+
         // Track focused input boxes & detect rapid double-tap (including WeChat CustomTextView & special inputs!)
         if (type == AccessibilityEvent.TYPE_VIEW_FOCUSED
                 || type == TYPE_VIEW_CLICKED
@@ -643,28 +834,54 @@ public class BigBangMonitorService extends AccessibilityService {
                 : (rawCls != null ? rawCls.toString() : "unknown");
         sLastInputEventDebug = "HIT: " + evPkg + " | " + clsStr + " | ev=" + type + " | len=" + curTextLen;
 
-        // Detect actual typing/deleting so typing NEVER false-triggers the popup!
+        // Detect typing, deleting, text-selection, and cursor-handle dragging so Notes / editors NEVER false-trigger!
         if (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
+            int fromIdx = event.getFromIndex();
+            int toIdx = event.getToIndex();
             if (mLastInputTextLen >= 0 && curTextLen >= 0 && curTextLen != mLastInputTextLen) {
                 mLastInputTextLen = curTextLen;
                 mLastTextChangedMs = now;
                 mLastInputTapMs = 0L;
-                mLastSelectionIndex = event.getFromIndex();
+                mLastSelectionIndex = fromIdx;
                 return false;
             }
-            if (now - mLastTextChangedMs < 380L) {
+            if (now - mLastTextChangedMs < 450L) {
                 mLastInputTextLen = curTextLen;
-                mLastSelectionIndex = event.getFromIndex();
+                mLastSelectionIndex = fromIdx;
+                mLastInputTapMs = 0L;
                 return false;
             }
-            int fromIdx = event.getFromIndex();
-            int toIdx = event.getToIndex();
+            // Non-collapsed selection (user long-pressed a word or dragged selection handles): suppress for 850ms!
             if (fromIdx != toIdx) {
+                mLastLongClickOrSelectMs = now;
                 mLastInputTapMs = 0L;
+                mLastSelectionIndex = fromIdx;
+                return false;
+            }
+            // Cursor moved to a different character index -> user is dragging cursor handle or tapping another spot!
+            // NEVER treat sliding cursor events as double-tap!
+            if (fromIdx >= 0 && mLastSelectionIndex >= 0 && fromIdx != mLastSelectionIndex) {
+                mLastCursorSlideMs = now;
+                mLastInputTapMs = 0L;
+                mLastSelectionIndex = fromIdx;
+                return false;
+            }
+            // For standard apps (Notes / Browser / Editors), NEVER let pure SELECTION_CHANGED trigger or arm double-tap;
+            // physical taps always emit TYPE_VIEW_CLICKED! Only keep collapsed same-index fallback for WeChat-like editors.
+            if (!isWeChatLikeContext(evPkg, rawCls)) {
+                mLastSelectionIndex = fromIdx;
                 return false;
             }
         } else {
             mLastInputTextLen = curTextLen;
+        }
+
+        // Suppress right after long-press, text selection, typing, or cursor dragging!
+        if ((now - mLastLongClickOrSelectMs) < 850L
+                || (now - mLastTextChangedMs) < 450L
+                || (now - mLastCursorSlideMs) < 550L) {
+            mLastInputTapMs = 0L;
+            return false;
         }
 
         if (!TextVaultManager.isInputDoubleTapEnabled()
@@ -689,19 +906,7 @@ public class BigBangMonitorService extends AccessibilityService {
             return false;
         }
 
-        // For SELECTION_CHANGED as Tap 2, verify cursor didn't jump far across a long paragraph
-        if (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED && mLastInputTapMs > 0) {
-            int fromIdx = event.getFromIndex();
-            if (fromIdx >= 0 && mLastSelectionIndex >= 0 && Math.abs(fromIdx - mLastSelectionIndex) > 4) {
-                mLastInputTapMs = now;
-                mLastInputTapPkg = evPkg;
-                mLastInputTapRect.set(bounds);
-                mLastSelectionIndex = fromIdx;
-                return false;
-            }
-        }
-
-        // Trigger rapid double-tap (Tap 2 must be CLICKED or collapsed SELECTION_CHANGED, never focus-only)
+        // Trigger rapid double-tap (Tap 2 must be CLICKED — or exact same-index SELECTION_CHANGED on WeChat-like views)
         if (mLastInputTapMs > 0
                 && dt >= 75L
                 && dt <= thresholdMs
@@ -714,13 +919,19 @@ public class BigBangMonitorService extends AccessibilityService {
             return true;
         }
 
-        // Record Tap 1 (including TYPE_VIEW_FOCUSED when tapping an unfocused input box like WeChat!)
-        mLastInputTapMs = now;
-        mLastInputTapPkg = evPkg;
-        mLastInputTapRect.set(bounds);
-        mLastInputTextLen = curTextLen;
-        mLastSelectionIndex = (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED)
-                ? event.getFromIndex() : -1;
+        // Record Tap 1 ONLY on real tap/focus (NEVER arm Tap 1 from a standalone SELECTION_CHANGED cursor drag!)
+        if (type == TYPE_VIEW_CLICKED || type == AccessibilityEvent.TYPE_VIEW_FOCUSED) {
+            mLastInputTapMs = now;
+            mLastInputTapPkg = evPkg;
+            mLastInputTapRect.set(bounds);
+            mLastInputTextLen = curTextLen;
+            int selStart = -1;
+            try {
+                selStart = editable.getTextSelectionStart();
+            } catch (Throwable ignored) {
+            }
+            mLastSelectionIndex = selStart;
+        }
         return false;
     }
 
@@ -823,6 +1034,11 @@ public class BigBangMonitorService extends AccessibilityService {
                 CharSequence evPkg = event.getPackageName();
                 srcPkg = evPkg != null ? evPkg.toString() : mCurrentPackage;
             }
+            // In secondary user (e.g. ColorOS USER 999 MultiApp), NEVER open local overlay — relay straight to USER 0!
+            if (isSecondaryUser()) {
+                relayOpenQuickOverlayToUser0(srcPkg, getCurrentUserId());
+                return;
+            }
             mLastQuickOverlayTargetPkg = srcPkg == null ? "" : srcPkg;
             mLastQuickOverlayTargetUserId = userId;
             sLastInputEventDebug = "A11Y-IPC-DTAP: " + srcPkg + " (u" + userId + ")";
@@ -830,15 +1046,20 @@ public class BigBangMonitorService extends AccessibilityService {
                     && !QuickVaultOverlayController.getInstance().isShowing()
                     && !mContinuousCollecting && !mAutoScrolling && !mManualOcrCollecting) {
                 captureSystemClipboardAsync();
-                QuickVaultOverlayController.getInstance().show(srcPkg);
+                QuickVaultOverlayController.getInstance().show(srcPkg, userId);
             }
         } else if (payload.startsWith(ConstantUtil.SIGNAL_PASTE_ACK_PREFIX)) {
             String rest = payload.substring(ConstantUtil.SIGNAL_PASTE_ACK_PREFIX.length());
             int sep = rest.indexOf('|');
             String idPart = sep >= 0 ? rest.substring(0, sep) : rest;
+            String methodPart = sep >= 0 ? rest.substring(sep + 1) : "";
             try {
                 long ackId = Long.parseLong(idPart.trim());
-                onDirectPasteAckReceived(ackId);
+                if (isSecondaryUser()) {
+                    relayDirectPasteAckToUser0(ackId, methodPart);
+                } else {
+                    onDirectPasteAckReceived(ackId);
+                }
             } catch (Throwable ignored) {
             }
         }
@@ -1257,7 +1478,8 @@ public class BigBangMonitorService extends AccessibilityService {
         return findActiveEditableNode(targetPkg);
     }
 
-    private void pasteIntoActiveInput(final String pasteText, final String entryId, final String targetPkg) {
+    private void pasteIntoActiveInput(final String pasteText, final String entryId,
+                                      final String targetPkg, final int explicitUserId) {
         final TextVaultManager vault = TextVaultManager.getInstance(this);
         boolean isMedia = false;
         String resolvedText = pasteText;
@@ -1308,14 +1530,16 @@ public class BigBangMonitorService extends AccessibilityService {
             mPendingDirectPasteReqId = reqId;
             mPendingDirectPasteAcked = false;
             mPendingDirectPasteLen = finalText.length();
-            final int targetUserId = (!TextUtils.isEmpty(finalTargetPkg)
-                    && finalTargetPkg.equals(mLastQuickOverlayTargetPkg))
-                    ? mLastQuickOverlayTargetUserId : 0;
+            final int targetUserId = explicitUserId >= 0
+                    ? explicitUserId
+                    : ((!TextUtils.isEmpty(finalTargetPkg) && finalTargetPkg.equals(mLastQuickOverlayTargetPkg))
+                    ? mLastQuickOverlayTargetUserId : 0);
+            final boolean isCrossUser = targetUserId != 0;
 
             handler.postDelayed(() -> {
                 if (mPendingDirectPasteReqId != reqId || mPendingDirectPasteAcked) return;
-                final long expireAt = SystemClock.elapsedRealtime() + 420L;
-                if (targetUserId != 0 && ShizukuBridge.isPermissionGranted()) {
+                final long expireAt = SystemClock.elapsedRealtime() + (isCrossUser ? 540L : 420L);
+                if (isCrossUser && ShizukuBridge.isPermissionGranted()) {
                     mClipboardIoExecutor.execute(() -> {
                         try {
                             String b64 = android.util.Base64.encodeToString(
@@ -1347,7 +1571,7 @@ public class BigBangMonitorService extends AccessibilityService {
                         }
                         direct.putExtra(ConstantUtil.EXTRA_PASTE_TEXT, finalText);
                         direct.putExtra(ConstantUtil.EXTRA_PASTE_REQ_ID, reqId);
-                        // Hard expiry at +420ms (strictly BEFORE fallback starts at +480ms -> zero temporal overlap!)
+                        // Hard expiry strictly BEFORE fallback starts -> zero temporal overlap!
                         direct.putExtra(ConstantUtil.EXTRA_PASTE_EXPIRE_AT, expireAt);
                         sendBroadcast(direct);
                     } catch (Throwable ignored) {
@@ -1370,7 +1594,7 @@ public class BigBangMonitorService extends AccessibilityService {
                 }
                 runVerifiedUniversalPasteCascade(finalText, false, finalTargetPkg, freshCheck);
             };
-            handler.postDelayed(mPendingPasteFallbackRunnable, 560);
+            handler.postDelayed(mPendingPasteFallbackRunnable, isCrossUser ? 720 : 560);
         } else {
             mPendingDirectPasteReqId = 0L;
             mPendingDirectPasteAcked = false;
@@ -3068,6 +3292,31 @@ public class BigBangMonitorService extends AccessibilityService {
     private void handleBroadcastSafe(Context context, Intent intent) {
             String action = intent.getAction();
             if (action == null) return;
+
+            // Secondary user (e.g. ColorOS USER 999 MultiApp): NEVER pop local overlays or write isolated vault!
+            // Relay double-tap open, paste ACK, and Vector-captured text straight to USER 0!
+            if (isSecondaryUser()) {
+                if (action.equals(ConstantUtil.VAULT_OPEN_QUICK_OVERLAY_BROADCAST)) {
+                    String srcPkg = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_PKG);
+                    relayOpenQuickOverlayToUser0(srcPkg, getCurrentUserId());
+                } else if (action.equals(ConstantUtil.VAULT_DIRECT_PASTE_ACK_BROADCAST)) {
+                    long ackId = intent.getLongExtra(ConstantUtil.EXTRA_PASTE_REQ_ID, -1L);
+                    boolean ok = intent.getBooleanExtra(ConstantUtil.EXTRA_PASTE_SUCCESS, false);
+                    String method = intent.getStringExtra(ConstantUtil.EXTRA_PASTE_METHOD);
+                    if (ok && ackId > 0L) {
+                        relayDirectPasteAckToUser0(ackId, method);
+                    }
+                } else if (action.equals(ConstantUtil.LSPOSED_VAULT_TEXT_BROADCAST)) {
+                    String text = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_TEXT);
+                    String pkg = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_PKG);
+                    String method = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_METHOD);
+                    if (!TextUtils.isEmpty(text)) {
+                        relayVaultTextToUser0(pkg, text, method);
+                    }
+                }
+                return;
+            }
+
             if (action.equals(ConstantUtil.REFRESH_WHITE_LIST_BROADCAST)) {
                 readWhiteList();
             } else if (action.equals(ConstantUtil.FLOAT_REFRESH_WHITE_LIST_BROADCAST)) {
@@ -3100,7 +3349,8 @@ public class BigBangMonitorService extends AccessibilityService {
                 String pasteText = intent.getStringExtra(ConstantUtil.EXTRA_PASTE_TEXT);
                 String entryId = intent.getStringExtra(ConstantUtil.EXTRA_PASTE_ENTRY_ID);
                 String targetPkg = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_PKG);
-                pasteIntoActiveInput(pasteText, entryId, targetPkg);
+                int explicitUserId = intent.getIntExtra(ConstantUtil.EXTRA_VAULT_USER_ID, -1);
+                pasteIntoActiveInput(pasteText, entryId, targetPkg, explicitUserId);
             } else if (action.equals(ConstantUtil.VAULT_DIRECT_PASTE_ACK_BROADCAST)) {
                 long ackId = intent.getLongExtra(ConstantUtil.EXTRA_PASTE_REQ_ID, -1L);
                 boolean ok = intent.getBooleanExtra(ConstantUtil.EXTRA_PASTE_SUCCESS, false);
@@ -3120,10 +3370,21 @@ public class BigBangMonitorService extends AccessibilityService {
                         && !QuickVaultOverlayController.getInstance().isShowing()
                         && !mContinuousCollecting && !mAutoScrolling && !mManualOcrCollecting) {
                     captureSystemClipboardAsync();
-                    QuickVaultOverlayController.getInstance().show(srcPkg);
+                    QuickVaultOverlayController.getInstance().show(srcPkg, srcUserId);
                 }
             } else if (action.equals(ConstantUtil.LSPOSED_VAULT_TEXT_BROADCAST)) {
                 String text = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_TEXT);
+                if (TextUtils.isEmpty(text)) {
+                    String b64 = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_TEXT_B64);
+                    if (!TextUtils.isEmpty(b64)) {
+                        try {
+                            text = new String(
+                                    android.util.Base64.decode(b64, android.util.Base64.DEFAULT),
+                                    java.nio.charset.StandardCharsets.UTF_8);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
                 String pkg = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_PKG);
                 String method = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_METHOD);
                 if (!TextUtils.isEmpty(text)) {

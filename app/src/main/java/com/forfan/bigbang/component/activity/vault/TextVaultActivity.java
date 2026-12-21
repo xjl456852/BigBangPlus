@@ -992,7 +992,14 @@ public class TextVaultActivity extends BaseActivity {
         new AlertDialog.Builder(this)
                 .setTitle("🔗 已智能提取 " + count + " 条唯一链接")
                 .setView(edit)
-                .setPositiveButton("复制全部链接", (d, w) -> copyToClipboard(edit.getText().toString()))
+                .setPositiveButton("复制全部链接", (d, w) -> {
+                    String out = edit.getText().toString();
+                    if (!TextUtils.isEmpty(out.trim())) {
+                        TextVaultManager.getInstance(this).addEntry("", "提取链接", out, "编辑复制");
+                        renderFilteredList();
+                    }
+                    copyToClipboard(out, "已复制并存入历史（" + out.length() + " 字）");
+                })
                 .setNeutralButton("发送到分词", (d, w) -> openInBigBang(edit.getText().toString()))
                 .setNegativeButton("关闭", null)
                 .show();
@@ -1019,8 +1026,29 @@ public class TextVaultActivity extends BaseActivity {
         startActivity(intent);
     }
 
-    private void showEntryDetailDialog(TextVaultManager.VaultEntry entry) {
-        EditText edit = new EditText(this);
+    private void showEntryDetailDialog(final TextVaultManager.VaultEntry entry) {
+        EditText edit = new EditText(this) {
+            @Override
+            public boolean onTextContextMenuItem(int id) {
+                CharSequence cs = getText();
+                int s = Math.max(0, Math.min(getSelectionStart(), getSelectionEnd()));
+                int e = Math.max(0, Math.max(getSelectionStart(), getSelectionEnd()));
+                String slice = (cs != null && e > s && e <= cs.length())
+                        ? cs.subSequence(s, e).toString()
+                        : (cs != null ? cs.toString() : "");
+                boolean handled = super.onTextContextMenuItem(id);
+                if (handled && (id == android.R.id.copy || id == android.R.id.cut) && !TextUtils.isEmpty(slice.trim())) {
+                    TextVaultManager vault = TextVaultManager.getInstance(TextVaultActivity.this);
+                    vault.addEntry(entry.sourcePackage, "历史编辑复制", slice, "编辑复制");
+                    vault.markSelfClipboardWrite(slice);
+                    post(() -> {
+                        ToastUtil.show("已复制并加入历史（" + slice.length() + " 字）");
+                        renderFilteredList();
+                    });
+                }
+                return handled;
+            }
+        };
         edit.setText(entry.text);
         edit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         edit.setPadding(dp(14), dp(12), dp(14), dp(12));
@@ -1037,11 +1065,27 @@ public class TextVaultActivity extends BaseActivity {
                 })
                 .setNeutralButton("复制/分词", (d, w) -> {
                     String currentText = edit.getText().toString();
+                    if (TextUtils.isEmpty(currentText.trim())) {
+                        ToastUtil.show("内容为空");
+                        return;
+                    }
                     new AlertDialog.Builder(this)
-                            .setItems(new String[]{"复制到剪贴板", "发送到万能分词"}, (d2, which) -> {
+                            .setItems(new String[]{"复制并加入历史（保留原条）", "覆盖原条并复制", "发送到万能分词"}, (d2, which) -> {
                                 if (which == 0) {
-                                    copyToClipboard(currentText);
+                                    TextVaultManager.getInstance(this).addEntry(
+                                            entry.sourcePackage, "历史编辑复制", currentText, "编辑复制");
+                                    copyToClipboard(currentText, "已复制并加入历史（" + currentText.length() + " 字）");
+                                    renderFilteredList();
+                                } else if (which == 1) {
+                                    TextVaultManager.getInstance(this).updateEntryText(entry.id, currentText);
+                                    copyToClipboard(currentText, "已保存修改并复制（" + currentText.length() + " 字）");
+                                    renderFilteredList();
                                 } else {
+                                    if (!TextUtils.equals(currentText, entry.text)) {
+                                        TextVaultManager.getInstance(this).addEntry(
+                                                entry.sourcePackage, "历史编辑", currentText, "编辑保存");
+                                        renderFilteredList();
+                                    }
                                     openInBigBang(currentText);
                                 }
                             }).show();
@@ -1170,11 +1214,15 @@ public class TextVaultActivity extends BaseActivity {
     }
 
     private void copyToClipboard(String text) {
+        copyToClipboard(text, "已复制到剪贴板（" + (text == null ? 0 : text.length()) + " 字）");
+    }
+
+    private void copyToClipboard(String text, String toastMessage) {
         TextVaultManager.getInstance(this).markSelfClipboardWrite(text);
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm != null) {
             cm.setPrimaryClip(ClipData.newPlainText("WanNengFenCiExport", text));
-            ToastUtil.show("已复制到剪贴板（" + text.length() + " 字）");
+            ToastUtil.show(toastMessage);
         }
     }
 

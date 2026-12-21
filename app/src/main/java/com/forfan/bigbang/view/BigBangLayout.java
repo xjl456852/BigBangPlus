@@ -22,6 +22,7 @@ import androidx.core.view.NestedScrollingChild;
 import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.util.Log;
+import android.util.SparseArray;
 import android.view.DragEvent;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -32,6 +33,7 @@ import android.widget.TextView;
 
 import com.forfan.bigbang.R;
 import com.forfan.bigbang.util.ConstantUtil;
+import com.forfan.bigbang.util.LocalWordSegmenter;
 import com.forfan.bigbang.util.RegexUtil;
 import com.forfan.bigbang.util.ViewUtil;
 import com.shang.commonjar.contentProvider.SPHelper;
@@ -63,6 +65,7 @@ public class BigBangLayout extends ViewGroup implements BigBangHeader.ActionList
     private Item mTargetItem;
     private List<Line> mLines=new ArrayList<>();
     private List<Integer> mSectionIndex;
+    private SparseArray<String> mSpaceMap = new SparseArray<>();
     private int mActionBarTopHeight;
     private int mActionBarBottomHeight;
     private BigBangHeader mHeader;
@@ -98,6 +101,7 @@ public class BigBangLayout extends ViewGroup implements BigBangHeader.ActionList
 
     private boolean showSymbol = false;
     private boolean showSection = false;
+    private boolean showSpace = true;
 
     private Rect mDragSelectRect;
     private Paint mDragSelectPaint;
@@ -361,6 +365,17 @@ public class BigBangLayout extends ViewGroup implements BigBangHeader.ActionList
         requestLayout();
     }
 
+    public boolean isShowSpace() {
+        return showSpace;
+    }
+
+    public void setShowSpace(boolean showSpace) {
+        this.showSpace = showSpace;
+        if (mActionListener != null) {
+            mActionListener.onSelected(makeSelectedText());
+        }
+    }
+
     @Override
     protected void dispatchDraw(Canvas canvas) {
         super.dispatchDraw(canvas);
@@ -383,6 +398,7 @@ public class BigBangLayout extends ViewGroup implements BigBangHeader.ActionList
 
             mLines.clear();
             mSectionIndex.clear();
+            mSpaceMap.clear();
             Line currentLine = null;
             int currentLineWidth = contentWidthSize;
             boolean isEnter = true;
@@ -396,6 +412,11 @@ public class BigBangLayout extends ViewGroup implements BigBangHeader.ActionList
                 content = ((TextView) child).getText().toString();
 
                 child.setVisibility(VISIBLE);
+                if (LocalWordSegmenter.isHorizontalWhitespace(content)) {
+                    child.setVisibility(GONE);
+                    mSpaceMap.put(i, content);
+                    continue;
+                }
                 if (!showSymbol) {
                     if (RegexUtil.isSymbol(content)) {
                         child.setVisibility(GONE);
@@ -992,26 +1013,60 @@ public class BigBangLayout extends ViewGroup implements BigBangHeader.ActionList
 
     private String makeSelectedText() {
         StringBuilder builder = new StringBuilder();
-        int length = mLines.size();
-        for (int i = 0; i < length; i++) {
-            Line line = mLines.get(i);
-            boolean containEnter = false;
-            if (i < length - 1) {
-                Line nextLine = mLines.get(i + 1);
-                int thisLineLastIndex = line.getItems().get(line.getItems().size() - 1).index;
-                int nextLineFirstIndex = nextLine.getItems().get(nextLine.getItems().size() - 1).index;
-                for (int j = thisLineLastIndex; j < nextLineFirstIndex; j++) {
-                    if (mSectionIndex.contains(j)) {
-                        containEnter = true;
+        Item prevSelected = null;
+        for (Line line : mLines) {
+            List<Item> items = line.getItems();
+            if (items == null) continue;
+            for (Item item : items) {
+                if (item.view.getVisibility() != View.VISIBLE || !item.isSelected()) {
+                    continue;
+                }
+                if (prevSelected != null) {
+                    boolean hasEnter = false;
+                    boolean hasVisibleUnselectedBetween = false;
+                    boolean hasAnySpace = false;
+                    StringBuilder exactSpaceBetween = new StringBuilder();
+                    if (item.index > prevSelected.index) {
+                        for (int k = prevSelected.index + 1; k < item.index; k++) {
+                            if (mSectionIndex.contains(k)) {
+                                hasEnter = true;
+                            }
+                            String sp = mSpaceMap.get(k);
+                            if (sp != null) {
+                                hasAnySpace = true;
+                                exactSpaceBetween.append(sp);
+                            } else if (!mSectionIndex.contains(k)) {
+                                View betweenView = getChildAt(k);
+                                if (betweenView != null && betweenView != mHeader
+                                        && betweenView.getVisibility() == View.VISIBLE) {
+                                    hasVisibleUnselectedBetween = true;
+                                }
+                            }
+                        }
+                    }
+                    if (hasEnter && showSection) {
+                        builder.append("\n");
+                    } else if (showSpace) {
+                        if (hasAnySpace) {
+                            if (!hasVisibleUnselectedBetween && exactSpaceBetween.length() > 0) {
+                                builder.append(exactSpaceBetween);
+                            } else {
+                                builder.append(" ");
+                            }
+                        } else if (autoAddBlanks) {
+                            String prevTxt = prevSelected.getText().toString();
+                            if (prevTxt.matches("[a-zA-Z0-9]+")) {
+                                builder.append(" ");
+                            }
+                        }
                     }
                 }
-            }
-            builder.append(line.getSelectedText());
-            if (containEnter&&showSection) {
-                builder.append("\n");
+                builder.append(item.getText().toString());
+                prevSelected = item;
             }
         }
-        return builder.toString().replaceAll("[\\n]+","\n").trim();
+        String out = builder.toString().replaceAll("[\\n]+", "\n");
+        return showSpace ? out.replaceAll("^\\n+|\\n+$", "") : out.trim();
     }
 
     @Override

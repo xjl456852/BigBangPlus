@@ -71,6 +71,9 @@ public final class ListenClipboardService extends Service {
     };
 
     public static void start(Context context) {
+        if (BigBangMonitorService.isSecondaryUser()) {
+            return;
+        }
         try {
             Intent serviceIntent = new Intent(context, ListenClipboardService.class);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
@@ -87,6 +90,10 @@ public final class ListenClipboardService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        if (BigBangMonitorService.isSecondaryUser()) {
+            stopSelf();
+            return;
+        }
         NotificationHelper.ensureChannels(this);
         mClipboardWatcher = ClipboardManagerCompat.create(this);
         Global.init(this);
@@ -129,6 +136,10 @@ public final class ListenClipboardService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (BigBangMonitorService.isSecondaryUser()) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         adjustService();
         return START_STICKY;
     }

@@ -44,8 +44,20 @@ public final class LocalWordSegmenter {
                     + "|\\d+(?:\\.\\d+)?%?"                                    // Numbers / decimals / percent
                     + "|[\\u4e00-\\u9fa5]+"                                    // Pure Chinese runs -> Jieba DAG+HMM
                     + "|\\n"                                                   // Explicit newlines
+                    + "|[ \\t\\u00A0\\u3000]+"                                 // Horizontal whitespace runs (preserved!)
                     + "|[^\\s]"                                                // Punctuation / symbols / emoji
     );
+
+    public static boolean isHorizontalWhitespace(String s) {
+        if (TextUtils.isEmpty(s)) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c != ' ' && c != '\t' && c != '\u00A0' && c != '\u3000') {
+                return false;
+            }
+        }
+        return true;
+    }
 
     private static volatile JiebaSegmenter sJieba;
     private static volatile boolean sJiebaInitFailed = false;

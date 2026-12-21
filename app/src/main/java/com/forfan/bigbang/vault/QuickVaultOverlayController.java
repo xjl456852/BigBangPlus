@@ -46,6 +46,7 @@ import com.forfan.bigbang.util.ConstantUtil;
 import com.forfan.bigbang.util.LocalWordSegmenter;
 import com.forfan.bigbang.util.NotificationHelper;
 import com.forfan.bigbang.util.ToastUtil;
+import com.shang.commonjar.contentProvider.SPHelper;
 
 import java.io.File;
 import java.text.SimpleDateFormat;
@@ -96,19 +97,23 @@ public class QuickVaultOverlayController {
     private TextView mBtnBangMode;
     private TextView mBtnDragLock;
     private TextView mBtnPunctToggle;
+    private TextView mBtnSpaceToggle;
     private ScrollView mBangScrollView;
     private InlineWordFlowLayout mWordFlow;
     private TextView mTvBangLoading;
     private String mBangSourceText = "";
     private boolean mBangFineCharMode = false;
     private boolean mBangHidePunct = false;
+    private boolean mBangKeepSpace = true;
     private boolean mBangDragSelectMode = true;
     private final List<String> mBangTokens = new ArrayList<>();
+    private final List<String> mBangLeadingSpaces = new ArrayList<>();
     private final List<Boolean> mBangSelected = new ArrayList<>();
 
     private String mCurrentCategory = TextVaultManager.CAT_ALL;
     private String mCurrentQuery = "";
     private String mSourcePackage = "";
+    private int mSourceUserId = 0;
     private volatile boolean mShowing = false;
     private volatile long mLastShowReqMs = 0L;
     private volatile long mLastPasteTriggerMs = 0L;
@@ -135,12 +140,23 @@ public class QuickVaultOverlayController {
     }
 
     public void show(final String sourcePackage) {
+        show(sourcePackage, 0);
+    }
+
+    public void show(final String sourcePackage, final int sourceUserId) {
+        // Secondary Android user (e.g. ColorOS USER 999 MultiApp): NEVER add local overlay (causes OplusViewRootImpl error)!
+        // Relay straight to USER 0 so USER 0 opens the unified shared History sheet!
+        if (BigBangMonitorService.isSecondaryUser()) {
+            BigBangMonitorService.relayOpenQuickOverlayToUser0(sourcePackage,
+                    sourceUserId > 0 ? sourceUserId : BigBangMonitorService.getCurrentUserId());
+            return;
+        }
         long now = android.os.SystemClock.elapsedRealtime();
         if (mShowing || (now - mLastShowReqMs) < 350L) {
             return;
         }
         mLastShowReqMs = now;
-        mMainHandler.post(() -> showInternal(sourcePackage));
+        mMainHandler.post(() -> showInternal(sourcePackage, sourceUserId));
     }
 
     public void dismiss() {
@@ -151,13 +167,19 @@ public class QuickVaultOverlayController {
         mMainHandler.post(this::dismissInternal);
     }
 
-    private void showInternal(String sourcePackage) {
+    private void showInternal(String sourcePackage, int sourceUserId) {
+        if (BigBangMonitorService.isSecondaryUser()) {
+            BigBangMonitorService.relayOpenQuickOverlayToUser0(sourcePackage,
+                    sourceUserId > 0 ? sourceUserId : BigBangMonitorService.getCurrentUserId());
+            return;
+        }
         if (!Settings.canDrawOverlays(mAppContext) && !BigBangMonitorService.isServiceRunning()) {
             ToastUtil.show("请先授予万能分词悬浮窗权限以启用输入框双击历史");
             return;
         }
         dismissInternal();
         mSourcePackage = sourcePackage == null ? "" : sourcePackage;
+        mSourceUserId = sourceUserId;
         mCurrentCategory = TextVaultManager.CAT_ALL;
         mCurrentQuery = "";
 
@@ -481,6 +503,13 @@ public class QuickVaultOverlayController {
             rebuildWordChips();
         });
         utilRow.addView(mBtnPunctToggle);
+        mBtnSpaceToggle = makeSmallBtn("空格:留", "#0D9488", v -> {
+            mBangKeepSpace = !mBangKeepSpace;
+            SPHelper.save(ConstantUtil.REMAIN_SPACE, mBangKeepSpace);
+            updateSpaceToggleStyle();
+            updateBangPreview();
+        });
+        utilRow.addView(mBtnSpaceToggle);
         pane.addView(utilRow, uLp);
 
         // Scrollable word chip flow area
@@ -559,9 +588,11 @@ public class QuickVaultOverlayController {
         mBangSourceText = text;
         mBangFineCharMode = false;
         mBangHidePunct = false;
+        mBangKeepSpace = SPHelper.getBoolean(ConstantUtil.REMAIN_SPACE, true);
         mBangDragSelectMode = true;
         if (mBtnBangMode != null) mBtnBangMode.setText("智能分词");
         if (mBtnPunctToggle != null) mBtnPunctToggle.setText("标点:显");
+        updateSpaceToggleStyle();
         updateDragLockStyle();
 
         if (mHistoryPane != null) mHistoryPane.setVisibility(View.GONE);
@@ -573,6 +604,7 @@ public class QuickVaultOverlayController {
         if (mWordFlow == null || mTvBangLoading == null) return;
         mWordFlow.removeAllViews();
         mBangTokens.clear();
+        mBangLeadingSpaces.clear();
         mBangSelected.clear();
         mTvBangLoading.setText("正在离线 Jieba 分词…");
         mTvBangLoading.setVisibility(View.VISIBLE);
@@ -592,12 +624,23 @@ public class QuickVaultOverlayController {
         if (!mShowing || !TextUtils.equals(expectedSource, mBangSourceText)) return;
         mTvBangLoading.setVisibility(View.GONE);
         mBangTokens.clear();
+        mBangLeadingSpaces.clear();
         mBangSelected.clear();
         if (tokens != null) {
+            StringBuilder pendingSpace = new StringBuilder();
             for (String t : tokens) {
-                if (t == null || "\n".equals(t) || "\r".equals(t)) continue;
+                if (t == null || "\n".equals(t) || "\r".equals(t)) {
+                    pendingSpace.setLength(0);
+                    continue;
+                }
+                if (LocalWordSegmenter.isHorizontalWhitespace(t)) {
+                    pendingSpace.append(t);
+                    continue;
+                }
                 mBangTokens.add(t);
+                mBangLeadingSpaces.add(pendingSpace.toString());
                 mBangSelected.add(Boolean.FALSE);
+                pendingSpace.setLength(0);
             }
         }
         rebuildWordChips();
@@ -662,14 +705,39 @@ public class QuickVaultOverlayController {
 
     private String getBangSelectedText() {
         StringBuilder sb = new StringBuilder();
+        int prevSelectedIdx = -1;
         for (int i = 0; i < mBangTokens.size() && i < mBangSelected.size(); i++) {
             if (Boolean.TRUE.equals(mBangSelected.get(i))) {
                 String tok = mBangTokens.get(i);
                 if (mBangHidePunct && PURE_PUNCT.matcher(tok).matches()) continue;
+                if (prevSelectedIdx >= 0 && mBangKeepSpace) {
+                    boolean hadSpace = false;
+                    StringBuilder exactSpace = new StringBuilder();
+                    boolean contiguous = (i == prevSelectedIdx + 1);
+                    for (int k = prevSelectedIdx + 1; k <= i; k++) {
+                        if (k < mBangLeadingSpaces.size() && !mBangLeadingSpaces.get(k).isEmpty()) {
+                            hadSpace = true;
+                            exactSpace.append(mBangLeadingSpaces.get(k));
+                        }
+                    }
+                    if (hadSpace) {
+                        sb.append(contiguous ? exactSpace.toString() : " ");
+                    }
+                }
                 sb.append(tok);
+                prevSelectedIdx = i;
             }
         }
         return sb.toString();
+    }
+
+    private void updateSpaceToggleStyle() {
+        if (mBtnSpaceToggle == null) return;
+        mBtnSpaceToggle.setText(mBangKeepSpace ? "空格:留" : "空格:去");
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(Color.parseColor(mBangKeepSpace ? "#0D9488" : "#475569"));
+        d.setCornerRadius(dp(8));
+        mBtnSpaceToggle.setBackground(d);
     }
 
     private void updateBangPreview() {
@@ -1133,6 +1201,7 @@ public class QuickVaultOverlayController {
         } catch (Throwable ignored) {
         }
         final String targetPkg = mSourcePackage;
+        final int targetUserId = mSourceUserId;
         dismissDeferred();
         mMainHandler.postDelayed(() -> {
             Intent i = new Intent(ConstantUtil.VAULT_PASTE_TO_INPUT_BROADCAST);
@@ -1142,6 +1211,7 @@ public class QuickVaultOverlayController {
             if (!TextUtils.isEmpty(targetPkg)) {
                 i.putExtra(ConstantUtil.EXTRA_VAULT_PKG, targetPkg);
             }
+            i.putExtra(ConstantUtil.EXTRA_VAULT_USER_ID, targetUserId);
             mAppContext.sendBroadcast(i);
         }, 40);
     }
@@ -1157,6 +1227,7 @@ public class QuickVaultOverlayController {
         } catch (Throwable ignored) {
         }
         final String targetPkg = mSourcePackage;
+        final int targetUserId = mSourceUserId;
         dismissDeferred();
         mMainHandler.postDelayed(() -> {
             Intent i = new Intent(ConstantUtil.VAULT_PASTE_TO_INPUT_BROADCAST);
@@ -1166,6 +1237,7 @@ public class QuickVaultOverlayController {
             if (!TextUtils.isEmpty(targetPkg)) {
                 i.putExtra(ConstantUtil.EXTRA_VAULT_PKG, targetPkg);
             }
+            i.putExtra(ConstantUtil.EXTRA_VAULT_USER_ID, targetUserId);
             mAppContext.sendBroadcast(i);
         }, 40);
     }

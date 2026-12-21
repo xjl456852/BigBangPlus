@@ -249,6 +249,17 @@
             android:theme="@style/BaseAppTheme" />
 
         <receiver
+            android:name=".component.MultiUserRelayReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.xjl.bigbangplus.VAULT_OPEN_QUICK_OVERLAY" />
+                <action android:name="com.xjl.bigbangplus.VAULT_DIRECT_PASTE_ACK" />
+                <action android:name="com.xjl.bigbangplus.LSPOSED_VAULT_TEXT" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
             android:name=".component.WakeUpBroadcastReceiver"
             android:enabled="false"
             android:exported="false">

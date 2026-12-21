@@ -79,6 +79,7 @@ public class BigBangActivity extends BaseActivity {
 
     private List<String> netWordSegments;
     private boolean hasInitializedMode = false;
+    private boolean hasInitializedSpace = false;
 
 
     int alpha;
@@ -213,6 +214,8 @@ public class BigBangActivity extends BaseActivity {
 //        }
         bigBangLayoutWrapper.setShowSymbol(remainSymbol);
         bigBangLayoutWrapper.setShowSection(SPHelper.getBoolean(ConstantUtil.REMAIN_SECTION, false));
+        bigBangLayoutWrapper.setShowSpace(SPHelper.getBoolean(ConstantUtil.REMAIN_SPACE, true));
+        hasInitializedSpace = true;
         originString = str;
         String finalStr = str;
         bigBangLayoutWrapper.setActionListener(bigBangActionListener);
@@ -226,6 +229,7 @@ public class BigBangActivity extends BaseActivity {
         netWordSegments = null;
         originString=null;
         hasInitializedMode = false;
+        hasInitializedSpace = false;
         init();
     }
 
@@ -499,6 +503,14 @@ public class BigBangActivity extends BaseActivity {
         public void onSwitchSection(boolean isShow) {
             SPHelper.save(ConstantUtil.REMAIN_SECTION, isShow);
             UrlCountUtil.onEvent(UrlCountUtil.CLICK_BIGBANG_REMAIN_SECTION);
+        }
+
+        @Override
+        public void onSwitchSpace(boolean isShow) {
+            SPHelper.save(ConstantUtil.REMAIN_SPACE, isShow);
+            if (hasInitializedSpace) {
+                ToastUtil.show(isShow ? "保留空格：开（复制时保留原空格）" : "保留空格：关（复制时自动去除空格）");
+            }
         }
 
         @Override

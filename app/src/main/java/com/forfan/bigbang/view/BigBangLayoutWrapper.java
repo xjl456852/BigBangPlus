@@ -180,6 +180,14 @@ public class BigBangLayoutWrapper extends FrameLayout  {
                     mActionListener.onSwitchSection(isShow);
                 }
             }
+
+            @Override
+            public void onSwitchSpace(boolean isShow) {
+                mBigBangLayout.setShowSpace(isShow);
+                if (mActionListener!=null){
+                    mActionListener.onSwitchSpace(isShow);
+                }
+            }
         });
 
     }
@@ -195,6 +203,10 @@ public class BigBangLayoutWrapper extends FrameLayout  {
 
     public void setShowSection(boolean showSection) {
         mBottom.setShowSection(showSection);
+    }
+
+    public void setShowSpace(boolean showSpace) {
+        mBottom.setShowSpace(showSpace);
     }
 
     public void setFullScreenMode(boolean fullScreenMode){
@@ -291,6 +303,8 @@ public class BigBangLayoutWrapper extends FrameLayout  {
         void onSwitchSymbol(boolean isShow);
 
         void onSwitchSection(boolean isShow);
+
+        default void onSwitchSpace(boolean isShow) {}
 
         void onDragSelection();
     }

@@ -78,6 +78,7 @@ public class XposedBigBang implements IXposedHookLoadPackage {
     private long mLastHandledUpEventTime = -1L;
     private long mLastHandledUpDownTime = -1L;
     private long mLastInputTapUpTime = 0L;
+    private float mLastTap1RawX = 0f;
     private int mLastInputTapViewHash = 0;
     private long mLastDoubleTapPrefReloadMs = 0L;
     private boolean mCachedDoubleTapEnabled = true;
@@ -399,12 +400,15 @@ public class XposedBigBang implements IXposedHookLoadPackage {
             return;
         }
         float density = ctx.getResources().getDisplayMetrics().density;
-        float maxSlop = Math.max(24f, 28f * density);
+        float maxSlop = Math.max(18f, 18f * density);
         long pressDuration = upTime - mInputDownTime;
         float rawX = ev.getRawX();
         float rawY = ev.getRawY();
         double moveDist = Math.hypot(rawX - mInputDownX, rawY - mInputDownY);
-        if (pressDuration < 0 || pressDuration > 380L || moveDist > maxSlop) {
+        // Any long-press (>260ms) or finger drag (>18dp) cancels pending double-tap state!
+        if (pressDuration < 0 || pressDuration > 260L || moveDist > maxSlop) {
+            mLastInputTapUpTime = 0L;
+            mLastInputTapViewHash = 0;
             return;
         }
 
@@ -431,12 +435,15 @@ public class XposedBigBang implements IXposedHookLoadPackage {
         long now = android.os.SystemClock.elapsedRealtime();
         int thresholdMs = Math.max(200, Math.min(1000, mCachedDoubleTapIntervalMs));
         long dt = now - mLastInputTapUpTime;
-        if (mLastInputTapUpTime > 0 && dt >= 45L && dt <= thresholdMs) {
+        float maxHorizontalDrift = Math.max(48f, 64f * density);
+        boolean nearSameX = Math.abs(rawX - mLastTap1RawX) <= maxHorizontalDrift;
+        if (mLastInputTapUpTime > 0 && dt >= 45L && dt <= thresholdMs && nearSameX) {
             mLastInputTapUpTime = 0L;
             mLastInputTapViewHash = 0;
             dispatchOpenQuickOverlay(ctx, hostPkg);
         } else {
             mLastInputTapUpTime = now;
+            mLastTap1RawX = rawX;
             mLastInputTapViewHash = System.identityHashCode(matchedInput);
         }
     }
