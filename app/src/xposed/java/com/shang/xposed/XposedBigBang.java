@@ -1,6 +1,7 @@
 package com.shang.xposed;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -17,6 +18,7 @@ import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodManager;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -52,6 +54,8 @@ public class XposedBigBang implements IXposedHookLoadPackage {
 
     private static final String TAG = "XposedBigBang";
     public static final int NON_SELECTION = 3;
+    // Guard against duplicate handleLoadPackage invocations inside multi-APK / Tinker apps (like WeChat!)
+    private static final Set<String> sHookedPackages = Collections.synchronizedSet(new HashSet<>());
 
     private final TouchEventHandler mTouchHandler = new TouchEventHandler();
     private final XposedUniversalCopyHandler mUniversalCopyHandler = new XposedUniversalCopyHandler();
@@ -84,6 +88,9 @@ public class XposedBigBang implements IXposedHookLoadPackage {
                 || "com.android.systemui".equals(pkg)
                 || "org.lsposed.manager".equals(pkg)
                 || "de.robv.android.xposed.installer".equals(pkg)) {
+            return;
+        }
+        if (!sHookedPackages.add(pkg)) {
             return;
         }
 
@@ -314,11 +321,79 @@ public class XposedBigBang implements IXposedHookLoadPackage {
                             mLastInputTapViewHash = 0;
                             Intent openIntent = new Intent(VAULT_OPEN_QUICK_OVERLAY_BROADCAST);
                             openIntent.setPackage(PACKAGE_NAME);
+                            openIntent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
                             openIntent.putExtra(EXTRA_VAULT_PKG, pkg);
                             activity.sendBroadcast(openIntent);
                         } else {
                             mLastInputTapUpTime = now;
                             mLastInputTapViewHash = viewHash;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+
+            // Also hook Dialog.dispatchTouchEvent for login / password / comment modal dialogs!
+            findAndHookMethod(Dialog.class, "dispatchTouchEvent", MotionEvent.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    MotionEvent ev = (MotionEvent) param.args[0];
+                    if (ev != null && ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                        mInputDownX = ev.getRawX();
+                        mInputDownY = ev.getRawY();
+                        mInputDownTime = ev.getEventTime();
+                    }
+                }
+
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        MotionEvent ev = (MotionEvent) param.args[0];
+                        if (ev == null || ev.getActionMasked() != MotionEvent.ACTION_UP) return;
+                        Dialog dialog = (Dialog) param.thisObject;
+                        if (dialog == null || !dialog.isShowing()) return;
+                        Context ctx = dialog.getContext();
+                        if (ctx == null || isKeyBoardOrLauncher(ctx, pkg)) return;
+                        Window win = dialog.getWindow();
+                        View decor = win != null ? win.getDecorView() : null;
+                        if (decor == null) return;
+
+                        float density = ctx.getResources().getDisplayMetrics().density;
+                        float maxSlop = Math.max(24f, 28f * density);
+                        long pressDuration = ev.getEventTime() - mInputDownTime;
+                        float rawX = ev.getRawX();
+                        float rawY = ev.getRawY();
+                        double moveDist = Math.hypot(rawX - mInputDownX, rawY - mInputDownY);
+                        if (pressDuration < 0 || pressDuration > 350L || moveDist > maxSlop) {
+                            return;
+                        }
+
+                        int screenH = ctx.getResources().getDisplayMetrics().heightPixels;
+                        int pad = Math.round(18f * density);
+                        View focus = dialog.getCurrentFocus();
+                        View matchedInput = (focus != null && isLikelyInputView(focus, screenH)
+                                && isPointInsideView(focus, rawX, rawY, pad))
+                                ? focus
+                                : findTappedInputViewRecursive(decor, rawX, rawY, pad, screenH, 0);
+                        if (matchedInput == null) return;
+
+                        mUniversalCopyHandler.recordLastInputView(mUniversalCopyHandler.getCurrentActivity(), matchedInput);
+                        if (!isInputDoubleTapEnabledCached()) return;
+
+                        long now = android.os.SystemClock.elapsedRealtime();
+                        int thresholdMs = Math.max(200, Math.min(1000, mCachedDoubleTapIntervalMs));
+                        long dt = now - mLastInputTapUpTime;
+                        if (mLastInputTapUpTime > 0 && dt >= 45L && dt <= thresholdMs) {
+                            mLastInputTapUpTime = 0L;
+                            mLastInputTapViewHash = 0;
+                            Intent openIntent = new Intent(VAULT_OPEN_QUICK_OVERLAY_BROADCAST);
+                            openIntent.setPackage(PACKAGE_NAME);
+                            openIntent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+                            openIntent.putExtra(EXTRA_VAULT_PKG, pkg);
+                            ctx.sendBroadcast(openIntent);
+                        } else {
+                            mLastInputTapUpTime = now;
+                            mLastInputTapViewHash = System.identityHashCode(matchedInput);
                         }
                     } catch (Throwable ignored) {
                     }
@@ -393,7 +468,8 @@ public class XposedBigBang implements IXposedHookLoadPackage {
         }
         if (cls.contains("CustomTextView") || cls.contains("MMFlexEdit") || cls.contains("PasterEdit")
                 || cls.contains("MMEditText") || cls.contains("ChatEdit") || lower.contains("cedit")
-                || lower.contains("edittext")) {
+                || lower.contains("edittext") || lower.contains("password") || lower.contains("passwd")
+                || lower.contains("pwdinput") || lower.contains("pwdedit") || lower.contains("safeedit")) {
             return true;
         }
         try {

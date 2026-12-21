@@ -11,6 +11,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.Editable;
 import android.text.Selection;
 import android.text.TextUtils;
@@ -34,6 +35,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
+import static com.shang.xposed.XposedConstant.EXTRA_PASTE_EXPIRE_AT;
 import static com.shang.xposed.XposedConstant.EXTRA_PASTE_METHOD;
 import static com.shang.xposed.XposedConstant.EXTRA_PASTE_REQ_ID;
 import static com.shang.xposed.XposedConstant.EXTRA_PASTE_SUCCESS;
@@ -53,6 +55,9 @@ import static com.shang.xposed.XposedConstant.VAULT_DIRECT_PASTE_BROADCAST;
  */
 public class XposedUniversalCopyHandler {
     public static final String TAG = "UniversalCopyHandler";
+
+    private static final Object PASTE_DEDUP_LOCK = new Object();
+    private static volatile long sLastHandledPasteReqId = -1L;
 
     private final List<Activity> mActivities = new ArrayList<>();
     private WeakReference<Activity> mResumedActivityRef = new WeakReference<>(null);
@@ -268,7 +273,8 @@ public class XposedUniversalCopyHandler {
                 final String pasteText = intent.getStringExtra(EXTRA_PASTE_TEXT);
                 final long reqId = intent.getLongExtra(EXTRA_PASTE_REQ_ID, 0L);
                 final String targetPkg = intent.getStringExtra(EXTRA_PASTE_TARGET_PKG);
-                handler.post(() -> handleDirectPaste(pasteText, reqId, targetPkg));
+                final long expireAt = intent.getLongExtra(EXTRA_PASTE_EXPIRE_AT, 0L);
+                handler.post(() -> handleDirectPaste(pasteText, reqId, targetPkg, expireAt));
             } else if (UNIVERSAL_COPY_BROADCAST_XP.equals(action)) {
                 handler.post(XposedUniversalCopyHandler.this::startUniversalCopy);
             }
@@ -279,8 +285,12 @@ public class XposedUniversalCopyHandler {
     // Penetrates WeChat CustomTextView (cedit), MMEditText, WeWork, QQ, Alipay, Compose, Flutter,
     // WebView/X5, and custom anti-paste editors with zero clipboard race conditions & real verification!
 
-    private void handleDirectPaste(String text, long reqId, String targetPkg) {
+    private void handleDirectPaste(String text, long reqId, String targetPkg, long expireAt) {
         if (TextUtils.isEmpty(text)) {
+            return;
+        }
+        // Strict expiration barrier: if OS broadcast queue delayed this past the fallback boundary, drop it so double-paste is IMPOSSIBLE!
+        if (expireAt > 0L && SystemClock.elapsedRealtime() > expireAt) {
             return;
         }
         Activity top = getCurrentActivity();
@@ -300,6 +310,16 @@ public class XposedUniversalCopyHandler {
             return;
         }
 
+        // Process-wide reqId dedup guard (prevents double-execution even in multi-APK / Tinker apps)
+        if (reqId > 0L) {
+            synchronized (PASTE_DEDUP_LOCK) {
+                if (reqId == sLastHandledPasteReqId) {
+                    return;
+                }
+                sLastHandledPasteReqId = reqId;
+            }
+        }
+
         View target = resolveTargetInputView(top, decor);
         if (target == null) {
             return;
@@ -317,6 +337,7 @@ public class XposedUniversalCopyHandler {
             try {
                 Intent ack = new Intent(VAULT_DIRECT_PASTE_ACK_BROADCAST);
                 ack.setPackage(PACKAGE_NAME);
+                ack.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
                 ack.putExtra(EXTRA_PASTE_REQ_ID, reqId);
                 ack.putExtra(EXTRA_PASTE_SUCCESS, true);
                 ack.putExtra(EXTRA_PASTE_METHOD, method);
@@ -421,7 +442,8 @@ public class XposedUniversalCopyHandler {
         String lower = cls.toLowerCase(Locale.US);
         if (cls.contains("CustomTextView") || cls.contains("MMFlexEdit") || cls.contains("PasterEdit")
                 || cls.contains("MMEditText") || cls.contains("ChatEdit") || lower.contains("cedit")
-                || lower.contains("edittext")) {
+                || lower.contains("edittext") || lower.contains("password") || lower.contains("passwd")
+                || lower.contains("pwdinput") || lower.contains("pwdedit") || lower.contains("safeedit")) {
             return true;
         }
         try {
@@ -550,7 +572,40 @@ public class XposedUniversalCopyHandler {
         applyViewSelection(hostView, newCursor);
 
         String afterStr = editable.toString();
-        return !TextUtils.equals(beforeStr, afterStr) || TextUtils.equals(replacedSlice, text);
+        if (!TextUtils.equals(beforeStr, afterStr) || TextUtils.equals(replacedSlice, text)) {
+            return true;
+        }
+
+        // Anti-paste InputFilter bypass: some password/bank EditTexts reject bulk inserts (source.length() > 1)!
+        // Retrying character-by-character sends length=1 edits that pass single-keystroke InputFilters cleanly!
+        if (text.length() > 1 && text.length() <= 64) {
+            int cur = Math.max(0, Math.min(start, editable.length()));
+            if (end > start && end <= editable.length()) {
+                try {
+                    editable.delete(start, end);
+                    cur = Math.min(start, editable.length());
+                } catch (Throwable ignored) {
+                }
+            }
+            for (int i = 0; i < text.length(); i++) {
+                int beforeCharLen = editable.length();
+                int safeCur = Math.max(0, Math.min(cur, beforeCharLen));
+                editable.insert(safeCur, String.valueOf(text.charAt(i)));
+                if (editable.length() > beforeCharLen) {
+                    cur = safeCur + (editable.length() - beforeCharLen);
+                } else {
+                    cur = Math.min(safeCur + 1, editable.length());
+                }
+            }
+            int finalCursor = Math.min(editable.length(), cur);
+            try {
+                Selection.setSelection(editable, finalCursor);
+            } catch (Throwable ignored) {
+            }
+            applyViewSelection(hostView, finalCursor);
+            return !TextUtils.equals(beforeStr, editable.toString());
+        }
+        return false;
     }
 
     private int[] readSelectionFromView(View v) {
@@ -640,6 +695,26 @@ public class XposedUniversalCopyHandler {
             if (beforeCursor != null && !TextUtils.equals(beforeCursor, afterCursor)) {
                 return true;
             }
+        }
+        // If bulk commitText was rejected by a length>1 anti-paste filter, retry char-by-char!
+        if (text.length() > 1 && text.length() <= 64
+                && ((beforeViewText != null && afterViewText != null && TextUtils.equals(beforeViewText, afterViewText))
+                || (beforeCursor != null && afterCursor != null && TextUtils.equals(beforeCursor, afterCursor)))) {
+            for (int i = 0; i < text.length(); i++) {
+                try {
+                    ic.commitText(String.valueOf(text.charAt(i)), 1);
+                } catch (Throwable ignored) {
+                }
+            }
+            String afterCharView = readTextFromView(target);
+            if (beforeViewText != null && afterCharView != null && !TextUtils.equals(beforeViewText, afterCharView)) {
+                return true;
+            }
+            CharSequence afterCharCursor = safeGetTextBeforeCursor(ic, Math.min(32, text.length() + 4));
+            if (afterCharCursor != null && beforeCursor != null && !TextUtils.equals(beforeCursor, afterCharCursor)) {
+                return true;
+            }
+            return false;
         }
         // If we could synchronously observe before & after text and NOTHING changed, reject false positive!
         if (beforeViewText != null && afterViewText != null && TextUtils.equals(beforeViewText, afterViewText)) {

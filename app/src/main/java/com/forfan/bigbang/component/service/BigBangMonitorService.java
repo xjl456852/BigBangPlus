@@ -225,6 +225,9 @@ public class BigBangMonitorService extends AccessibilityService {
     private volatile boolean mPendingDirectPasteAcked = false;
     private volatile int mPendingDirectPasteLen = 0;
     private Runnable mPendingPasteFallbackRunnable;
+    private volatile long mLastInputTextMutatedMs = 0L;
+    private volatile String mLastInputTextMutatedPkg = "";
+    private volatile int mLastInputTextAddedCount = 0;
     private long mLastContinuousCaptureMs = 0L;
     private final Runnable mTrailingContinuousCaptureRunnable = this::captureContinuousAccessibilityFrame;
     private int mAutoScrollNoNewCount = 0;
@@ -349,6 +352,7 @@ public class BigBangMonitorService extends AccessibilityService {
                     AccessibilityEvent.TYPE_VIEW_CLICKED
                             | AccessibilityEvent.TYPE_VIEW_LONG_CLICKED
                             | AccessibilityEvent.TYPE_VIEW_FOCUSED
+                            | AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
                             | AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
                             | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                             | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
@@ -359,6 +363,7 @@ public class BigBangMonitorService extends AccessibilityService {
                     AccessibilityEvent.TYPE_VIEW_CLICKED
                             | AccessibilityEvent.TYPE_VIEW_LONG_CLICKED
                             | AccessibilityEvent.TYPE_VIEW_FOCUSED
+                            | AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
                             | AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
                             | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
             info.notificationTimeout = 25;
@@ -553,6 +558,21 @@ public class BigBangMonitorService extends AccessibilityService {
         }
 
         if (!isRun) return;
+
+        // Track actual OS-level text mutations (0% idle cost; fires even on redacted password fields & WebViews!)
+        if (type == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
+            String tcPkg = event.getPackageName() == null ? "" : event.getPackageName().toString();
+            if (!TextUtils.isEmpty(tcPkg) && !getPackageName().equals(tcPkg)) {
+                long nowTc = SystemClock.elapsedRealtime();
+                mLastTextChangedMs = nowTc;
+                if (event.getAddedCount() > 0 || event.getRemovedCount() > 0) {
+                    mLastInputTextMutatedMs = nowTc;
+                    mLastInputTextMutatedPkg = tcPkg;
+                    mLastInputTextAddedCount = event.getAddedCount();
+                }
+            }
+            return;
+        }
 
         // Track focused input boxes & detect rapid double-tap (including WeChat CustomTextView & special inputs!)
         if (type == AccessibilityEvent.TYPE_VIEW_FOCUSED
@@ -809,7 +829,11 @@ public class BigBangMonitorService extends AccessibilityService {
             return true;
         }
         String lower = name.toLowerCase(java.util.Locale.US);
-        return lower.contains("edittext") || (isWeChat && lower.contains("cedit"));
+        return lower.contains("edittext")
+                || lower.contains("password") || lower.contains("passwd")
+                || lower.contains("pwdinput") || lower.contains("pwdedit")
+                || lower.contains("safeedit") || lower.contains("verifycode")
+                || (isWeChat && lower.contains("cedit"));
     }
 
     private boolean isEditableNode(AccessibilityNodeInfo node) {
@@ -820,6 +844,7 @@ public class BigBangMonitorService extends AccessibilityService {
         if (node == null) return false;
         try {
             if (node.isEditable()) return true;
+            if (node.isPassword() && node.isEnabled() && node.isFocusable()) return true;
             // Check explicit paste / setText accessibility actions (catches custom CEdit views!)
             List<AccessibilityNodeInfo.AccessibilityAction> actions = node.getActionList();
             if (actions != null) {
@@ -998,10 +1023,55 @@ public class BigBangMonitorService extends AccessibilityService {
         }
     }
 
+    private static final class InputSnapshot {
+        final String text;
+        final int textLen;
+        final int selStart;
+        final int selEnd;
+        final boolean isPassword;
+
+        InputSnapshot(String text, int selStart, int selEnd, boolean isPassword) {
+            this.text = text == null ? "" : text;
+            this.textLen = this.text.length();
+            this.selStart = selStart;
+            this.selEnd = selEnd;
+            this.isPassword = isPassword;
+        }
+    }
+
+    private InputSnapshot captureInputSnapshot(AccessibilityNodeInfo node) {
+        if (node == null) {
+            return new InputSnapshot("", -1, -1, false);
+        }
+        String txt = readRealNodeText(node);
+        int selS = -1;
+        int selE = -1;
+        boolean pwd = false;
+        try {
+            selS = node.getTextSelectionStart();
+            selE = node.getTextSelectionEnd();
+            pwd = node.isPassword();
+        } catch (Throwable ignored) {
+        }
+        return new InputSnapshot(txt, selS, selE, pwd);
+    }
+
+    private boolean isPasswordMaskedText(String text) {
+        if (TextUtils.isEmpty(text)) return false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c != '\u2022' && c != '*' && c != '\u25CF' && c != '\u00B7') {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private boolean isTextObservableNode(AccessibilityNodeInfo node) {
         if (node == null) return false;
         try {
-            if (node.isPassword()) return false;
+            // Password fields ARE now observable via 3-signal detection (dot-mask length + cursor selEnd + TYPE_VIEW_TEXT_CHANGED)!
+            if (node.isPassword()) return true;
             CharSequence cls = node.getClassName();
             String clsStr = cls == null ? "" : cls.toString();
             String lower = clsStr.toLowerCase(java.util.Locale.US);
@@ -1038,6 +1108,37 @@ public class BigBangMonitorService extends AccessibilityService {
             if (a.contains(probe)) {
                 return true;
             }
+        }
+        return false;
+    }
+
+    /**
+     * Triple-signal paste verification (works on normal EditTexts, WeChat CustomTextView,
+     * AND redacted/dot-masked Android 17 Password boxes!):
+     *   Signal 1: Node text mutated (length increased or contains snippet, including "••••••" dot growth)
+     *   Signal 2: Cursor selection end advanced (catches password boxes whose getText() is fully redacted!)
+     *   Signal 3: OS TYPE_VIEW_TEXT_CHANGED event fired after attemptStartMs with addedCount > 0
+     */
+    private boolean didInputAcceptPaste(InputSnapshot before, AccessibilityNodeInfo freshNode,
+                                        String pastedText, String targetPkg, long attemptStartMs) {
+        if (freshNode != null) {
+            String afterText = readRealNodeText(freshNode);
+            if (didPasteMutateText(before.text, afterText, pastedText)) {
+                return true;
+            }
+            try {
+                int freshSelEnd = freshNode.getTextSelectionEnd();
+                if (freshSelEnd > Math.max(0, before.selEnd)) {
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (attemptStartMs > 0L
+                && mLastInputTextMutatedMs >= attemptStartMs
+                && mLastInputTextAddedCount > 0
+                && (TextUtils.isEmpty(targetPkg) || targetPkg.equals(mLastInputTextMutatedPkg))) {
+            return true;
         }
         return false;
     }
@@ -1090,8 +1191,13 @@ public class BigBangMonitorService extends AccessibilityService {
             mPendingPasteFallbackRunnable = null;
         }
 
+        // Snapshot baseline BEFORE Tier 1 so even if an ACK is ever lost, Tier 2 sees text ALREADY landed & never double-pastes!
+        final AccessibilityNodeInfo preNode = findActiveEditableNode(finalTargetPkg);
+        final InputSnapshot baselineSnap = captureInputSnapshot(preNode);
+        final long sessionStartMs = SystemClock.elapsedRealtime();
+
         // Tier 1: Vector / LSPosed In-Process Verified Direct Injection (Editable / InputConnection / CustomTextView)
-        // Completely bypasses Android 17 clipboard focus races & WeChat ACTION_PASTE false positives!
+        // Uses FLAG_RECEIVER_FOREGROUND + explicit package + non-overlapping expireAt barrier -> 0% double-paste!
         if (!finalIsMedia && !TextUtils.isEmpty(finalText)) {
             final long reqId = mDirectPasteSeq.incrementAndGet();
             mPendingDirectPasteReqId = reqId;
@@ -1102,45 +1208,56 @@ public class BigBangMonitorService extends AccessibilityService {
                 if (mPendingDirectPasteReqId != reqId || mPendingDirectPasteAcked) return;
                 try {
                     Intent direct = new Intent(ConstantUtil.VAULT_DIRECT_PASTE_BROADCAST);
-                    direct.putExtra(ConstantUtil.EXTRA_PASTE_TEXT, finalText);
-                    direct.putExtra(ConstantUtil.EXTRA_PASTE_REQ_ID, reqId);
+                    direct.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
                     if (!TextUtils.isEmpty(finalTargetPkg)) {
+                        direct.setPackage(finalTargetPkg);
                         direct.putExtra(ConstantUtil.EXTRA_PASTE_TARGET_PKG, finalTargetPkg);
                     }
+                    direct.putExtra(ConstantUtil.EXTRA_PASTE_TEXT, finalText);
+                    direct.putExtra(ConstantUtil.EXTRA_PASTE_REQ_ID, reqId);
+                    // Hard expiry at +400ms (strictly BEFORE fallback starts at +460ms -> zero temporal overlap!)
+                    direct.putExtra(ConstantUtil.EXTRA_PASTE_EXPIRE_AT, SystemClock.elapsedRealtime() + 400L);
                     sendBroadcast(direct);
                 } catch (Throwable ignored) {
                 }
-            }, 90);
+            }, 80);
 
             mPendingPasteFallbackRunnable = () -> {
                 mPendingPasteFallbackRunnable = null;
                 if (mPendingDirectPasteReqId != reqId || mPendingDirectPasteAcked) {
                     return;
                 }
-                // No Vector ACK in time (target app not in Vector scope or Vector inactive) -> run verified Tiers 2-5
                 mPendingDirectPasteReqId = 0L;
-                runVerifiedUniversalPasteCascade(finalText, false, finalTargetPkg);
+
+                // Double-paste barrier: check if Tier 1 ALREADY mutated the input even if ACK was delayed/dropped!
+                AccessibilityNodeInfo freshCheck = refreshOrRefindEditable(preNode, finalTargetPkg);
+                if (didInputAcceptPaste(baselineSnap, freshCheck, finalText, finalTargetPkg, sessionStartMs)) {
+                    ToastUtil.show("已粘贴（" + finalText.length() + " 字）");
+                    return;
+                }
+                runVerifiedUniversalPasteCascade(finalText, false, finalTargetPkg, freshCheck);
             };
-            handler.postDelayed(mPendingPasteFallbackRunnable, 340);
+            handler.postDelayed(mPendingPasteFallbackRunnable, 540);
         } else {
             mPendingDirectPasteReqId = 0L;
             mPendingDirectPasteAcked = false;
             mPendingPasteFallbackRunnable = () -> {
                 mPendingPasteFallbackRunnable = null;
-                runVerifiedUniversalPasteCascade(finalText, true, finalTargetPkg);
+                runVerifiedUniversalPasteCascade(finalText, true, finalTargetPkg, null);
             };
             handler.postDelayed(mPendingPasteFallbackRunnable, 300);
         }
     }
 
     /**
-     * Self-verifying Universal Paste Cascade (Tiers 2 -> 3 -> 4 -> 5) for apps outside Vector scope
-     * or non-root devices. NEVER blindly trusts ACTION_PASTE == true without verifying text changed!
+     * Self-verifying Universal Paste Cascade (Tiers 2 -> 3 -> 4 -> 5) for apps outside Vector scope,
+     * password boxes, OTP/PIN grids, and non-root devices.
      */
-    private void runVerifiedUniversalPasteCascade(final String finalText, final boolean finalIsMedia, final String targetPkg) {
-        final AccessibilityNodeInfo target = findActiveEditableNode(targetPkg);
+    private void runVerifiedUniversalPasteCascade(final String finalText, final boolean finalIsMedia,
+                                                  final String targetPkg, AccessibilityNodeInfo cachedTarget) {
+        final AccessibilityNodeInfo target = cachedTarget != null ? cachedTarget : findActiveEditableNode(targetPkg);
         if (target == null) {
-            runHardwarePasteFallback(null, "", false, finalText, finalIsMedia, targetPkg);
+            runHardwarePasteFallback(null, new InputSnapshot("", -1, -1, false), false, finalText, finalIsMedia, targetPkg);
             return;
         }
 
@@ -1155,10 +1272,11 @@ public class BigBangMonitorService extends AccessibilityService {
         } catch (Throwable ignored) {
         }
 
-        final String beforeText = readRealNodeText(target);
+        final InputSnapshot beforeSnap = captureInputSnapshot(target);
         final boolean canVerifyText = !finalIsMedia && isTextObservableNode(target);
+        final long attemptStartMs = SystemClock.elapsedRealtime();
 
-        // Tier 2: Native Accessibility ACTION_PASTE (verified!)
+        // Tier 2: Native Accessibility ACTION_PASTE (triple-signal verified — catches password & WeChat false positives!)
         boolean rawPasteOk = false;
         try {
             rawPasteOk = target.performAction(AccessibilityNodeInfo.ACTION_PASTE);
@@ -1170,56 +1288,62 @@ public class BigBangMonitorService extends AccessibilityService {
                 ToastUtil.show("已粘贴到输入框");
                 return;
             }
-            runHardwarePasteFallback(target, beforeText, false, finalText, true, targetPkg);
+            runHardwarePasteFallback(target, beforeSnap, false, finalText, true, targetPkg);
             return;
         }
 
         if (rawPasteOk && !canVerifyText) {
-            ToastUtil.show("已粘贴（" + (finalText == null ? 0 : finalText.length()) + " 字）");
+            // Non-observable WebView/Flutter: still wait briefly to check if TYPE_VIEW_TEXT_CHANGED fired!
+            handler.postDelayed(() -> {
+                if (didInputAcceptPaste(beforeSnap, refreshOrRefindEditable(target, targetPkg), finalText, targetPkg, attemptStartMs)) {
+                    ToastUtil.show("已粘贴（" + finalText.length() + " 字）");
+                } else {
+                    runHardwarePasteFallback(target, beforeSnap, false, finalText, false, targetPkg);
+                }
+            }, 140);
             return;
         }
 
         if (rawPasteOk) {
-            // Wait 130ms and VERIFY text actually entered (catches WeChat CustomTextView false-positive true!)
             handler.postDelayed(() -> {
                 AccessibilityNodeInfo fresh = refreshOrRefindEditable(target, targetPkg);
-                String afterText = readRealNodeText(fresh);
-                if (didPasteMutateText(beforeText, afterText, finalText)) {
+                if (didInputAcceptPaste(beforeSnap, fresh, finalText, targetPkg, attemptStartMs)) {
                     ToastUtil.show("已粘贴（" + finalText.length() + " 字）");
                 } else {
-                    // ACTION_PASTE lied! Escalate to Tier 3 (Verified ACTION_SET_TEXT)
-                    runVerifiedSetTextTier(fresh != null ? fresh : target, beforeText, finalText, targetPkg);
+                    // ACTION_PASTE lied (blocked by PasswordEditText / WeChat CustomTextView)! Escalate to Tier 3!
+                    runVerifiedSetTextTier(fresh != null ? fresh : target, beforeSnap, finalText, targetPkg);
                 }
-            }, 130);
+            }, 140);
         } else {
-            runVerifiedSetTextTier(target, beforeText, finalText, targetPkg);
+            runVerifiedSetTextTier(target, beforeSnap, finalText, targetPkg);
         }
     }
 
-    private void runVerifiedSetTextTier(final AccessibilityNodeInfo target, final String baselineText,
+    private void runVerifiedSetTextTier(final AccessibilityNodeInfo target, final InputSnapshot fallbackSnap,
                                         final String finalText, final String targetPkg) {
         if (target == null || TextUtils.isEmpty(finalText)) {
-            runHardwarePasteFallback(target, baselineText, true, finalText, false, targetPkg);
+            runHardwarePasteFallback(target, fallbackSnap, true, finalText, false, targetPkg);
             return;
         }
-        String existing = readRealNodeText(target);
-        int selStart = -1;
-        int selEnd = -1;
-        try {
-            selStart = target.getTextSelectionStart();
-            selEnd = target.getTextSelectionEnd();
-        } catch (Throwable ignored) {
-        }
+        final InputSnapshot beforeSet = captureInputSnapshot(target);
+        String existing = beforeSet.text;
+        boolean isPwd = beforeSet.isPassword || isPasswordMaskedText(existing);
+
         String merged;
         int newCursorPos;
-        if (selStart >= 0 && selEnd >= selStart && selEnd <= existing.length()) {
-            merged = existing.substring(0, selStart) + finalText + existing.substring(selEnd);
-            newCursorPos = selStart + finalText.length();
+        if (isPwd) {
+            // NEVER merge literal masked bullet chars ("••••••") into a password box! Set clean password directly!
+            merged = finalText;
+            newCursorPos = finalText.length();
+        } else if (beforeSet.selStart >= 0 && beforeSet.selEnd >= beforeSet.selStart && beforeSet.selEnd <= existing.length()) {
+            merged = existing.substring(0, beforeSet.selStart) + finalText + existing.substring(beforeSet.selEnd);
+            newCursorPos = beforeSet.selStart + finalText.length();
         } else {
             merged = existing + finalText;
             newCursorPos = merged.length();
         }
 
+        final long attemptStartMs = SystemClock.elapsedRealtime();
         boolean setOk = false;
         try {
             Bundle args = new Bundle();
@@ -1235,28 +1359,29 @@ public class BigBangMonitorService extends AccessibilityService {
         }
 
         if (!setOk) {
-            runHardwarePasteFallback(target, existing, true, finalText, false, targetPkg);
+            runHardwarePasteFallback(target, beforeSet, true, finalText, false, targetPkg);
             return;
         }
 
-        final String beforeSet = existing;
         handler.postDelayed(() -> {
             AccessibilityNodeInfo fresh = refreshOrRefindEditable(target, targetPkg);
-            String afterText = readRealNodeText(fresh);
-            if (didPasteMutateText(beforeSet, afterText, finalText)) {
+            if (didInputAcceptPaste(beforeSet, fresh, finalText, targetPkg, attemptStartMs)) {
                 ToastUtil.show("已粘贴（" + finalText.length() + " 字）");
             } else {
-                // ACTION_SET_TEXT also ignored -> Escalate to Tier 4 (Root / Shizuku Hardware Input)
+                // ACTION_SET_TEXT also blocked/ignored -> Escalate to Tier 4 (Root / Shizuku Hardware Typing & Paste)
                 runHardwarePasteFallback(fresh != null ? fresh : target, beforeSet, true, finalText, false, targetPkg);
             }
-        }, 110);
+        }, 120);
     }
 
-    private void runHardwarePasteFallback(final AccessibilityNodeInfo target, final String beforeText,
+    private void runHardwarePasteFallback(final AccessibilityNodeInfo target, final InputSnapshot beforeSnap,
                                           final boolean canVerifyText, final String finalText,
                                           final boolean finalIsMedia, final String targetPkg) {
+        final boolean isPwd = beforeSnap != null && beforeSnap.isPassword;
         if (!ShizukuBridge.isPermissionGranted()) {
-            ToastUtil.show("已复制到剪贴板，请长按输入框手动粘贴");
+            ToastUtil.show(isPwd
+                    ? "已复制到剪贴板（该密码框禁止无障碍粘贴，请长按粘贴或授权 Root/Shizuku 硬件输入）"
+                    : "已复制到剪贴板，请长按输入框手动粘贴");
             return;
         }
         final Rect bounds = new Rect();
@@ -1277,76 +1402,168 @@ public class BigBangMonitorService extends AccessibilityService {
                     int cy = bounds.centerY();
                     try {
                         ShizukuBridge.runShellForText("input tap " + cx + " " + cy);
-                        Thread.sleep(130);
+                        Thread.sleep(140);
                     } catch (Throwable ignored) {
                     }
                 }
 
-                // Step 4a: Hardware KEYCODE_PASTE (279) or Ctrl+V on blind Android 12+ canvases
+                // Blind canvas (Flutter/WebView/Game with no observable Accessibility node)
                 if (!canVerifyText) {
-                    String cmd = Build.VERSION.SDK_INT >= 31 ? "input keycombination 113 50" : "input keyevent 279";
-                    String out = null;
-                    try {
-                        out = ShizukuBridge.runShellForText(cmd);
-                    } catch (Throwable ignored) {
+                    long startMs = SystemClock.elapsedRealtime();
+                    boolean sent;
+                    if (!finalIsMedia && isPwd && isSafeShellAscii(finalText)) {
+                        sent = injectAsciiHardwareKeystrokes(finalText);
+                    } else {
+                        String cmd = Build.VERSION.SDK_INT >= 31 ? "input keycombination 113 50" : "input keyevent 279";
+                        sent = safeRunShell(cmd);
                     }
-                    final boolean sent = out != null;
-                    handler.post(() -> ToastUtil.show(sent
-                            ? "已发送粘贴指令（若未填入请长按手动粘贴）"
-                            : "已复制到剪贴板，请长按输入框手动粘贴"));
+                    Thread.sleep(150);
+                    if (didInputAcceptPaste(beforeSnap, refreshOrRefindEditable(target, targetPkg), finalText, targetPkg, startMs)) {
+                        handler.post(() -> ToastUtil.show("已粘贴（" + (finalText == null ? 0 : finalText.length()) + " 字）"));
+                    } else {
+                        final boolean finalSent = sent;
+                        handler.post(() -> ToastUtil.show(finalSent
+                                ? "已发送输入指令（若未填入请长按手动粘贴）"
+                                : "已复制到剪贴板，请长按输入框手动粘贴"));
+                    }
                     return;
                 }
 
-                // Verifiable node: try KEYCODE_PASTE (279) -> verify -> Ctrl+V (113 50) -> verify -> ASCII input text!
-                try {
-                    ShizukuBridge.runShellForText("input keyevent 279");
+                // Password / OTP box where ACTION_PASTE + ACTION_SET_TEXT already failed:
+                // Prioritize physical HID keystroke typing FIRST — bypasses onTextContextMenuItem, ACTION_SET_TEXT,
+                // anti-paste InputFilters (length>1), AND 6-box segmented OTP/PIN grids!
+                final String pwdHardwareText = (isPwd && finalText != null) ? finalText.trim() : finalText;
+                if (!finalIsMedia && isPwd && isSafeShellAscii(pwdHardwareText)) {
+                    long tKey = SystemClock.elapsedRealtime();
+                    if (injectAsciiHardwareKeystrokes(pwdHardwareText)) {
+                        Thread.sleep(170);
+                        if (verifyNodeMutatedFromWorker(target, beforeSnap, pwdHardwareText, targetPkg, tKey)) {
+                            handler.post(() -> ToastUtil.show("已通过硬件按键输入（" + pwdHardwareText.length() + " 位）"));
+                            return;
+                        }
+                    }
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        long tCtrlV = SystemClock.elapsedRealtime();
+                        safeRunShell("input keycombination 113 50");
+                        Thread.sleep(150);
+                        if (verifyNodeMutatedFromWorker(target, beforeSnap, finalText, targetPkg, tCtrlV)) {
+                            handler.post(() -> ToastUtil.show("已粘贴（" + finalText.length() + " 字）"));
+                            return;
+                        }
+                    }
+                    long tPaste = SystemClock.elapsedRealtime();
+                    safeRunShell("input keyevent 279");
                     Thread.sleep(150);
-                } catch (Throwable ignored) {
+                    if (verifyNodeMutatedFromWorker(target, beforeSnap, finalText, targetPkg, tPaste)) {
+                        handler.post(() -> ToastUtil.show("已粘贴（" + finalText.length() + " 字）"));
+                        return;
+                    }
+                    handler.post(() -> ToastUtil.show("已复制到剪贴板（该安全密码框屏蔽外部输入，请手动输入或长按粘贴）"));
+                    return;
                 }
-                if (verifyNodeMutatedFromWorker(target, beforeText, finalText, targetPkg)) {
+
+                // Standard / non-ASCII verifiable node: KEYCODE_PASTE (279) -> Ctrl+V -> ASCII hardware typing
+                long t279 = SystemClock.elapsedRealtime();
+                safeRunShell("input keyevent 279");
+                Thread.sleep(150);
+                if (verifyNodeMutatedFromWorker(target, beforeSnap, finalText, targetPkg, t279)) {
                     handler.post(() -> ToastUtil.show("已粘贴（" + finalText.length() + " 字）"));
                     return;
                 }
 
                 if (Build.VERSION.SDK_INT >= 31) {
-                    try {
-                        ShizukuBridge.runShellForText("input keycombination 113 50");
-                        Thread.sleep(150);
-                    } catch (Throwable ignored) {
-                    }
-                    if (verifyNodeMutatedFromWorker(target, beforeText, finalText, targetPkg)) {
+                    long tCtrlV = SystemClock.elapsedRealtime();
+                    safeRunShell("input keycombination 113 50");
+                    Thread.sleep(150);
+                    if (verifyNodeMutatedFromWorker(target, beforeSnap, finalText, targetPkg, tCtrlV)) {
                         handler.post(() -> ToastUtil.show("已粘贴（" + finalText.length() + " 字）"));
                         return;
                     }
                 }
 
                 if (!finalIsMedia && isSafeShellAscii(finalText)) {
-                    try {
-                        String escaped = escapeForInputText(finalText);
-                        ShizukuBridge.runShellForText("input text '" + escaped + "'");
-                        Thread.sleep(150);
-                    } catch (Throwable ignored) {
-                    }
-                    if (verifyNodeMutatedFromWorker(target, beforeText, finalText, targetPkg)) {
-                        handler.post(() -> ToastUtil.show("已粘贴（" + finalText.length() + " 字）"));
-                        return;
+                    long tKey = SystemClock.elapsedRealtime();
+                    if (injectAsciiHardwareKeystrokes(finalText)) {
+                        Thread.sleep(170);
+                        if (verifyNodeMutatedFromWorker(target, beforeSnap, finalText, targetPkg, tKey)) {
+                            handler.post(() -> ToastUtil.show("已通过硬件按键输入（" + finalText.length() + " 字符）"));
+                            return;
+                        }
                     }
                 }
 
                 // Tier 5: Honest fallback — NEVER falsely claim pasted!
-                handler.post(() -> ToastUtil.show("已复制到剪贴板，请长按输入框手动粘贴"));
+                handler.post(() -> ToastUtil.show(isPwd
+                        ? "已复制到剪贴板（该安全密码框屏蔽外部输入，请手动输入或长按粘贴）"
+                        : "已复制到剪贴板，请长按输入框手动粘贴"));
             } catch (Throwable ignored) {
                 handler.post(() -> ToastUtil.show("已复制到剪贴板，请长按输入框手动粘贴"));
             }
         });
     }
 
-    private boolean verifyNodeMutatedFromWorker(AccessibilityNodeInfo target, String beforeText,
-                                                String pastedText, String targetPkg) {
+    private boolean safeRunShell(String cmd) {
+        try {
+            return ShizukuBridge.runShellForText(cmd) != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Physical HID-level ASCII keystroke injection via Root/Shizuku:
+     * - 4..10 digit PIN / SMS OTP: sends paced per-digit `input keyevent 7..16` (35ms cadence)
+     *   so multi-box segmented OTP/PIN grids advance focus box-by-box cleanly!
+     * - General ASCII passwords (letters, digits, !@#$%^&*() symbols): splits literal `%s` so Android's
+     *   `input text` never corrupts `%s` into a space, single-quotes shell metacharacters verbatim!
+     */
+    private boolean injectAsciiHardwareKeystrokes(String text) {
+        if (!isSafeShellAscii(text)) return false;
+        if (isPureDigits(text) && text.length() >= 4 && text.length() <= 10) {
+            StringBuilder cmd = new StringBuilder();
+            for (int i = 0; i < text.length(); i++) {
+                if (i > 0) cmd.append("; sleep 0.035; ");
+                int keyCode = 7 + (text.charAt(i) - '0'); // KEYCODE_0 = 7 .. KEYCODE_9 = 16
+                cmd.append("input keyevent ").append(keyCode);
+            }
+            return safeRunShell(cmd.toString());
+        }
+        // Split around literal "%s" so Android's InputShellCommand doesn't turn "%s" in a password into a space
+        StringBuilder cmd = new StringBuilder();
+        int pos = 0;
+        boolean first = true;
+        while (pos < text.length()) {
+            int idx = text.indexOf("%s", pos);
+            String chunk;
+            if (idx >= 0) {
+                chunk = text.substring(pos, idx + 1); // include '%', leave 's' for next chunk!
+                pos = idx + 1;
+            } else {
+                chunk = text.substring(pos);
+                pos = text.length();
+            }
+            if (chunk.isEmpty()) continue;
+            if (!first) cmd.append("; ");
+            first = false;
+            cmd.append("input text '").append(escapeForInputText(chunk)).append("'");
+        }
+        return !first && safeRunShell(cmd.toString());
+    }
+
+    private boolean isPureDigits(String text) {
+        if (TextUtils.isEmpty(text)) return false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
+    }
+
+    private boolean verifyNodeMutatedFromWorker(AccessibilityNodeInfo target, InputSnapshot beforeSnap,
+                                                String pastedText, String targetPkg, long attemptStartMs) {
         try {
             AccessibilityNodeInfo fresh = refreshOrRefindEditable(target, targetPkg);
-            String after = readRealNodeText(fresh);
-            return didPasteMutateText(beforeText, after, pastedText);
+            return didInputAcceptPaste(beforeSnap, fresh, pastedText, targetPkg, attemptStartMs);
         } catch (Throwable ignored) {
             return false;
         }
@@ -1362,7 +1579,7 @@ public class BigBangMonitorService extends AccessibilityService {
     }
 
     private String escapeForInputText(String text) {
-        // `input text` interprets `%s` as space; single-quoted shell string escapes `'` as `'\''`
+        // `input text` interprets `%s` as space; single-quoted shell string preserves all symbols ($!@#&*() etc.) verbatim!
         return text.replace("'", "'\\''").replace(" ", "%s");
     }
 

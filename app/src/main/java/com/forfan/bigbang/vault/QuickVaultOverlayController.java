@@ -111,6 +111,7 @@ public class QuickVaultOverlayController {
     private String mSourcePackage = "";
     private volatile boolean mShowing = false;
     private volatile long mLastShowReqMs = 0L;
+    private volatile long mLastPasteTriggerMs = 0L;
 
     private QuickVaultOverlayController(Context context) {
         mAppContext = context.getApplicationContext();
@@ -1119,6 +1120,9 @@ public class QuickVaultOverlayController {
 
     private void triggerPasteText(String text) {
         if (TextUtils.isEmpty(text)) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if ((now - mLastPasteTriggerMs) < 500L) return;
+        mLastPasteTriggerMs = now;
         // Write to clipboard BEFORE dismissing overlay while our window STILL holds focus (Android 10-17 whitelisted!)
         try {
             TextVaultManager.getInstance(mAppContext).markSelfClipboardWrite(text);
@@ -1133,6 +1137,7 @@ public class QuickVaultOverlayController {
         mMainHandler.postDelayed(() -> {
             Intent i = new Intent(ConstantUtil.VAULT_PASTE_TO_INPUT_BROADCAST);
             i.setPackage(mAppContext.getPackageName());
+            i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
             i.putExtra(ConstantUtil.EXTRA_PASTE_TEXT, text);
             if (!TextUtils.isEmpty(targetPkg)) {
                 i.putExtra(ConstantUtil.EXTRA_VAULT_PKG, targetPkg);
@@ -1143,6 +1148,9 @@ public class QuickVaultOverlayController {
 
     private void triggerPasteEntry(TextVaultManager.VaultEntry entry) {
         if (entry == null) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if ((now - mLastPasteTriggerMs) < 500L) return;
+        mLastPasteTriggerMs = now;
         // Sync clipboard while overlay still holds window focus
         try {
             TextVaultManager.getInstance(mAppContext).copyEntryToClipboard(mAppContext, entry);
@@ -1153,6 +1161,7 @@ public class QuickVaultOverlayController {
         mMainHandler.postDelayed(() -> {
             Intent i = new Intent(ConstantUtil.VAULT_PASTE_TO_INPUT_BROADCAST);
             i.setPackage(mAppContext.getPackageName());
+            i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
             i.putExtra(ConstantUtil.EXTRA_PASTE_ENTRY_ID, entry.id);
             if (!TextUtils.isEmpty(targetPkg)) {
                 i.putExtra(ConstantUtil.EXTRA_VAULT_PKG, targetPkg);

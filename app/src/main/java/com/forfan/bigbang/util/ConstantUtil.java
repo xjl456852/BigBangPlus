@@ -203,6 +203,7 @@ public class ConstantUtil {
     public static final String VAULT_DIRECT_PASTE_ACK_BROADCAST = "com.xjl.bigbangplus.VAULT_DIRECT_PASTE_ACK";
     public static final String EXTRA_PASTE_REQ_ID = "paste_req_id";
     public static final String EXTRA_PASTE_TARGET_PKG = "paste_target_pkg";
+    public static final String EXTRA_PASTE_EXPIRE_AT = "paste_expire_at";
     public static final String EXTRA_PASTE_SUCCESS = "paste_success";
     public static final String EXTRA_PASTE_METHOD = "paste_method";
     public static final String VAULT_SYNC_CLIPBOARD_BROADCAST = "com.xjl.bigbangplus.VAULT_SYNC_CLIPBOARD";
