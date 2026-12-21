@@ -228,6 +228,8 @@ public class BigBangMonitorService extends AccessibilityService {
     private volatile long mLastInputTextMutatedMs = 0L;
     private volatile String mLastInputTextMutatedPkg = "";
     private volatile int mLastInputTextAddedCount = 0;
+    private volatile int mLastQuickOverlayTargetUserId = 0;
+    private volatile String mLastQuickOverlayTargetPkg = "";
     private long mLastContinuousCaptureMs = 0L;
     private final Runnable mTrailingContinuousCaptureRunnable = this::captureContinuousAccessibilityFrame;
     private int mAutoScrollNoNewCount = 0;
@@ -480,6 +482,20 @@ public class BigBangMonitorService extends AccessibilityService {
 
     private void handleAccessibilityEventSafe(AccessibilityEvent event) {
         int type = event.getEventType();
+
+        // High-priority cross-sandbox / cross-user IPC signal from Vector/Xposed (bypasses dkplugin.* & user 999 isolation!)
+        if (type == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+            CharSequence evCls = event.getClassName();
+            CharSequence evDesc = event.getContentDescription();
+            String clsStr = evCls == null ? "" : evCls.toString();
+            String descStr = evDesc == null ? "" : evDesc.toString();
+            if (ConstantUtil.SIGNAL_A11Y_IPC_CLASS.equals(clsStr)
+                    || descStr.startsWith(ConstantUtil.SIGNAL_DOUBLE_TAP_PREFIX)
+                    || descStr.startsWith(ConstantUtil.SIGNAL_PASTE_ACK_PREFIX)) {
+                handleAccessibilitySignalEvent(event, descStr);
+                return;
+            }
+        }
 
         // Continuous manual scroll collector (node mode only; manual-OCR uses independent visual-diff heartbeat!)
         if (mContinuousCollecting
@@ -759,8 +775,89 @@ public class BigBangMonitorService extends AccessibilityService {
         return null;
     }
 
+    private boolean isWeChatLikeContext(String pkg, CharSequence clsName) {
+        if ("com.tencent.mm".equals(pkg)) return true;
+        if (clsName != null) {
+            String c = clsName.toString();
+            if (c.startsWith("com.tencent.mm.") || c.contains("CustomTextView")
+                    || c.contains("MMEditText") || c.contains("MMFlexEdit")
+                    || c.toLowerCase(java.util.Locale.US).contains("cedit")) {
+                return true;
+            }
+        }
+        if (!TextUtils.isEmpty(pkg)) {
+            String lower = pkg.toLowerCase(java.util.Locale.US);
+            if (lower.startsWith("dkplugin.") || lower.contains("duokai")
+                    || lower.contains("parallel") || lower.contains("dualspace")
+                    || lower.contains("clone") || lower.contains("virtual")
+                    || lower.contains("vapp") || lower.contains("lbe.parallel")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void handleAccessibilitySignalEvent(AccessibilityEvent event, String descStr) {
+        String payload = descStr;
+        if (TextUtils.isEmpty(payload)) {
+            List<CharSequence> texts = event.getText();
+            if (texts != null && !texts.isEmpty() && texts.get(0) != null) {
+                payload = texts.get(0).toString();
+            }
+        }
+        if (TextUtils.isEmpty(payload)) return;
+
+        if (payload.startsWith(ConstantUtil.SIGNAL_DOUBLE_TAP_PREFIX)) {
+            String rest = payload.substring(ConstantUtil.SIGNAL_DOUBLE_TAP_PREFIX.length());
+            String srcPkg = rest;
+            int userId = 0;
+            int sep = rest.indexOf('|');
+            if (sep >= 0) {
+                srcPkg = rest.substring(0, sep);
+                try {
+                    userId = Integer.parseInt(rest.substring(sep + 1).trim());
+                } catch (Throwable ignored) {
+                }
+            }
+            if (TextUtils.isEmpty(srcPkg)) {
+                CharSequence evPkg = event.getPackageName();
+                srcPkg = evPkg != null ? evPkg.toString() : mCurrentPackage;
+            }
+            mLastQuickOverlayTargetPkg = srcPkg == null ? "" : srcPkg;
+            mLastQuickOverlayTargetUserId = userId;
+            sLastInputEventDebug = "A11Y-IPC-DTAP: " + srcPkg + " (u" + userId + ")";
+            if (TextVaultManager.isInputDoubleTapEnabled()
+                    && !QuickVaultOverlayController.getInstance().isShowing()
+                    && !mContinuousCollecting && !mAutoScrolling && !mManualOcrCollecting) {
+                captureSystemClipboardAsync();
+                QuickVaultOverlayController.getInstance().show(srcPkg);
+            }
+        } else if (payload.startsWith(ConstantUtil.SIGNAL_PASTE_ACK_PREFIX)) {
+            String rest = payload.substring(ConstantUtil.SIGNAL_PASTE_ACK_PREFIX.length());
+            int sep = rest.indexOf('|');
+            String idPart = sep >= 0 ? rest.substring(0, sep) : rest;
+            try {
+                long ackId = Long.parseLong(idPart.trim());
+                onDirectPasteAckReceived(ackId);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private void onDirectPasteAckReceived(long ackId) {
+        if (ackId > 0L && ackId == mPendingDirectPasteReqId && !mPendingDirectPasteAcked) {
+            mPendingDirectPasteAcked = true;
+            if (mPendingPasteFallbackRunnable != null) {
+                handler.removeCallbacks(mPendingPasteFallbackRunnable);
+                mPendingPasteFallbackRunnable = null;
+            }
+            int len = mPendingDirectPasteLen;
+            handler.post(() -> ToastUtil.show(len > 0 ? "已粘贴（" + len + " 字）" : "已粘贴到输入框"));
+        }
+    }
+
     private AccessibilityNodeInfo resolveEditableInputNode(AccessibilityEvent event, int type, String evPkg) {
-        boolean isWeChat = "com.tencent.mm".equals(evPkg);
+        boolean isWeChat = isWeChatLikeContext(evPkg, event != null ? event.getClassName() : null);
         try {
             AccessibilityNodeInfo src = event.getSource();
             if (src != null) {
@@ -830,14 +927,14 @@ public class BigBangMonitorService extends AccessibilityService {
         }
         String lower = name.toLowerCase(java.util.Locale.US);
         return lower.contains("edittext")
+                || lower.contains("cedit")
                 || lower.contains("password") || lower.contains("passwd")
                 || lower.contains("pwdinput") || lower.contains("pwdedit")
-                || lower.contains("safeedit") || lower.contains("verifycode")
-                || (isWeChat && lower.contains("cedit"));
+                || lower.contains("safeedit") || lower.contains("verifycode");
     }
 
     private boolean isEditableNode(AccessibilityNodeInfo node) {
-        return isEditableNode(node, "com.tencent.mm".equals(mCurrentPackage));
+        return isEditableNode(node, isWeChatLikeContext(mCurrentPackage, node != null ? node.getClassName() : null));
     }
 
     private boolean isEditableNode(AccessibilityNodeInfo node, boolean isWeChat) {
@@ -866,14 +963,14 @@ public class BigBangMonitorService extends AccessibilityService {
 
     private AccessibilityNodeInfo findActiveEditableNode(String preferredPkg) {
         String targetPkg = !TextUtils.isEmpty(preferredPkg) ? preferredPkg : mCurrentPackage;
-        boolean preferWeChat = "com.tencent.mm".equals(targetPkg);
+        boolean preferWeChat = isWeChatLikeContext(targetPkg, null);
         try {
             AccessibilityNodeInfo focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
             if (focused != null) {
                 CharSequence pkg = focused.getPackageName();
                 String pkgStr = pkg == null ? "" : pkg.toString();
                 if (!getPackageName().equals(pkgStr)) {
-                    boolean isWc = "com.tencent.mm".equals(pkgStr);
+                    boolean isWc = isWeChatLikeContext(pkgStr, focused.getClassName()) || preferWeChat;
                     if (isEditableNode(focused, isWc)) {
                         return focused;
                     }
@@ -890,9 +987,10 @@ public class BigBangMonitorService extends AccessibilityService {
             if (mLastEditableNode != null && mLastEditableNode.refresh()) {
                 CharSequence pkg = mLastEditableNode.getPackageName();
                 String pkgStr = pkg == null ? "" : pkg.toString();
+                boolean isWc = isWeChatLikeContext(pkgStr, mLastEditableNode.getClassName()) || preferWeChat;
                 if (!getPackageName().equals(pkgStr)
-                        && (TextUtils.isEmpty(targetPkg) || targetPkg.equals(pkgStr))
-                        && isEditableNode(mLastEditableNode, "com.tencent.mm".equals(pkgStr))) {
+                        && (TextUtils.isEmpty(targetPkg) || targetPkg.equals(pkgStr) || isWc)
+                        && isEditableNode(mLastEditableNode, isWc)) {
                     return mLastEditableNode;
                 }
             }
@@ -920,32 +1018,38 @@ public class BigBangMonitorService extends AccessibilityService {
         } catch (Throwable ignored) {
         }
 
-        // Pass 1: focused editable node
-        for (AccessibilityNodeInfo root : roots) {
-            try {
-                CharSequence pkg = root.getPackageName();
-                String pkgStr = pkg == null ? "" : pkg.toString();
-                if (getPackageName().equals(pkgStr)) continue;
-                if (!TextUtils.isEmpty(targetPkg) && !TextUtils.isEmpty(pkgStr) && !targetPkg.equals(pkgStr)) {
-                    continue;
+        // Pass 1: focused editable node (match preferredPkg first, then any non-self app window for virtual clones!)
+        for (int pass = 0; pass < 2; pass++) {
+            for (AccessibilityNodeInfo root : roots) {
+                try {
+                    CharSequence pkg = root.getPackageName();
+                    String pkgStr = pkg == null ? "" : pkg.toString();
+                    if (getPackageName().equals(pkgStr)) continue;
+                    if (pass == 0 && !TextUtils.isEmpty(targetPkg) && !TextUtils.isEmpty(pkgStr) && !targetPkg.equals(pkgStr)) {
+                        continue;
+                    }
+                    boolean isWc = isWeChatLikeContext(pkgStr, null) || preferWeChat;
+                    AccessibilityNodeInfo found = findFocusedEditableRecursive(root, isWc, 0);
+                    if (found != null) return found;
+                } catch (Throwable ignored) {
                 }
-                AccessibilityNodeInfo found = findFocusedEditableRecursive(root, "com.tencent.mm".equals(pkgStr) || preferWeChat, 0);
-                if (found != null) return found;
-            } catch (Throwable ignored) {
             }
         }
         // Pass 2: best visible editable node (handles momentary blur right after overlay closes)
-        for (AccessibilityNodeInfo root : roots) {
-            try {
-                CharSequence pkg = root.getPackageName();
-                String pkgStr = pkg == null ? "" : pkg.toString();
-                if (getPackageName().equals(pkgStr)) continue;
-                if (!TextUtils.isEmpty(targetPkg) && !TextUtils.isEmpty(pkgStr) && !targetPkg.equals(pkgStr)) {
-                    continue;
+        for (int pass = 0; pass < 2; pass++) {
+            for (AccessibilityNodeInfo root : roots) {
+                try {
+                    CharSequence pkg = root.getPackageName();
+                    String pkgStr = pkg == null ? "" : pkg.toString();
+                    if (getPackageName().equals(pkgStr)) continue;
+                    if (pass == 0 && !TextUtils.isEmpty(targetPkg) && !TextUtils.isEmpty(pkgStr) && !targetPkg.equals(pkgStr)) {
+                        continue;
+                    }
+                    boolean isWc = isWeChatLikeContext(pkgStr, null) || preferWeChat;
+                    AccessibilityNodeInfo best = findBestVisibleEditableNode(root, isWc);
+                    if (best != null) return best;
+                } catch (Throwable ignored) {
                 }
-                AccessibilityNodeInfo best = findBestVisibleEditableNode(root, "com.tencent.mm".equals(pkgStr) || preferWeChat);
-                if (best != null) return best;
-            } catch (Throwable ignored) {
             }
         }
         return null;
@@ -1198,27 +1302,56 @@ public class BigBangMonitorService extends AccessibilityService {
 
         // Tier 1: Vector / LSPosed In-Process Verified Direct Injection (Editable / InputConnection / CustomTextView)
         // Uses FLAG_RECEIVER_FOREGROUND + explicit package + non-overlapping expireAt barrier -> 0% double-paste!
+        // For ColorOS/MIUI system dual-apps (user 999), dispatches via Root/Shizuku `am broadcast --user 999`!
         if (!finalIsMedia && !TextUtils.isEmpty(finalText)) {
             final long reqId = mDirectPasteSeq.incrementAndGet();
             mPendingDirectPasteReqId = reqId;
             mPendingDirectPasteAcked = false;
             mPendingDirectPasteLen = finalText.length();
+            final int targetUserId = (!TextUtils.isEmpty(finalTargetPkg)
+                    && finalTargetPkg.equals(mLastQuickOverlayTargetPkg))
+                    ? mLastQuickOverlayTargetUserId : 0;
 
             handler.postDelayed(() -> {
                 if (mPendingDirectPasteReqId != reqId || mPendingDirectPasteAcked) return;
-                try {
-                    Intent direct = new Intent(ConstantUtil.VAULT_DIRECT_PASTE_BROADCAST);
-                    direct.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-                    if (!TextUtils.isEmpty(finalTargetPkg)) {
-                        direct.setPackage(finalTargetPkg);
-                        direct.putExtra(ConstantUtil.EXTRA_PASTE_TARGET_PKG, finalTargetPkg);
+                final long expireAt = SystemClock.elapsedRealtime() + 420L;
+                if (targetUserId != 0 && ShizukuBridge.isPermissionGranted()) {
+                    mClipboardIoExecutor.execute(() -> {
+                        try {
+                            String b64 = android.util.Base64.encodeToString(
+                                    finalText.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                                    android.util.Base64.NO_WRAP);
+                            StringBuilder cmd = new StringBuilder();
+                            cmd.append("am broadcast --user ").append(targetUserId)
+                                    .append(" -a ").append(ConstantUtil.VAULT_DIRECT_PASTE_BROADCAST)
+                                    .append(" -f 0x10000000");
+                            if (!TextUtils.isEmpty(finalTargetPkg)) {
+                                cmd.append(" -p '").append(finalTargetPkg.replace("'", "")).append("'")
+                                        .append(" --es ").append(ConstantUtil.EXTRA_PASTE_TARGET_PKG)
+                                        .append(" '").append(finalTargetPkg.replace("'", "")).append("'");
+                            }
+                            cmd.append(" --es ").append(ConstantUtil.EXTRA_PASTE_TEXT_B64).append(" '").append(b64).append("'")
+                                    .append(" --el ").append(ConstantUtil.EXTRA_PASTE_REQ_ID).append(" ").append(reqId)
+                                    .append(" --el ").append(ConstantUtil.EXTRA_PASTE_EXPIRE_AT).append(" ").append(expireAt);
+                            ShizukuBridge.runShellForText(cmd.toString());
+                        } catch (Throwable ignored) {
+                        }
+                    });
+                } else {
+                    try {
+                        Intent direct = new Intent(ConstantUtil.VAULT_DIRECT_PASTE_BROADCAST);
+                        direct.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+                        if (!TextUtils.isEmpty(finalTargetPkg)) {
+                            direct.setPackage(finalTargetPkg);
+                            direct.putExtra(ConstantUtil.EXTRA_PASTE_TARGET_PKG, finalTargetPkg);
+                        }
+                        direct.putExtra(ConstantUtil.EXTRA_PASTE_TEXT, finalText);
+                        direct.putExtra(ConstantUtil.EXTRA_PASTE_REQ_ID, reqId);
+                        // Hard expiry at +420ms (strictly BEFORE fallback starts at +480ms -> zero temporal overlap!)
+                        direct.putExtra(ConstantUtil.EXTRA_PASTE_EXPIRE_AT, expireAt);
+                        sendBroadcast(direct);
+                    } catch (Throwable ignored) {
                     }
-                    direct.putExtra(ConstantUtil.EXTRA_PASTE_TEXT, finalText);
-                    direct.putExtra(ConstantUtil.EXTRA_PASTE_REQ_ID, reqId);
-                    // Hard expiry at +400ms (strictly BEFORE fallback starts at +460ms -> zero temporal overlap!)
-                    direct.putExtra(ConstantUtil.EXTRA_PASTE_EXPIRE_AT, SystemClock.elapsedRealtime() + 400L);
-                    sendBroadcast(direct);
-                } catch (Throwable ignored) {
                 }
             }, 80);
 
@@ -1237,7 +1370,7 @@ public class BigBangMonitorService extends AccessibilityService {
                 }
                 runVerifiedUniversalPasteCascade(finalText, false, finalTargetPkg, freshCheck);
             };
-            handler.postDelayed(mPendingPasteFallbackRunnable, 540);
+            handler.postDelayed(mPendingPasteFallbackRunnable, 560);
         } else {
             mPendingDirectPasteReqId = 0L;
             mPendingDirectPasteAcked = false;
@@ -2971,21 +3104,18 @@ public class BigBangMonitorService extends AccessibilityService {
             } else if (action.equals(ConstantUtil.VAULT_DIRECT_PASTE_ACK_BROADCAST)) {
                 long ackId = intent.getLongExtra(ConstantUtil.EXTRA_PASTE_REQ_ID, -1L);
                 boolean ok = intent.getBooleanExtra(ConstantUtil.EXTRA_PASTE_SUCCESS, false);
-                if (ok && ackId > 0L && ackId == mPendingDirectPasteReqId && !mPendingDirectPasteAcked) {
-                    mPendingDirectPasteAcked = true;
-                    if (mPendingPasteFallbackRunnable != null) {
-                        handler.removeCallbacks(mPendingPasteFallbackRunnable);
-                        mPendingPasteFallbackRunnable = null;
-                    }
-                    int len = mPendingDirectPasteLen;
-                    ToastUtil.show(len > 0 ? "已粘贴（" + len + " 字）" : "已粘贴到输入框");
+                if (ok) {
+                    onDirectPasteAckReceived(ackId);
                 }
             } else if (action.equals(ConstantUtil.VAULT_SYNC_CLIPBOARD_BROADCAST)) {
                 captureSystemClipboardAsync();
             } else if (action.equals(ConstantUtil.VAULT_OPEN_QUICK_OVERLAY_BROADCAST)) {
                 String srcPkg = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_PKG);
+                int srcUserId = intent.getIntExtra(ConstantUtil.EXTRA_VAULT_USER_ID, 0);
                 if (TextUtils.isEmpty(srcPkg)) srcPkg = mCurrentPackage;
-                sLastInputEventDebug = "VECTOR-DOUBLE-TAP: " + srcPkg;
+                mLastQuickOverlayTargetPkg = srcPkg == null ? "" : srcPkg;
+                mLastQuickOverlayTargetUserId = srcUserId;
+                sLastInputEventDebug = "VECTOR-DOUBLE-TAP: " + srcPkg + " (u" + srcUserId + ")";
                 if (TextVaultManager.isInputDoubleTapEnabled()
                         && !QuickVaultOverlayController.getInstance().isShowing()
                         && !mContinuousCollecting && !mAutoScrolling && !mManualOcrCollecting) {

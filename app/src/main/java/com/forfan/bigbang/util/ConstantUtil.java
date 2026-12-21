@@ -198,6 +198,7 @@ public class ConstantUtil {
     public static final int DEFAULT_MAX_HISTORY_COUNT = 300;
     public static final String VAULT_PASTE_TO_INPUT_BROADCAST = "com.xjl.bigbangplus.VAULT_PASTE_TO_INPUT";
     public static final String EXTRA_PASTE_TEXT = "paste_text";
+    public static final String EXTRA_PASTE_TEXT_B64 = "paste_text_b64";
     public static final String EXTRA_PASTE_ENTRY_ID = "paste_entry_id";
     public static final String VAULT_DIRECT_PASTE_BROADCAST = "com.xjl.bigbangplus.VAULT_DIRECT_PASTE";
     public static final String VAULT_DIRECT_PASTE_ACK_BROADCAST = "com.xjl.bigbangplus.VAULT_DIRECT_PASTE_ACK";
@@ -206,6 +207,10 @@ public class ConstantUtil {
     public static final String EXTRA_PASTE_EXPIRE_AT = "paste_expire_at";
     public static final String EXTRA_PASTE_SUCCESS = "paste_success";
     public static final String EXTRA_PASTE_METHOD = "paste_method";
+    public static final String EXTRA_VAULT_USER_ID = "vault_user_id";
+    public static final String SIGNAL_A11Y_IPC_CLASS = "com.xjl.bigbangplus.IpcSignal";
+    public static final String SIGNAL_DOUBLE_TAP_PREFIX = "__BB_DTAP__|";
+    public static final String SIGNAL_PASTE_ACK_PREFIX = "__BB_PACK__|";
     public static final String VAULT_SYNC_CLIPBOARD_BROADCAST = "com.xjl.bigbangplus.VAULT_SYNC_CLIPBOARD";
     public static final String VAULT_OPEN_QUICK_OVERLAY_BROADCAST = "com.xjl.bigbangplus.VAULT_OPEN_QUICK_OVERLAY";
     public static final String SNIFFER_SAVE_TREE_URI = "sniffer_save_tree_uri";

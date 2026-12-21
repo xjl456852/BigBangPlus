@@ -14,6 +14,8 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityManager;
 import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodManager;
 
@@ -32,8 +34,11 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 import static com.shang.xposed.XposedConstant.EXTRA_VAULT_METHOD;
 import static com.shang.xposed.XposedConstant.EXTRA_VAULT_PKG;
 import static com.shang.xposed.XposedConstant.EXTRA_VAULT_TEXT;
+import static com.shang.xposed.XposedConstant.EXTRA_VAULT_USER_ID;
 import static com.shang.xposed.XposedConstant.LSPOSED_VAULT_TEXT_BROADCAST;
 import static com.shang.xposed.XposedConstant.PACKAGE_NAME;
+import static com.shang.xposed.XposedConstant.SIGNAL_A11Y_IPC_CLASS;
+import static com.shang.xposed.XposedConstant.SIGNAL_DOUBLE_TAP_PREFIX;
 import static com.shang.xposed.XposedConstant.SP_DOBLUE_CLICK;
 import static com.shang.xposed.XposedConstant.SP_INPUT_DOUBLE_TAP_ENABLED;
 import static com.shang.xposed.XposedConstant.SP_INPUT_DOUBLE_TAP_INTERVAL;
@@ -65,10 +70,13 @@ public class XposedBigBang implements IXposedHookLoadPackage {
     private volatile boolean mAppInForeground = true;
     private volatile long mLastLegitCopyMs = 0L;
 
-    // Native Activity-level input-box rapid double-tap detector (100% immune to WeChat cedit / empty EditText!)
+    // Native window-level input-box rapid double-tap detector (100% immune to WeChat cedit, dkplugin clones, user-999 dual apps & dialogs!)
     private float mInputDownX = 0f;
     private float mInputDownY = 0f;
     private long mInputDownTime = 0L;
+    private long mLastTouchDownTime = -1L;
+    private long mLastHandledUpEventTime = -1L;
+    private long mLastHandledUpDownTime = -1L;
     private long mLastInputTapUpTime = 0L;
     private int mLastInputTapViewHash = 0;
     private long mLastDoubleTapPrefReloadMs = 0L;
@@ -106,10 +114,11 @@ public class XposedBigBang implements IXposedHookLoadPackage {
 
         mFilters.clear();
         mFilters.add(new Filter.TextViewValidFilter());
-        if ("com.tencent.mm".equals(pkg)) {
+        if ("com.tencent.mm".equals(pkg) || pkg.startsWith("dkplugin.")) {
             mFilters.add(new Filter.WeChatValidFilter(loadPackageParam.classLoader));
         }
 
+        mUniversalCopyHandler.setHostPackageName(pkg);
         mUniversalCopyHandler.setFilters(mFilters);
 
         // Hook Activity lifecycle for direct in-process Universal Copy
@@ -261,73 +270,28 @@ public class XposedBigBang implements IXposedHookLoadPackage {
     }
 
     /**
-     * Hooks Activity.dispatchTouchEvent once per touch to detect rapid double-taps directly on ANY
-     * editable input box (including WeChat's forked CustomTextView/cedit that extends View instead of TextView,
-     * and already-focused empty EditTexts that emit zero Accessibility events on Tap 2!).
+     * Hooks DecorView, Activity, Dialog, and PopupDecorView dispatchTouchEvent (deduped by MotionEvent timestamp)
+     * to detect rapid double-taps directly on ANY editable input box — including WeChat CustomTextView (cedit),
+     * virtual clone containers (dkplugin.* / Parallel / VirtualApp), Android multi-user clones (user 999),
+     * modal dialogs, and already-focused empty EditTexts!
      */
     private void hookInputBoxDoubleTap(final String pkg) {
         try {
             findAndHookMethod(Activity.class, "dispatchTouchEvent", MotionEvent.class, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    MotionEvent ev = (MotionEvent) param.args[0];
-                    if (ev == null) return;
-                    if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                        mInputDownX = ev.getRawX();
-                        mInputDownY = ev.getRawY();
-                        mInputDownTime = ev.getEventTime();
-                    }
+                    recordTouchDown((MotionEvent) param.args[0]);
                 }
 
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     try {
                         MotionEvent ev = (MotionEvent) param.args[0];
-                        if (ev == null || ev.getActionMasked() != MotionEvent.ACTION_UP) return;
                         Activity activity = (Activity) param.thisObject;
-                        if (activity == null || activity.isFinishing() || isKeyBoardOrLauncher(activity, pkg)) {
-                            return;
-                        }
-                        float density = activity.getResources().getDisplayMetrics().density;
-                        float maxSlop = Math.max(24f, 28f * density);
-                        long pressDuration = ev.getEventTime() - mInputDownTime;
-                        float rawX = ev.getRawX();
-                        float rawY = ev.getRawY();
-                        double moveDist = Math.hypot(rawX - mInputDownX, rawY - mInputDownY);
-                        if (pressDuration < 0 || pressDuration > 350L || moveDist > maxSlop) {
-                            return;
-                        }
-
-                        int screenH = activity.getResources().getDisplayMetrics().heightPixels;
-                        View matchedInput = resolveTappedInputView(activity, rawX, rawY, density, screenH);
-                        if (matchedInput == null) {
-                            return;
-                        }
-                        // Always remember the latest tapped live input View so both double-tap AND sidebar Quick History can direct-paste!
-                        mUniversalCopyHandler.recordLastInputView(activity, matchedInput);
-
-                        if (!isInputDoubleTapEnabledCached()) {
-                            return;
-                        }
-
-                        long now = android.os.SystemClock.elapsedRealtime();
-                        int thresholdMs = Math.max(200, Math.min(1000, mCachedDoubleTapIntervalMs));
-                        long dt = now - mLastInputTapUpTime;
-                        int viewHash = System.identityHashCode(matchedInput);
-
-                        if (mLastInputTapUpTime > 0 && dt >= 45L && dt <= thresholdMs) {
-                            // Trigger! (Do not reject Y shift — keyboard opening between Tap 1 & Tap 2 shifts input up!)
-                            mLastInputTapUpTime = 0L;
-                            mLastInputTapViewHash = 0;
-                            Intent openIntent = new Intent(VAULT_OPEN_QUICK_OVERLAY_BROADCAST);
-                            openIntent.setPackage(PACKAGE_NAME);
-                            openIntent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-                            openIntent.putExtra(EXTRA_VAULT_PKG, pkg);
-                            activity.sendBroadcast(openIntent);
-                        } else {
-                            mLastInputTapUpTime = now;
-                            mLastInputTapViewHash = viewHash;
-                        }
+                        if (activity == null || activity.isFinishing()) return;
+                        Window win = activity.getWindow();
+                        View decor = win != null ? win.getDecorView() : null;
+                        handleTouchUpForDoubleTap(activity, activity, decor, activity.getCurrentFocus(), ev, pkg);
                     } catch (Throwable ignored) {
                     }
                 }
@@ -337,70 +301,181 @@ public class XposedBigBang implements IXposedHookLoadPackage {
             findAndHookMethod(Dialog.class, "dispatchTouchEvent", MotionEvent.class, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    MotionEvent ev = (MotionEvent) param.args[0];
-                    if (ev != null && ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                        mInputDownX = ev.getRawX();
-                        mInputDownY = ev.getRawY();
-                        mInputDownTime = ev.getEventTime();
-                    }
+                    recordTouchDown((MotionEvent) param.args[0]);
                 }
 
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     try {
                         MotionEvent ev = (MotionEvent) param.args[0];
-                        if (ev == null || ev.getActionMasked() != MotionEvent.ACTION_UP) return;
                         Dialog dialog = (Dialog) param.thisObject;
                         if (dialog == null || !dialog.isShowing()) return;
-                        Context ctx = dialog.getContext();
-                        if (ctx == null || isKeyBoardOrLauncher(ctx, pkg)) return;
                         Window win = dialog.getWindow();
                         View decor = win != null ? win.getDecorView() : null;
-                        if (decor == null) return;
-
-                        float density = ctx.getResources().getDisplayMetrics().density;
-                        float maxSlop = Math.max(24f, 28f * density);
-                        long pressDuration = ev.getEventTime() - mInputDownTime;
-                        float rawX = ev.getRawX();
-                        float rawY = ev.getRawY();
-                        double moveDist = Math.hypot(rawX - mInputDownX, rawY - mInputDownY);
-                        if (pressDuration < 0 || pressDuration > 350L || moveDist > maxSlop) {
-                            return;
-                        }
-
-                        int screenH = ctx.getResources().getDisplayMetrics().heightPixels;
-                        int pad = Math.round(18f * density);
-                        View focus = dialog.getCurrentFocus();
-                        View matchedInput = (focus != null && isLikelyInputView(focus, screenH)
-                                && isPointInsideView(focus, rawX, rawY, pad))
-                                ? focus
-                                : findTappedInputViewRecursive(decor, rawX, rawY, pad, screenH, 0);
-                        if (matchedInput == null) return;
-
-                        mUniversalCopyHandler.recordLastInputView(mUniversalCopyHandler.getCurrentActivity(), matchedInput);
-                        if (!isInputDoubleTapEnabledCached()) return;
-
-                        long now = android.os.SystemClock.elapsedRealtime();
-                        int thresholdMs = Math.max(200, Math.min(1000, mCachedDoubleTapIntervalMs));
-                        long dt = now - mLastInputTapUpTime;
-                        if (mLastInputTapUpTime > 0 && dt >= 45L && dt <= thresholdMs) {
-                            mLastInputTapUpTime = 0L;
-                            mLastInputTapViewHash = 0;
-                            Intent openIntent = new Intent(VAULT_OPEN_QUICK_OVERLAY_BROADCAST);
-                            openIntent.setPackage(PACKAGE_NAME);
-                            openIntent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-                            openIntent.putExtra(EXTRA_VAULT_PKG, pkg);
-                            ctx.sendBroadcast(openIntent);
-                        } else {
-                            mLastInputTapUpTime = now;
-                            mLastInputTapViewHash = System.identityHashCode(matchedInput);
-                        }
+                        handleTouchUpForDoubleTap(dialog.getContext(), mUniversalCopyHandler.getCurrentActivity(),
+                                decor, dialog.getCurrentFocus(), ev, pkg);
                     } catch (Throwable ignored) {
                     }
                 }
             });
+
+            // Hook Android framework DecorView.dispatchTouchEvent directly!
+            // Penetrates virtual containers (dkplugin.* / VirtualApp / RePlugin) whose StubActivity bypasses Activity.dispatchTouchEvent!
+            try {
+                Class<?> decorCls = Class.forName("com.android.internal.policy.DecorView");
+                findAndHookMethod(decorCls, "dispatchTouchEvent", MotionEvent.class, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        recordTouchDown((MotionEvent) param.args[0]);
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            MotionEvent ev = (MotionEvent) param.args[0];
+                            View decor = (View) param.thisObject;
+                            if (decor == null) return;
+                            handleTouchUpForDoubleTap(decor.getContext(), mUniversalCopyHandler.getCurrentActivity(),
+                                    decor, decor.findFocus(), ev, pkg);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
+
+            // Also hook PopupWindow$PopupDecorView for floating comment/search popups
+            try {
+                Class<?> popupDecorCls = Class.forName("android.widget.PopupWindow$PopupDecorView");
+                findAndHookMethod(popupDecorCls, "dispatchTouchEvent", MotionEvent.class, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        recordTouchDown((MotionEvent) param.args[0]);
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            MotionEvent ev = (MotionEvent) param.args[0];
+                            View decor = (View) param.thisObject;
+                            if (decor == null) return;
+                            handleTouchUpForDoubleTap(decor.getContext(), mUniversalCopyHandler.getCurrentActivity(),
+                                    decor, decor.findFocus(), ev, pkg);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
         } catch (Throwable e) {
             Log.w(TAG, "hookInputBoxDoubleTap failed: " + e.getMessage());
+        }
+    }
+
+    private void recordTouchDown(MotionEvent ev) {
+        if (ev == null || ev.getActionMasked() != MotionEvent.ACTION_DOWN) return;
+        long downTime = ev.getDownTime();
+        if (downTime == mLastTouchDownTime) return;
+        mLastTouchDownTime = downTime;
+        mInputDownX = ev.getRawX();
+        mInputDownY = ev.getRawY();
+        mInputDownTime = ev.getEventTime();
+    }
+
+    private void handleTouchUpForDoubleTap(Context ctx, Activity hostActivity, View decor,
+                                           View currentFocus, MotionEvent ev, String hostPkg) {
+        if (ev == null || ev.getActionMasked() != MotionEvent.ACTION_UP) return;
+        if (ctx == null || decor == null) return;
+        // Dedup across DecorView / Activity / Dialog hooks for the exact same physical MotionEvent
+        long upTime = ev.getEventTime();
+        long downTime = ev.getDownTime();
+        if (upTime == mLastHandledUpEventTime && downTime == mLastHandledUpDownTime) {
+            return;
+        }
+        mLastHandledUpEventTime = upTime;
+        mLastHandledUpDownTime = downTime;
+
+        if (isKeyBoardOrLauncher(ctx, hostPkg)) {
+            return;
+        }
+        float density = ctx.getResources().getDisplayMetrics().density;
+        float maxSlop = Math.max(24f, 28f * density);
+        long pressDuration = upTime - mInputDownTime;
+        float rawX = ev.getRawX();
+        float rawY = ev.getRawY();
+        double moveDist = Math.hypot(rawX - mInputDownX, rawY - mInputDownY);
+        if (pressDuration < 0 || pressDuration > 380L || moveDist > maxSlop) {
+            return;
+        }
+
+        int screenH = ctx.getResources().getDisplayMetrics().heightPixels;
+        int pad = Math.round(18f * density);
+        View matchedInput = null;
+        if (currentFocus != null && isLikelyInputView(currentFocus, screenH)
+                && isPointInsideView(currentFocus, rawX, rawY, pad)) {
+            matchedInput = currentFocus;
+        }
+        if (matchedInput == null) {
+            matchedInput = findTappedInputViewRecursive(decor, rawX, rawY, pad, screenH, 0);
+        }
+        if (matchedInput == null) {
+            return;
+        }
+        // Always remember the latest tapped live input View (works across Activity, Dialog, PopupWindow & dkplugin!)
+        mUniversalCopyHandler.recordLastInputView(hostActivity, matchedInput);
+
+        if (!isInputDoubleTapEnabledCached()) {
+            return;
+        }
+
+        long now = android.os.SystemClock.elapsedRealtime();
+        int thresholdMs = Math.max(200, Math.min(1000, mCachedDoubleTapIntervalMs));
+        long dt = now - mLastInputTapUpTime;
+        if (mLastInputTapUpTime > 0 && dt >= 45L && dt <= thresholdMs) {
+            mLastInputTapUpTime = 0L;
+            mLastInputTapViewHash = 0;
+            dispatchOpenQuickOverlay(ctx, hostPkg);
+        } else {
+            mLastInputTapUpTime = now;
+            mLastInputTapViewHash = System.identityHashCode(matchedInput);
+        }
+    }
+
+    /**
+     * Dual-channel IPC trigger for Quick History Overlay:
+     * 1. AccessibilityManager direct system_server signal -> 100% bypasses dkplugin/VirtualApp broadcast
+     *    sandboxing, crosses Android multi-user boundaries (ColorOS/MIUI user 999 -> user 0), AND immune to HMA-OSS!
+     * 2. Real un-proxied host Context foreground broadcast -> ultra-fast User 0 direct path!
+     * QuickVaultOverlayController deduplicates within 350ms so the sheet always opens cleanly ONCE.
+     */
+    private void dispatchOpenQuickOverlay(Context ctx, String hostPkg) {
+        int myUserId = android.os.Process.myUid() / 100000;
+        Context realCtx = XposedUniversalCopyHandler.getRealHostContext(ctx);
+
+        // Channel 1: Direct AccessibilityManager IPC (penetrates dkplugin.* & user 999 system clones!)
+        try {
+            AccessibilityManager am = (AccessibilityManager) realCtx.getSystemService(Context.ACCESSIBILITY_SERVICE);
+            if (am != null && am.isEnabled()) {
+                AccessibilityEvent aev = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_VIEW_CLICKED);
+                aev.setPackageName(hostPkg);
+                aev.setClassName(SIGNAL_A11Y_IPC_CLASS);
+                String payload = SIGNAL_DOUBLE_TAP_PREFIX + hostPkg + "|" + myUserId;
+                aev.setContentDescription(payload);
+                aev.getText().add(payload);
+                am.sendAccessibilityEvent(aev);
+            }
+        } catch (Throwable ignored) {
+        }
+
+        // Channel 2: Foreground broadcast via real host Application context
+        try {
+            Intent openIntent = new Intent(VAULT_OPEN_QUICK_OVERLAY_BROADCAST);
+            openIntent.setPackage(PACKAGE_NAME);
+            openIntent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+            openIntent.putExtra(EXTRA_VAULT_PKG, hostPkg);
+            openIntent.putExtra(EXTRA_VAULT_USER_ID, myUserId);
+            realCtx.sendBroadcast(openIntent);
+        } catch (Throwable ignored) {
         }
     }
 

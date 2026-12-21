@@ -15,11 +15,14 @@ import android.os.SystemClock;
 import android.text.Editable;
 import android.text.Selection;
 import android.text.TextUtils;
+import android.util.Base64;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
@@ -31,6 +34,7 @@ import com.forfan.bigbang.copy.CopyNode;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -41,11 +45,14 @@ import static com.shang.xposed.XposedConstant.EXTRA_PASTE_REQ_ID;
 import static com.shang.xposed.XposedConstant.EXTRA_PASTE_SUCCESS;
 import static com.shang.xposed.XposedConstant.EXTRA_PASTE_TARGET_PKG;
 import static com.shang.xposed.XposedConstant.EXTRA_PASTE_TEXT;
+import static com.shang.xposed.XposedConstant.EXTRA_PASTE_TEXT_B64;
 import static com.shang.xposed.XposedConstant.EXTRA_VAULT_METHOD;
 import static com.shang.xposed.XposedConstant.EXTRA_VAULT_PKG;
 import static com.shang.xposed.XposedConstant.EXTRA_VAULT_TEXT;
 import static com.shang.xposed.XposedConstant.LSPOSED_VAULT_TEXT_BROADCAST;
 import static com.shang.xposed.XposedConstant.PACKAGE_NAME;
+import static com.shang.xposed.XposedConstant.SIGNAL_A11Y_IPC_CLASS;
+import static com.shang.xposed.XposedConstant.SIGNAL_PASTE_ACK_PREFIX;
 import static com.shang.xposed.XposedConstant.UNIVERSAL_COPY_BROADCAST_XP;
 import static com.shang.xposed.XposedConstant.VAULT_DIRECT_PASTE_ACK_BROADCAST;
 import static com.shang.xposed.XposedConstant.VAULT_DIRECT_PASTE_BROADCAST;
@@ -63,6 +70,8 @@ public class XposedUniversalCopyHandler {
     private WeakReference<Activity> mResumedActivityRef = new WeakReference<>(null);
     private WeakReference<View> mLastInputViewRef = new WeakReference<>(null);
     private WeakReference<Activity> mLastInputActivityRef = new WeakReference<>(null);
+    private WeakReference<Context> mRegisteredReceiverCtxRef = new WeakReference<>(null);
+    private String mHostPackageName = "";
     private final IntentFilter intentFilter = new IntentFilter();
     private Handler handler;
     private List<Filter> mFilters;
@@ -73,12 +82,56 @@ public class XposedUniversalCopyHandler {
         intentFilter.addAction(VAULT_DIRECT_PASTE_BROADCAST);
     }
 
+    public void setHostPackageName(String hostPkg) {
+        mHostPackageName = hostPkg == null ? "" : hostPkg;
+    }
+
+    /**
+     * Resolves the real un-proxied host Application Context via ActivityThread.currentApplication().
+     * Essential inside virtual containers like dkplugin.* (多开分身) where activity.getApplication()
+     * returns a sandboxed virtual Application whose broadcasts & receivers are isolated!
+     */
+    public static Context getRealHostContext(Context fallback) {
+        try {
+            Class<?> atCls = Class.forName("android.app.ActivityThread");
+            Method currentApp = atCls.getDeclaredMethod("currentApplication");
+            currentApp.setAccessible(true);
+            Object app = currentApp.invoke(null);
+            if (app instanceof Context) {
+                return (Context) app;
+            }
+        } catch (Throwable ignored) {
+        }
+        if (fallback != null) {
+            Context appCtx = fallback.getApplicationContext();
+            return appCtx != null ? appCtx : fallback;
+        }
+        return null;
+    }
+
     public void recordLastInputView(Activity activity, View view) {
         if (view != null) {
             mLastInputViewRef = new WeakReference<>(view);
+            ensureReceiverRegistered(view.getContext());
         }
         if (activity != null) {
             mLastInputActivityRef = new WeakReference<>(activity);
+        }
+    }
+
+    private void ensureReceiverRegistered(Context ctx) {
+        if (mReceiverRegistered || ctx == null) return;
+        try {
+            Context hostApp = getRealHostContext(ctx);
+            if (hostApp == null) return;
+            if (Build.VERSION.SDK_INT >= 33) {
+                hostApp.registerReceiver(mUniversalCopyBR, intentFilter, Context.RECEIVER_EXPORTED);
+            } else {
+                hostApp.registerReceiver(mUniversalCopyBR, intentFilter);
+            }
+            mRegisteredReceiverCtxRef = new WeakReference<>(hostApp);
+            mReceiverRegistered = true;
+        } catch (Throwable ignored) {
         }
     }
 
@@ -104,32 +157,27 @@ public class XposedUniversalCopyHandler {
         if (!mActivities.contains(activity)) {
             mActivities.add(activity);
         }
-        if (!mReceiverRegistered) {
-            try {
-                Context app = activity.getApplication();
-                if (Build.VERSION.SDK_INT >= 33) {
-                    app.registerReceiver(mUniversalCopyBR, intentFilter, Context.RECEIVER_EXPORTED);
-                } else {
-                    app.registerReceiver(mUniversalCopyBR, intentFilter);
-                }
-                mReceiverRegistered = true;
-            } catch (Throwable e) {
-                e.printStackTrace();
-            }
-        }
+        ensureReceiverRegistered(activity);
     }
 
     public void onResume(Activity activity) {
         mResumedActivityRef = new WeakReference<>(activity);
+        ensureReceiverRegistered(activity);
     }
 
     public void onStop(Activity activity) {
         mActivities.remove(activity);
         if (mActivities.isEmpty() && mReceiverRegistered) {
             try {
-                activity.getApplication().unregisterReceiver(mUniversalCopyBR);
+                Context regCtx = mRegisteredReceiverCtxRef.get();
+                if (regCtx != null) {
+                    regCtx.unregisterReceiver(mUniversalCopyBR);
+                } else {
+                    activity.getApplication().unregisterReceiver(mUniversalCopyBR);
+                }
             } catch (Throwable ignored) {
             }
+            mRegisteredReceiverCtxRef = new WeakReference<>(null);
             mReceiverRegistered = false;
         }
     }
@@ -270,11 +318,21 @@ public class XposedUniversalCopyHandler {
             }
             String action = intent.getAction();
             if (VAULT_DIRECT_PASTE_BROADCAST.equals(action)) {
-                final String pasteText = intent.getStringExtra(EXTRA_PASTE_TEXT);
+                String pasteText = intent.getStringExtra(EXTRA_PASTE_TEXT);
+                if (TextUtils.isEmpty(pasteText)) {
+                    String b64 = intent.getStringExtra(EXTRA_PASTE_TEXT_B64);
+                    if (!TextUtils.isEmpty(b64)) {
+                        try {
+                            pasteText = new String(Base64.decode(b64, Base64.DEFAULT), StandardCharsets.UTF_8);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+                final String finalPasteText = pasteText;
                 final long reqId = intent.getLongExtra(EXTRA_PASTE_REQ_ID, 0L);
                 final String targetPkg = intent.getStringExtra(EXTRA_PASTE_TARGET_PKG);
                 final long expireAt = intent.getLongExtra(EXTRA_PASTE_EXPIRE_AT, 0L);
-                handler.post(() -> handleDirectPaste(pasteText, reqId, targetPkg, expireAt));
+                handler.post(() -> handleDirectPaste(finalPasteText, reqId, targetPkg, expireAt));
             } else if (UNIVERSAL_COPY_BROADCAST_XP.equals(action)) {
                 handler.post(XposedUniversalCopyHandler.this::startUniversalCopy);
             }
@@ -294,19 +352,30 @@ public class XposedUniversalCopyHandler {
             return;
         }
         Activity top = getCurrentActivity();
-        if (top == null || top.isFinishing() || top.isDestroyed()) {
+        View cachedLiveInput = mLastInputViewRef.get();
+        boolean cachedLiveReady = cachedLiveInput != null
+                && cachedLiveInput.isAttachedToWindow()
+                && cachedLiveInput.isShown()
+                && cachedLiveInput.isEnabled()
+                && cachedLiveInput.getWindowVisibility() == View.VISIBLE;
+
+        if ((top == null || top.isFinishing() || top.isDestroyed()) && !cachedLiveReady) {
             return;
         }
-        String myPkg = top.getPackageName();
-        if (!TextUtils.isEmpty(targetPkg) && !targetPkg.equals(myPkg)) {
+        String activityPkg = top != null ? top.getPackageName() : "";
+        String effectiveHostPkg = !TextUtils.isEmpty(mHostPackageName) ? mHostPackageName : activityPkg;
+        // Inside dkplugin.* (多开分身), host package is "dkplugin.sbr.vsg" while spoofed Activity pkg is "com.tencent.mm": match EITHER!
+        if (!TextUtils.isEmpty(targetPkg)
+                && !targetPkg.equals(effectiveHostPkg)
+                && !targetPkg.equals(activityPkg)) {
             return;
         }
-        View decor = top.getWindow() != null ? top.getWindow().getDecorView() : null;
-        if (decor == null || decor.getWindowVisibility() != View.VISIBLE) {
+        View decor = (top != null && top.getWindow() != null) ? top.getWindow().getDecorView() : null;
+        if ((decor == null || decor.getWindowVisibility() != View.VISIBLE) && !cachedLiveReady) {
             return;
         }
-        // Multi-process guard (WeChat :tools / :appbrand0 / :push): if targetPkg is unspecified, require resumed Activity
-        if (TextUtils.isEmpty(targetPkg) && mResumedActivityRef.get() != top) {
+        // Multi-process guard (WeChat :tools / :appbrand0 / :push): if targetPkg is unspecified, require resumed Activity or live cached input
+        if (TextUtils.isEmpty(targetPkg) && !cachedLiveReady && mResumedActivityRef.get() != top) {
             return;
         }
 
@@ -334,22 +403,42 @@ public class XposedUniversalCopyHandler {
 
         String method = injectTextIntoView(top, target, text);
         if (!TextUtils.isEmpty(method)) {
+            Context realCtx = getRealHostContext(top != null ? top : target.getContext());
+            // ACK Channel 1: Direct AccessibilityManager IPC (crosses user 999 -> user 0 & bypasses dkplugin sandbox!)
             try {
-                Intent ack = new Intent(VAULT_DIRECT_PASTE_ACK_BROADCAST);
-                ack.setPackage(PACKAGE_NAME);
-                ack.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-                ack.putExtra(EXTRA_PASTE_REQ_ID, reqId);
-                ack.putExtra(EXTRA_PASTE_SUCCESS, true);
-                ack.putExtra(EXTRA_PASTE_METHOD, method);
-                ack.putExtra(EXTRA_VAULT_PKG, myPkg);
-                top.sendBroadcast(ack);
+                if (realCtx != null) {
+                    AccessibilityManager am = (AccessibilityManager) realCtx.getSystemService(Context.ACCESSIBILITY_SERVICE);
+                    if (am != null && am.isEnabled()) {
+                        AccessibilityEvent aev = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_VIEW_CLICKED);
+                        aev.setPackageName(effectiveHostPkg);
+                        aev.setClassName(SIGNAL_A11Y_IPC_CLASS);
+                        String payload = SIGNAL_PASTE_ACK_PREFIX + reqId + "|" + method;
+                        aev.setContentDescription(payload);
+                        aev.getText().add(payload);
+                        am.sendAccessibilityEvent(aev);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            // ACK Channel 2: Foreground broadcast via real host Context
+            try {
+                if (realCtx != null) {
+                    Intent ack = new Intent(VAULT_DIRECT_PASTE_ACK_BROADCAST);
+                    ack.setPackage(PACKAGE_NAME);
+                    ack.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+                    ack.putExtra(EXTRA_PASTE_REQ_ID, reqId);
+                    ack.putExtra(EXTRA_PASTE_SUCCESS, true);
+                    ack.putExtra(EXTRA_PASTE_METHOD, method);
+                    ack.putExtra(EXTRA_VAULT_PKG, effectiveHostPkg);
+                    realCtx.sendBroadcast(ack);
+                }
             } catch (Throwable ignored) {
             }
         }
     }
 
     private View resolveTargetInputView(Activity top, View decor) {
-        // 1. Exact live input View captured when user tapped/double-tapped the input box (including Dialog/PopupWindow inputs!)
+        // 1. Exact live input View captured when user tapped/double-tapped the input box (including Dialog/PopupWindow/dkplugin!)
         View cached = mLastInputViewRef.get();
         if (cached != null && cached.isAttachedToWindow() && cached.isShown() && cached.isEnabled()
                 && cached.getWindowVisibility() == View.VISIBLE) {
@@ -361,6 +450,8 @@ public class XposedUniversalCopyHandler {
                 return cached;
             }
         }
+
+        if (top == null) return null;
 
         // 2. Currently focused View in this Activity
         View focus = top.getCurrentFocus();
@@ -374,6 +465,8 @@ public class XposedUniversalCopyHandler {
                 return focus;
             }
         }
+
+        if (decor == null) return null;
 
         // 3. Focused editable View anywhere in DecorView
         View focusedEditable = findEditableInTree(decor, true, 0);

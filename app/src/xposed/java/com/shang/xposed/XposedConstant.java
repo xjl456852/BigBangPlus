@@ -23,16 +23,21 @@ public class XposedConstant {
     public static final String EXTRA_VAULT_PKG = "vault_pkg";
     public static final String EXTRA_VAULT_METHOD = "vault_method";
 
-    // Vector / LSPosed 原生输入框双击秒弹历史列表（100% 穿透微信 CustomTextView / 企业微信 / 空白输入框）
+    // Vector / LSPosed 原生输入框双击秒弹历史列表（100% 穿透微信 CustomTextView / 分身 / 多开沙盒 / 空白输入框）
     public static final String VAULT_OPEN_QUICK_OVERLAY_BROADCAST = "com.xjl.bigbangplus.VAULT_OPEN_QUICK_OVERLAY";
     public static final String VAULT_DIRECT_PASTE_BROADCAST = "com.xjl.bigbangplus.VAULT_DIRECT_PASTE";
     public static final String VAULT_DIRECT_PASTE_ACK_BROADCAST = "com.xjl.bigbangplus.VAULT_DIRECT_PASTE_ACK";
     public static final String EXTRA_PASTE_TEXT = "paste_text";
+    public static final String EXTRA_PASTE_TEXT_B64 = "paste_text_b64";
     public static final String EXTRA_PASTE_REQ_ID = "paste_req_id";
     public static final String EXTRA_PASTE_TARGET_PKG = "paste_target_pkg";
     public static final String EXTRA_PASTE_EXPIRE_AT = "paste_expire_at";
     public static final String EXTRA_PASTE_SUCCESS = "paste_success";
     public static final String EXTRA_PASTE_METHOD = "paste_method";
+    public static final String EXTRA_VAULT_USER_ID = "vault_user_id";
+    public static final String SIGNAL_A11Y_IPC_CLASS = "com.xjl.bigbangplus.IpcSignal";
+    public static final String SIGNAL_DOUBLE_TAP_PREFIX = "__BB_DTAP__|";
+    public static final String SIGNAL_PASTE_ACK_PREFIX = "__BB_PACK__|";
     public static final String SP_INPUT_DOUBLE_TAP_ENABLED = "sp_input_double_tap_enabled";
     public static final String SP_INPUT_DOUBLE_TAP_INTERVAL = "sp_input_double_tap_interval";
 
