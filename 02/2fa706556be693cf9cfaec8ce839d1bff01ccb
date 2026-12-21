@@ -1,0 +1,24 @@
+README.md
+  h_7377e0f7ae09dc 10,19,35,37,54,65,139
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/component/activity/vault/TextVaultActivity.java
+  h_7377e0f7ae09dc 51,79-80,92,120,128-144,908-912,915-918,921,925,939,942-943,950-951,957-1027
+app/src/main/java/com/forfan/bigbang/component/service/BigBangMonitorService.java
+  h_7377e0f7ae09dc 1276-1321,1527-1560,1847,1851-1860,1862-1866,1869,1871-1884,3452-3457
+app/src/main/java/com/forfan/bigbang/util/ArcTipViewController.java
+  h_7377e0f7ae09dc 1095,1126-1130
+app/src/main/java/com/forfan/bigbang/util/ConstantUtil.java
+  h_7377e0f7ae09dc 205
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "022fa706556be693cf9cfaec8ce839d1bff01ccb",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
