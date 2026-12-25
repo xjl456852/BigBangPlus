@@ -50,13 +50,6 @@ public class CopyNodeView extends View {
             setActiveState(state);
             clickCallback.onCopyNodeViewClick((CopyNodeView) v, state);
         });
-        setOnLongClickListener(v -> {
-            if (!selected) {
-                setActiveState(true);
-            }
-            clickCallback.onCopyNodeViewLongClick((CopyNodeView) v, true);
-            return true;
-        });
         setActiveState(false);
     }
 
@@ -91,6 +84,10 @@ public class CopyNodeView extends View {
         super.onInitializeAccessibilityNodeInfo(info);
         info.setCheckable(true);
         info.setChecked(selected);
+    }
+
+    public boolean isSelectedState() {
+        return selected;
     }
 
     public void setActiveState(boolean state) {

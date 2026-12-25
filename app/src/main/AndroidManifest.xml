@@ -93,6 +93,7 @@
             android:excludeFromRecents="true"
             android:exported="false"
             android:launchMode="singleInstance"
+            android:taskAffinity="com.xjl.bigbangplus.capture"
             android:theme="@style/BigBangTheme" />
 
         <activity
@@ -100,6 +101,7 @@
             android:excludeFromRecents="true"
             android:exported="true"
             android:launchMode="singleInstance"
+            android:taskAffinity="com.xjl.bigbangplus.bang"
             android:theme="@style/BigBangTheme">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -125,7 +127,8 @@
             android:name=".copy.CopyActivity"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleInstance"
+            android:taskAffinity="com.xjl.bigbangplus.copy"
             android:theme="@style/OverlayTheme" />
 
         <service
@@ -244,6 +247,7 @@
             android:excludeFromRecents="true"
             android:exported="true"
             android:launchMode="singleInstance"
+            android:taskAffinity="com.xjl.bigbangplus.capture"
             android:theme="@style/ScreenCaptureTheme" />
 
         <activity
@@ -327,7 +331,9 @@
             android:autoRemoveFromRecents="true"
             android:excludeFromRecents="true"
             android:exported="true"
+            android:launchMode="singleInstance"
             android:noHistory="true"
+            android:taskAffinity="com.xjl.bigbangplus.copy"
             android:theme="@style/ScreenCaptureTheme" />
 
         <activity

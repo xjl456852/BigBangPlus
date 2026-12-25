@@ -412,6 +412,30 @@ public class BigBangMonitorService extends AccessibilityService {
     private final ClipboardManager.OnPrimaryClipChangedListener mVaultClipListener =
             () -> scheduleSilentClipboardCapture(mCurrentPackage, 30, true, false);
     private Runnable mPendingClipCaptureRunnable;
+    private LoopbackSignalServer mLoopbackServer;
+    private final LoopbackSignalServer.Callback mLoopbackCallback = new LoopbackSignalServer.Callback() {
+        @Override
+        public void onDoubleTap(String pkg, int userId) {
+            if (handler == null) return;
+            handler.post(() -> {
+                try {
+                    handleLoopbackDoubleTap(pkg, userId);
+                } catch (Throwable ignored) {
+                }
+            });
+        }
+
+        @Override
+        public void onPasteAck(long reqId, String method) {
+            if (handler == null) return;
+            handler.post(() -> {
+                try {
+                    onDirectPasteAckReceived(reqId);
+                } catch (Throwable ignored) {
+                }
+            });
+        }
+    };
     private volatile boolean mFocusPeekActive = false;
     private volatile long mLastFocusPeekMs = 0L;
     private AccessibilityNodeInfo mLastEditableNode;
@@ -483,6 +507,16 @@ public class BigBangMonitorService extends AccessibilityService {
             if (mClipboardManager != null) {
                 mClipboardManager.addPrimaryClipChangedListener(mVaultClipListener);
             }
+        } catch (Throwable ignored) {
+        }
+
+        // Cross-user loopback channel: receives double-tap / paste-ACK from Vector hooks running in
+        // ColorOS USER 999 clones without needing anything installed or enabled inside USER 999.
+        try {
+            if (mLoopbackServer == null) {
+                mLoopbackServer = new LoopbackSignalServer(mLoopbackCallback);
+            }
+            mLoopbackServer.start();
         } catch (Throwable ignored) {
         }
 
@@ -589,6 +623,13 @@ public class BigBangMonitorService extends AccessibilityService {
                 mClipboardManager.removePrimaryClipChangedListener(mVaultClipListener);
             } catch (Throwable ignored) {
             }
+        }
+        if (mLoopbackServer != null) {
+            try {
+                mLoopbackServer.stop();
+            } catch (Throwable ignored) {
+            }
+            mLoopbackServer = null;
         }
         mLastEditableNode = null;
         if (handler != null) {
@@ -1289,8 +1330,11 @@ public class BigBangMonitorService extends AccessibilityService {
             return true;
         }
 
-        // Record Tap 1 ONLY on real tap/focus (NEVER arm Tap 1 from a standalone SELECTION_CHANGED cursor drag!)
-        if (type == TYPE_VIEW_CLICKED || type == AccessibilityEvent.TYPE_VIEW_FOCUSED) {
+        // Record Tap 1 on real tap/focus — and for WeChat-like CustomTextViews (which suppress TYPE_VIEW_CLICKED
+        // when already focused & empty), also allow collapsed non-sliding SELECTION_CHANGED!
+        if (type == TYPE_VIEW_CLICKED
+                || type == AccessibilityEvent.TYPE_VIEW_FOCUSED
+                || (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED && isWeChatLikeContext(evPkg, rawCls))) {
             mLastInputTapMs = now;
             mLastInputTapPkg = evPkg;
             mLastInputTapRect.set(bounds);
@@ -1432,6 +1476,35 @@ public class BigBangMonitorService extends AccessibilityService {
                 }
             } catch (Throwable ignored) {
             }
+        }
+    }
+
+    /**
+     * Double-tap signal from the cross-user loopback channel (USER 0 / USER 999 Vector hooks).
+     * If the sheet was already opened by the accessibility path for the same app but with user 0,
+     * upgrade its paste target to the real clone user so paste lands in "微信1" exactly once.
+     */
+    private void handleLoopbackDoubleTap(String srcPkg, int srcUserId) {
+        if (isSecondaryUser() || TextUtils.isEmpty(srcPkg) || getPackageName().equals(srcPkg)) return;
+        if (!TextVaultManager.isInputDoubleTapEnabled()) return;
+        QuickVaultOverlayController ctl = QuickVaultOverlayController.getInstance();
+        if (ctl.isShowing()) {
+            if (srcUserId > 0) {
+                ctl.upgradeSourceUserId(srcPkg, srcUserId);
+                mLastQuickOverlayTargetPkg = srcPkg;
+                mLastQuickOverlayTargetUserId = srcUserId;
+            }
+            return;
+        }
+        if (mContinuousCollecting || mAutoScrolling || mManualOcrCollecting) return;
+        mLastQuickOverlayTargetPkg = srcPkg;
+        mLastQuickOverlayTargetUserId = srcUserId;
+        sLastInputEventDebug = "LOOPBACK-DTAP: " + srcPkg + " (u" + srcUserId + ")";
+        captureSystemClipboardAsync();
+        ctl.show(srcPkg, srcUserId);
+        if (srcUserId > 0) {
+            // show() may be deduped against a just-fired user-0 accessibility trigger: fix target afterwards
+            handler.postDelayed(() -> ctl.upgradeSourceUserId(srcPkg, srcUserId), 120);
         }
     }
 
@@ -3199,10 +3272,12 @@ public class BigBangMonitorService extends AccessibilityService {
 
         ArrayList<CopyNode> allNodes = new ArrayList<>();
         Set<String> seenKeys = new HashSet<>();
+        List<Rect> occludingWindows = new ArrayList<>();
         String detectedPkg = "";
         boolean sawAnyAppWindow = false;
+        int activeWindowId = -1;
 
-        // 1. Inspect getRootInActiveWindow() first (most reliable for focused apps)
+        // 1. Inspect getRootInActiveWindow() first (topmost focused window — e.g. modal dialog or active app)
         try {
             AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
             if (activeRoot != null) {
@@ -3210,21 +3285,41 @@ public class BigBangMonitorService extends AccessibilityService {
                 if (!getPackageName().equals(pkg) && !"com.android.systemui".equals(pkg)) {
                     detectedPkg = pkg;
                     sawAnyAppWindow = true;
-                    traverseNodeDeep(AccessibilityNodeInfoCompat.wrap(activeRoot), width, height, allNodes, seenKeys, 0);
+                    activeWindowId = activeRoot.getWindowId();
+                    int beforeCount = allNodes.size();
+                    traverseNodeDeep(AccessibilityNodeInfoCompat.wrap(activeRoot), width, height, allNodes, seenKeys, null, 0);
+                    if (allNodes.size() > beforeCount) {
+                        Rect activeBounds = new Rect();
+                        activeRoot.getBoundsInScreen(activeBounds);
+                        if (!activeBounds.isEmpty() && activeBounds.width() > 60 && activeBounds.height() > 60) {
+                            occludingWindows.add(activeBounds);
+                        }
+                    }
                 }
             }
         } catch (Throwable ignored) {
         }
 
-        // 2. Also inspect all non-BigBang, non-SystemUI, non-IME windows (dialogs, overlays, multi-window)
+        // 2. Inspect remaining visible non-BigBang, non-SystemUI, non-IME windows in TOP-TO-BOTTOM Z-order,
+        //    skipping nodes covered behind a higher-layer modal dialog / popup window!
         try {
             List<AccessibilityWindowInfo> windows = getWindows();
             if (windows != null && !windows.isEmpty()) {
-                for (AccessibilityWindowInfo win : windows) {
+                List<AccessibilityWindowInfo> sortedWins = new ArrayList<>(windows);
+                Collections.sort(sortedWins, (w1, w2) -> {
+                    if (w1 == null && w2 == null) return 0;
+                    if (w1 == null) return 1;
+                    if (w2 == null) return -1;
+                    return Integer.compare(w2.getLayer(), w1.getLayer());
+                });
+                for (AccessibilityWindowInfo win : sortedWins) {
                     if (win == null) continue;
                     int winType = win.getType();
                     if (winType == AccessibilityWindowInfo.TYPE_INPUT_METHOD
                             || winType == AccessibilityWindowInfo.TYPE_SYSTEM) {
+                        continue;
+                    }
+                    if (activeWindowId >= 0 && win.getId() == activeWindowId) {
                         continue;
                     }
                     AccessibilityNodeInfo root = win.getRoot();
@@ -3233,7 +3328,15 @@ public class BigBangMonitorService extends AccessibilityService {
                     if (getPackageName().equals(pkg) || "com.android.systemui".equals(pkg)) continue;
                     sawAnyAppWindow = true;
                     if (TextUtils.isEmpty(detectedPkg)) detectedPkg = pkg;
-                    traverseNodeDeep(AccessibilityNodeInfoCompat.wrap(root), width, height, allNodes, seenKeys, 0);
+                    int beforeCount = allNodes.size();
+                    traverseNodeDeep(AccessibilityNodeInfoCompat.wrap(root), width, height, allNodes, seenKeys, occludingWindows, 0);
+                    if (allNodes.size() > beforeCount) {
+                        Rect winRect = new Rect();
+                        win.getBoundsInScreen(winRect);
+                        if (!winRect.isEmpty() && winRect.width() > 60 && winRect.height() > 60) {
+                            occludingWindows.add(winRect);
+                        }
+                    }
                 }
             }
         } catch (Throwable ignored) {
@@ -3271,28 +3374,38 @@ public class BigBangMonitorService extends AccessibilityService {
             int height,
             List<CopyNode> outNodes,
             Set<String> seenKeys,
+            List<Rect> occludingWindows,
             int depth) {
         if (nodeInfo == null || nodeInfo.unwrap() == null || depth > 64 || outNodes.size() >= 1500) return;
 
         try {
             // Note: Do NOT call nodeInfo.refresh() recursively — on Android 15-17 custom
             // views return false or clear text on refresh().
-            String content = null;
-            CharSequence t = nodeInfo.getText();
-            CharSequence d = nodeInfo.getContentDescription();
-            if (t != null && !TextUtils.isEmpty(t.toString().trim())) {
-                content = t.toString().trim();
-            } else if (d != null && !TextUtils.isEmpty(d.toString().trim())) {
-                content = d.toString().trim();
+            boolean visibleToUser = true;
+            try {
+                visibleToUser = nodeInfo.isVisibleToUser();
+            } catch (Throwable ignored) {
             }
 
-            if (!TextUtils.isEmpty(content)) {
-                Rect outBounds = new Rect();
-                nodeInfo.getBoundsInScreen(outBounds);
-                if (checkBound(outBounds, width, height) && outBounds.width() > 4 && outBounds.height() > 4) {
-                    String key = outBounds.left + "," + outBounds.top + "," + outBounds.right + "," + outBounds.bottom + "|" + content;
-                    if (seenKeys.add(key)) {
-                        outNodes.add(new CopyNode(outBounds, content));
+            if (visibleToUser) {
+                String content = null;
+                CharSequence t = nodeInfo.getText();
+                CharSequence d = nodeInfo.getContentDescription();
+                if (t != null && !TextUtils.isEmpty(t.toString().trim())) {
+                    content = t.toString().trim();
+                } else if (d != null && !TextUtils.isEmpty(d.toString().trim())) {
+                    content = d.toString().trim();
+                }
+
+                if (!TextUtils.isEmpty(content)) {
+                    Rect outBounds = new Rect();
+                    nodeInfo.getBoundsInScreen(outBounds);
+                    if (checkBound(outBounds, width, height) && outBounds.width() > 4 && outBounds.height() > 4
+                            && !isOccludedByHigherWindow(outBounds, occludingWindows)) {
+                        String key = outBounds.left + "," + outBounds.top + "," + outBounds.right + "," + outBounds.bottom + "|" + content;
+                        if (seenKeys.add(key)) {
+                            outNodes.add(new CopyNode(outBounds, content));
+                        }
                     }
                 }
             }
@@ -3301,11 +3414,25 @@ public class BigBangMonitorService extends AccessibilityService {
             for (int i = 0; i < childCount; ++i) {
                 AccessibilityNodeInfoCompat child = nodeInfo.getChild(i);
                 if (child != null) {
-                    traverseNodeDeep(child, width, height, outNodes, seenKeys, depth + 1);
+                    traverseNodeDeep(child, width, height, outNodes, seenKeys, occludingWindows, depth + 1);
                 }
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    private boolean isOccludedByHigherWindow(Rect nodeBounds, List<Rect> occludingWindows) {
+        if (occludingWindows == null || occludingWindows.isEmpty() || nodeBounds == null) {
+            return false;
+        }
+        int cx = nodeBounds.centerX();
+        int cy = nodeBounds.centerY();
+        for (Rect higher : occludingWindows) {
+            if (higher != null && higher.contains(cx, cy)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void sendVaultProgress(String badgeText) {

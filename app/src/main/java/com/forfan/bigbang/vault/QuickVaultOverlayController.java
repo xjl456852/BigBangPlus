@@ -164,6 +164,19 @@ public class QuickVaultOverlayController {
         mMainHandler.post(this::dismissInternal);
     }
 
+    /**
+     * Upgrades the paste target user (e.g. 0 -> 999) when a more precise cross-user double-tap signal
+     * for the SAME app arrives right after the sheet was opened by the accessibility path.
+     */
+    public void upgradeSourceUserId(final String sourcePackage, final int sourceUserId) {
+        if (sourceUserId <= 0 || TextUtils.isEmpty(sourcePackage)) return;
+        mMainHandler.post(() -> {
+            if (mSourceUserId == 0 && sourcePackage.equals(mSourcePackage)) {
+                mSourceUserId = sourceUserId;
+            }
+        });
+    }
+
     private void dismissDeferred() {
         mMainHandler.post(this::dismissInternal);
     }

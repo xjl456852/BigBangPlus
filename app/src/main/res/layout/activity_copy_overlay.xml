@@ -21,8 +21,8 @@
         android:background="#20000000"
         android:visibility="gone" />
 
-    <!-- Fullscreen 0px-offset node highlight layer -->
-    <FrameLayout
+    <!-- Fullscreen 0px-offset node highlight layer with long-press drag multi-select -->
+    <com.forfan.bigbang.copy.SwipeSelectContainer
         android:id="@+id/nodes_container"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />

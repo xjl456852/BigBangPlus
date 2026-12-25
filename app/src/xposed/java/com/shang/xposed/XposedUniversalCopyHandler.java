@@ -267,7 +267,7 @@ public class XposedUniversalCopyHandler {
 
     private ArrayList<CopyNode> traverseNode(View nodeInfo, int screenWidth, int screenHeight) {
         ArrayList<CopyNode> nodeList = new ArrayList<>();
-        if (nodeInfo == null || !nodeInfo.isShown()) {
+        if (nodeInfo == null || !nodeInfo.isShown() || nodeInfo.getAlpha() < 0.05f) {
             return nodeList;
         }
         String content = null;
@@ -404,6 +404,8 @@ public class XposedUniversalCopyHandler {
         String method = injectTextIntoView(top, target, text);
         if (!TextUtils.isEmpty(method)) {
             Context realCtx = getRealHostContext(top != null ? top : target.getContext());
+            // ACK Channel 0: cross-user loopback (always reaches USER 0, prevents fallback double paste in clones)
+            LoopbackSignal.sendPasteAck(reqId, method);
             // ACK Channel 1: Direct AccessibilityManager IPC (crosses user 999 -> user 0 & bypasses dkplugin sandbox!)
             try {
                 if (realCtx != null) {
@@ -425,7 +427,7 @@ public class XposedUniversalCopyHandler {
                 if (realCtx != null) {
                     Intent ack = new Intent(VAULT_DIRECT_PASTE_ACK_BROADCAST);
                     ack.setPackage(PACKAGE_NAME);
-                    ack.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+                    ack.addFlags(Intent.FLAG_RECEIVER_FOREGROUND | Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
                     ack.putExtra(EXTRA_PASTE_REQ_ID, reqId);
                     ack.putExtra(EXTRA_PASTE_SUCCESS, true);
                     ack.putExtra(EXTRA_PASTE_METHOD, method);

@@ -467,6 +467,10 @@ public class XposedBigBang implements IXposedHookLoadPackage {
         int myUserId = android.os.Process.myUid() / 100000;
         Context realCtx = XposedUniversalCopyHandler.getRealHostContext(ctx);
 
+        // Channel 0: cross-user loopback signal (works in USER 999 clones even when that user has no
+        // accessibility service and no WanNengFenCi installed — zero root, zero shell commands!)
+        LoopbackSignal.sendDoubleTap(hostPkg, myUserId);
+
         // Channel 1: Direct AccessibilityManager IPC (penetrates dkplugin.* & user 999 system clones!)
         try {
             AccessibilityManager am = (AccessibilityManager) realCtx.getSystemService(Context.ACCESSIBILITY_SERVICE);
@@ -486,7 +490,7 @@ public class XposedBigBang implements IXposedHookLoadPackage {
         try {
             Intent openIntent = new Intent(VAULT_OPEN_QUICK_OVERLAY_BROADCAST);
             openIntent.setPackage(PACKAGE_NAME);
-            openIntent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+            openIntent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND | Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
             openIntent.putExtra(EXTRA_VAULT_PKG, hostPkg);
             openIntent.putExtra(EXTRA_VAULT_USER_ID, myUserId);
             realCtx.sendBroadcast(openIntent);

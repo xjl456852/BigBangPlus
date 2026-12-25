@@ -15,6 +15,7 @@ import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -41,9 +42,9 @@ import com.forfan.bigbang.vault.TextVaultManager;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
+import java.util.Set;
 
 /**
  * Redesigned Global Copy Overlay (v3.5.0):
@@ -84,7 +85,7 @@ public class CopyActivity extends BaseActivity {
     }
 
     private FrameLayout mRootOverlay;
-    private FrameLayout mNodesContainer;
+    private SwipeSelectContainer mNodesContainer;
     private ImageView mOcrBgImage;
     private View mOcrBgScrim;
     private Bitmap mFrozenBgBitmap;
@@ -100,6 +101,8 @@ public class CopyActivity extends BaseActivity {
 
     private final List<CopyNodeView> mSelectedNodes = new ArrayList<>();
     private final List<CopyNodeView> mRenderedViews = new ArrayList<>();
+    private final Set<CopyNodeView> mSwipeTouchedInGesture = new HashSet<>();
+    private boolean mSwipeTargetSelectState = true;
     private ArrayList<CopyNode> mRawNodes = new ArrayList<>();
     private ArrayList<CopyNode> mCleanAllNodes = new ArrayList<>();
     private ArrayList<CopyNode> mSimplifiedNodes = new ArrayList<>();
@@ -150,6 +153,7 @@ public class CopyActivity extends BaseActivity {
         mNodesContainer = findViewById(R.id.nodes_container);
         mOcrBgImage = findViewById(R.id.ocr_bg_image);
         mOcrBgScrim = findViewById(R.id.ocr_bg_scrim);
+        setupSwipeMultiSelect();
 
         DisplayMetrics dm = new DisplayMetrics();
         getWindowManager().getDefaultDisplay().getRealMetrics(dm);
@@ -517,12 +521,13 @@ public class CopyActivity extends BaseActivity {
             if (txt.isEmpty()) continue;
             Rect r = n.getBound();
             if (r.width() < minSize || r.height() < minSize) continue;
-            // Filter out system status bar and gesture bar zones
-            if (r.bottom <= mStatusBarInset + dp(2)) continue;
-            if (r.top >= refH - mNavBarInset) continue;
-            // Filter full-screen root background container
+            // Filter out system status bar and gesture bar zones accurately (catches boxes hanging over status bar!)
+            if (r.bottom <= mStatusBarInset + dp(8) || r.centerY() <= mStatusBarInset + dp(2)) continue;
+            if (r.top >= refH - mNavBarInset || r.centerY() >= refH - mNavBarInset) continue;
+            // Filter full-screen root / backdrop containers
             long area = (long) r.width() * (long) r.height();
-            if (area > screenArea * 0.85f) continue;
+            if (area > screenArea * 0.65f) continue;
+            if (r.width() >= refW * 0.94f && r.height() >= refH * 0.45f) continue;
 
             // If a parent & child share the exact same text and overlap, keep ONLY the tighter child box
             int replaceIdx = -1;
@@ -558,7 +563,7 @@ public class CopyActivity extends BaseActivity {
             for (CopyNode n : mCleanAllNodes) {
                 Rect r = n.getBound();
                 long area = (long) r.width() * (long) r.height();
-                if (r.bottom > bodyTop && r.top < bodyBottom && area < screenArea * 0.70f) {
+                if (r.bottom > bodyTop && r.top < bodyBottom && area < screenArea * 0.65f) {
                     realBodyBoxes++;
                 }
             }
@@ -576,7 +581,7 @@ public class CopyActivity extends BaseActivity {
                     Intent i = new Intent(ConstantUtil.UNIVERSAL_COPY_OCR_BOXES_BROADCAST);
                     i.setPackage(appCtx.getPackageName());
                     appCtx.sendBroadcast(i);
-                }, 130);
+                }, 200);
                 return;
             }
         }
@@ -584,36 +589,201 @@ public class CopyActivity extends BaseActivity {
             mCleanAllNodes = new ArrayList<>(mRawNodes);
         }
 
-        // Step 2: Build "精简框" list — in OCR visual mode, every box is already a clean leaf line!
+        // Step 2: Build enhanced "精简框" list — eliminates nested wrappers, giant cards & heavy spatial overlaps!
         if (mIsOcrMode) {
             mSimplifiedNodes = new ArrayList<>(mCleanAllNodes);
             return;
         }
-        ArrayList<CopyNode> simplified = new ArrayList<>();
+        List<CopyNode> nonWrappers = new ArrayList<>();
         for (int i = 0; i < mCleanAllNodes.size(); i++) {
             CopyNode candidate = mCleanAllNodes.get(i);
             Rect cr = candidate.getBound();
             long cArea = (long) cr.width() * (long) cr.height();
-            // Drop huge containers > 35% of screen area
-            if (cArea > screenArea * 0.35f && mCleanAllNodes.size() > 3) {
+            // Drop huge containers > 22% of screen area (or huge blank card wrappers > 15% with tiny text)
+            if (mCleanAllNodes.size() > 3 && cArea > screenArea * 0.22f) {
                 continue;
             }
+            String normCand = normalizeForOverlap(candidate.getContent());
             int enclosedChildren = 0;
+            boolean wrapsSingleTighterNode = false;
             for (int j = 0; j < mCleanAllNodes.size(); j++) {
                 if (i == j) continue;
-                Rect other = mCleanAllNodes.get(j).getBound();
+                CopyNode otherNode = mCleanAllNodes.get(j);
+                Rect other = otherNode.getBound();
                 long oArea = (long) other.width() * (long) other.height();
                 if (oArea < cArea * 0.85f && roughlyContains(cr, other)) {
                     enclosedChildren++;
+                    String normOther = normalizeForOverlap(otherNode.getContent());
+                    boolean textRedundant = !normCand.isEmpty() && !normOther.isEmpty()
+                            && (normCand.contains(normOther) || normOther.contains(normCand));
+                    // Single-child giant card wrapper (e.g. blank card framing 1 line of text)
+                    if (oArea < cArea * 0.78f && (textRedundant || cArea >= oArea * 2.0f)) {
+                        wrapsSingleTighterNode = true;
+                        break;
+                    }
                     if (enclosedChildren >= 2) break;
                 }
             }
-            if (enclosedChildren >= 2) {
-                continue; // Composite parent wrapper -> hide in 精简 mode!
+            if (enclosedChildren >= 2 || wrapsSingleTighterNode) {
+                continue; // Composite or bloated card wrapper -> hide in 精简 mode!
             }
-            simplified.add(candidate);
+            nonWrappers.add(candidate);
+        }
+
+        // Step 3: Spatial NMS + text-subsumption dedup so overlapping sibling/background boxes never tangle!
+        // Prioritize tighter leaf boxes first (smallest area wins over bloated containers; richer text wins ties)
+        List<CopyNode> orderedForNms = new ArrayList<>(nonWrappers);
+        Collections.sort(orderedForNms, (a, b) -> {
+            long aa = a.caculateSize();
+            long ab = b.caculateSize();
+            // If areas are close (within 25%), prefer longer meaningful text
+            long maxA = Math.max(1L, Math.max(aa, ab));
+            if (Math.abs(aa - ab) < maxA * 0.25f) {
+                int lenCmp = Integer.compare(
+                        normalizeForOverlap(b.getContent()).length(),
+                        normalizeForOverlap(a.getContent()).length());
+                if (lenCmp != 0) return lenCmp;
+            }
+            return Long.compare(aa, ab);
+        });
+
+        ArrayList<CopyNode> simplified = new ArrayList<>();
+        for (CopyNode cand : orderedForNms) {
+            Rect cr = cand.getBound();
+            long cArea = Math.max(1L, cand.caculateSize());
+            String normCand = normalizeForOverlap(cand.getContent());
+            boolean suppressed = false;
+            for (CopyNode kept : simplified) {
+                Rect kr = kept.getBound();
+                long inter = intersectionArea(cr, kr);
+                if (inter <= 0L) continue;
+                long kArea = Math.max(1L, kept.caculateSize());
+                long minArea = Math.min(cArea, kArea);
+                long unionArea = Math.max(1L, cArea + kArea - inter);
+                float iou = inter / (float) unionArea;
+                float overlapMin = inter / (float) minArea;
+                String normKept = normalizeForOverlap(kept.getContent());
+                boolean textRelated = !normCand.isEmpty() && !normKept.isEmpty()
+                        && (normKept.contains(normCand) || normCand.contains(normKept));
+                if (textRelated && overlapMin >= 0.50f) {
+                    suppressed = true;
+                    break;
+                }
+                if (iou >= 0.48f || (overlapMin >= 0.78f && cArea >= kArea * 1.35f)) {
+                    suppressed = true;
+                    break;
+                }
+            }
+            if (!suppressed) {
+                simplified.add(cand);
+            }
         }
         mSimplifiedNodes = simplified.isEmpty() ? new ArrayList<>(mCleanAllNodes) : simplified;
+    }
+
+    private String normalizeForOverlap(String s) {
+        if (TextUtils.isEmpty(s)) return "";
+        return s.replaceAll("\\s+", "").trim();
+    }
+
+    private long intersectionArea(Rect a, Rect b) {
+        int left = Math.max(a.left, b.left);
+        int top = Math.max(a.top, b.top);
+        int right = Math.min(a.right, b.right);
+        int bottom = Math.min(a.bottom, b.bottom);
+        if (right <= left || bottom <= top) return 0L;
+        return (long) (right - left) * (long) (bottom - top);
+    }
+
+    private void setupSwipeMultiSelect() {
+        if (mNodesContainer == null) return;
+        mNodesContainer.setOnSwipeSelectListener(new SwipeSelectContainer.OnSwipeSelectListener() {
+            @Override
+            public void onSwipeSelectStart(float x, float y) {
+                mSwipeTouchedInGesture.clear();
+                CopyNodeView hit = findTopNodeAt(x, y);
+                // If starting on an already-selected box -> swipe-deselect mode; otherwise -> swipe-select mode!
+                mSwipeTargetSelectState = (hit == null || !hit.isSelectedState());
+                try {
+                    mNodesContainer.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                } catch (Throwable ignored) {
+                }
+                if (hit != null) {
+                    applySwipeHit(hit);
+                }
+                updateSwipeStatusHint();
+            }
+
+            @Override
+            public void onSwipeSelectMove(float fromX, float fromY, float toX, float toY) {
+                float dx = toX - fromX;
+                float dy = toY - fromY;
+                float dist = (float) Math.hypot(dx, dy);
+                float step = Math.max(8f, dp(10));
+                int steps = Math.max(1, (int) Math.ceil(dist / step));
+                boolean changed = false;
+                for (int i = 0; i <= steps; i++) {
+                    float t = i / (float) steps;
+                    float sx = fromX + dx * t;
+                    float sy = fromY + dy * t;
+                    CopyNodeView hit = findTopNodeAt(sx, sy);
+                    if (hit != null && applySwipeHit(hit)) {
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    try {
+                        mNodesContainer.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                    } catch (Throwable ignored) {
+                    }
+                    updateSwipeStatusHint();
+                }
+            }
+
+            @Override
+            public void onSwipeSelectEnd() {
+                mSwipeTouchedInGesture.clear();
+                updateStatusHint();
+            }
+        });
+    }
+
+    private CopyNodeView findTopNodeAt(float x, float y) {
+        int pad = dp(4);
+        // Traverse from top z-order (end of list = smallest box) down to bottom
+        for (int i = mRenderedViews.size() - 1; i >= 0; i--) {
+            CopyNodeView v = mRenderedViews.get(i);
+            if (v == null || v.getVisibility() != View.VISIBLE) continue;
+            if (x >= v.getLeft() - pad && x <= v.getRight() + pad
+                    && y >= v.getTop() - pad && y <= v.getBottom() + pad) {
+                return v;
+            }
+        }
+        return null;
+    }
+
+    private boolean applySwipeHit(CopyNodeView nodeView) {
+        if (nodeView == null || !mSwipeTouchedInGesture.add(nodeView)) {
+            return false;
+        }
+        if (nodeView.isSelectedState() == mSwipeTargetSelectState) {
+            return false;
+        }
+        nodeView.setActiveState(mSwipeTargetSelectState);
+        if (mSwipeTargetSelectState) {
+            if (!mSelectedNodes.contains(nodeView)) {
+                mSelectedNodes.add(nodeView);
+            }
+        } else {
+            mSelectedNodes.remove(nodeView);
+        }
+        return true;
+    }
+
+    private void updateSwipeStatusHint() {
+        if (mTvHint == null) return;
+        String modeLabel = mSwipeTargetSelectState ? "滑动连选" : "滑动取消";
+        mTvHint.setText("✨ " + modeLabel + "中 · 已选 " + mSelectedNodes.size() + " 项（松手完成）");
     }
 
     private boolean roughlyContains(Rect outer, Rect inner) {
@@ -696,7 +866,7 @@ public class CopyActivity extends BaseActivity {
         int selCount = mSelectedNodes.size();
         String modeStr = mIsOcrMode ? "视觉识图" : (mSimplifiedMode ? "精简" : "全部");
         if (selCount == 0) {
-            mTvHint.setText((mIsOcrMode ? "全局识图 · " : "全局复制 · ") + modeStr + " " + shownCount + " 框（点选）");
+            mTvHint.setText((mIsOcrMode ? "全局识图 · " : "全局复制 · ") + modeStr + " " + shownCount + " 框（点选/长按滑选）");
         } else {
             mTvHint.setText("已选 " + selCount + " 项（共 " + getSelectedText().length() + " 字）");
         }
