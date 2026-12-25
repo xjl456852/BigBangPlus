@@ -35,6 +35,7 @@ import java.util.regex.Pattern;
 public final class ListenClipboardService extends Service {
     private static final String TAG = "ListenClipboardService";
     private static final int NOTIFYID = 10010;
+    public static final String EXTRA_START_FOREGROUND = "extra_start_foreground";
     private static CharSequence sLastContent = null;
     private ClipboardManagerCompat mClipboardWatcher;
     private Handler handler;
@@ -78,12 +79,34 @@ public final class ListenClipboardService extends Service {
             Intent serviceIntent = new Intent(context, ListenClipboardService.class);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                     && SPHelper.getBoolean(ConstantUtil.IS_SHOW_NOTIFY, false)) {
+                serviceIntent.putExtra(EXTRA_START_FOREGROUND, true);
                 context.startForegroundService(serviceIntent);
             } else {
                 context.startService(serviceIntent);
             }
         } catch (Throwable e) {
             LogUtil.d(TAG, "start ListenClipboardService ignored: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Safe Android 12-17 BOOT_COMPLETED entry point using foregroundServiceType="specialUse".
+     * Guarantees startForeground() is called immediately in onStartCommand().
+     */
+    public static void startFromBoot(Context context) {
+        if (context == null || BigBangMonitorService.isSecondaryUser()) {
+            return;
+        }
+        try {
+            Intent serviceIntent = new Intent(context, ListenClipboardService.class);
+            serviceIntent.putExtra(EXTRA_START_FOREGROUND, true);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(serviceIntent);
+            } else {
+                context.startService(serviceIntent);
+            }
+        } catch (Throwable e) {
+            LogUtil.d(TAG, "startFromBoot ListenClipboardService ignored: " + e.getMessage());
         }
     }
 
@@ -139,6 +162,10 @@ public final class ListenClipboardService extends Service {
         if (BigBangMonitorService.isSecondaryUser()) {
             stopSelf();
             return START_NOT_STICKY;
+        }
+        boolean forceFg = intent != null && intent.getBooleanExtra(EXTRA_START_FOREGROUND, false);
+        if (forceFg) {
+            ensureForegroundNotificationNow();
         }
         adjustService();
         return START_STICKY;
@@ -204,28 +231,33 @@ public final class ListenClipboardService extends Service {
 
     private final Runnable cleanLaseContent = () -> sLastContent = null;
 
+    private void ensureForegroundNotificationNow() {
+        if (isForegroundShow) return;
+        try {
+            if (bigbangNotification == null) {
+                bigbangNotification = new BigbangNotification(this);
+            }
+            bigbangNotification.setContetView();
+            Notification notification = bigbangNotification.getNotification();
+            if (notification != null) {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    startForeground(NOTIFYID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                } else {
+                    startForeground(NOTIFYID, notification);
+                }
+                isForegroundShow = true;
+            }
+        } catch (Throwable e) {
+            e.printStackTrace();
+        }
+    }
+
     private void adjustService() {
         boolean isForground = SPHelper.getBoolean(ConstantUtil.IS_SHOW_NOTIFY, false);
         if (isForground) {
             if (!isForegroundShow) {
                 handler.removeCallbacksAndMessages(null);
-                if (bigbangNotification == null) {
-                    bigbangNotification = new BigbangNotification(this);
-                }
-                bigbangNotification.setContetView();
-                Notification notification = bigbangNotification.getNotification();
-                if (notification != null) {
-                    try {
-                        if (Build.VERSION.SDK_INT >= 34) {
-                            startForeground(NOTIFYID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-                        } else {
-                            startForeground(NOTIFYID, notification);
-                        }
-                        isForegroundShow = true;
-                    } catch (Throwable e) {
-                        e.printStackTrace();
-                    }
-                }
+                ensureForegroundNotificationNow();
             }
         } else {
             stopForegroundCompat();

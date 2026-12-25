@@ -393,7 +393,7 @@ public final class ShizukuBridge {
         }
         try {
             String pkg = context.getPackageName();
-            // 1. Unlock Android 13-17 "Restricted Settings", Overlay, Background Clipboard Read & Doze Whitelist
+            // 1. Unlock Android 13-17 "Restricted Settings", Overlay, Background Clipboard Read, Boot & Doze Whitelist
             try {
                 runShellForText(
                         "appops set " + pkg + " ACCESS_RESTRICTED_SETTINGS allow >/dev/null 2>&1 || true; "
@@ -403,6 +403,11 @@ public final class ShizukuBridge {
                                 + "appops set " + pkg + " READ_CLIPBOARD allow >/dev/null 2>&1 || true; "
                                 + "appops set --uid " + pkg + " READ_CLIPBOARD allow >/dev/null 2>&1 || true; "
                                 + "appops set " + pkg + " RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 || true; "
+                                + "appops set " + pkg + " RUN_IN_BACKGROUND allow >/dev/null 2>&1 || true; "
+                                + "appops set " + pkg + " BOOT_COMPLETED allow >/dev/null 2>&1 || true; "
+                                + "appops set " + pkg + " START_FOREGROUND allow >/dev/null 2>&1 || true; "
+                                + "appops set " + pkg + " AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore >/dev/null 2>&1 || true; "
+                                + "am set-standby-bucket " + pkg + " active >/dev/null 2>&1 || true; "
                                 + "dumpsys deviceidle whitelist +" + pkg + " >/dev/null 2>&1 || true");
             } catch (Throwable ignored) {
             }
@@ -461,7 +466,13 @@ public final class ShizukuBridge {
                             + "appops set " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true; "
                             + "appops set --uid " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true; "
                             + "appops set " + pkg + " READ_CLIPBOARD allow >/dev/null 2>&1 || true; "
-                            + "appops set --uid " + pkg + " READ_CLIPBOARD allow >/dev/null 2>&1 || true");
+                            + "appops set --uid " + pkg + " READ_CLIPBOARD allow >/dev/null 2>&1 || true; "
+                            + "appops set " + pkg + " RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 || true; "
+                            + "appops set " + pkg + " RUN_IN_BACKGROUND allow >/dev/null 2>&1 || true; "
+                            + "appops set " + pkg + " BOOT_COMPLETED allow >/dev/null 2>&1 || true; "
+                            + "appops set " + pkg + " START_FOREGROUND allow >/dev/null 2>&1 || true; "
+                            + "am set-standby-bucket " + pkg + " active >/dev/null 2>&1 || true; "
+                            + "dumpsys deviceidle whitelist +" + pkg + " >/dev/null 2>&1 || true");
             return true;
         } catch (Throwable e) {
             return false;

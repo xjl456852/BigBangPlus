@@ -501,6 +501,8 @@ public class BigBangMonitorService extends AccessibilityService {
         intentFilter.addAction(ConstantUtil.VAULT_DIRECT_PASTE_ACK_BROADCAST);
         intentFilter.addAction(ConstantUtil.VAULT_SYNC_CLIPBOARD_BROADCAST);
         intentFilter.addAction(ConstantUtil.VAULT_OPEN_QUICK_OVERLAY_BROADCAST);
+        intentFilter.addAction(Intent.ACTION_USER_UNLOCKED);
+        intentFilter.addAction(Intent.ACTION_BOOT_COMPLETED);
         NotificationHelper.registerReceiverCompat(this, bigBangBroadcastReceiver, intentFilter, true);
 
         try {
@@ -665,12 +667,25 @@ public class BigBangMonitorService extends AccessibilityService {
             return;
         }
         // Upgrade floating sidebar immediately to TYPE_ACCESSIBILITY_OVERLAY (penetrates Alipay/Banking!)
+        // Also re-verify after 1.5s in case AccessibilityService bound right during cold boot before launcher settled.
         if (SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
+            ArcTipViewController.getInstance().ensureAttachedAndVisible();
             ArcTipViewController.getInstance().refreshOverlayWindowType();
+            if (handler != null) {
+                handler.postDelayed(() -> {
+                    if (sInstance == BigBangMonitorService.this
+                            && SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
+                        ArcTipViewController.getInstance().ensureAttachedAndVisible();
+                        ArcTipViewController.getInstance().refreshOverlayWindowType();
+                    }
+                }, 1500L);
+            }
         }
-        // One-shot grant READ_CLIPBOARD + Doze whitelist + launch zero-focus privileged IClipboard daemon!
+        // One-shot root probe + grant READ_CLIPBOARD/boot-keepalive + launch zero-focus privileged IClipboard daemon!
         mClipboardIoExecutor.execute(() -> {
             try {
+                // Probe root synchronously first so cold-boot sRootState=-1 never skips privileged setup!
+                ShizukuBridge.checkRootSync();
                 if (ShizukuBridge.isPermissionGranted()) {
                     ShizukuBridge.grantOverlayViaShizuku(BigBangMonitorService.this);
                 }
@@ -4147,6 +4162,22 @@ public class BigBangMonitorService extends AccessibilityService {
                         ? (isAccessibilitySettingsOn(context) ? R.string.monitor_click_open : R.string.error_in_permission)
                         : R.string.monitor_click_close);
                 sendBroadcast(new Intent(ConstantUtil.BROADCAST_CLIPBOARD_LISTEN_SERVICE_MODIFIED));
+            } else if (Intent.ACTION_USER_UNLOCKED.equals(action) || Intent.ACTION_BOOT_COMPLETED.equals(action)) {
+                readSettingFromSp();
+                if (SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
+                    ArcTipViewController.getInstance().ensureAttachedAndVisible();
+                    ArcTipViewController.getInstance().refreshOverlayWindowType();
+                }
+                mClipboardIoExecutor.execute(() -> {
+                    try {
+                        ShizukuBridge.checkRootSync();
+                        if (ShizukuBridge.isPermissionGranted()) {
+                            ShizukuBridge.grantOverlayViaShizuku(BigBangMonitorService.this);
+                        }
+                        PrivilegedClipboardMonitor.getInstance().ensureStarted(BigBangMonitorService.this);
+                    } catch (Throwable ignored) {
+                    }
+                });
             } else {
                 readSettingFromSp();
             }
