@@ -32,6 +32,7 @@ import com.forfan.bigbang.network.RetrofitHelper;
 import com.forfan.bigbang.onestep.AppsAdapter;
 import com.forfan.bigbang.onestep.ResolveInfoWrap;
 import com.forfan.bigbang.translate.OfflineChineseDictionary;
+import com.forfan.bigbang.translate.PronunciationPlayer;
 import com.forfan.bigbang.translate.SmartTranslator;
 import com.forfan.bigbang.util.ClipboardUtils;
 import com.forfan.bigbang.util.ColorUtil;
@@ -90,6 +91,13 @@ public class BigBangActivity extends BaseActivity {
     private TextView tabCnDict;
     private TextView transCopyBtn;
     private TextView transBackBtn;
+    private View transAudioBar;
+    private TextView transPhoneticTv;
+    private TextView btnSpeakUk;
+    private TextView btnSpeakUs;
+    private TextView btnSpeakCn;
+    private String mSpeakEnglishText = "";
+    private String mSpeakChineseText = "";
     private String mTransTargetMode = SmartTranslator.TARGET_AUTO;
     private int mTransSeq = 0;
     private String originString;
@@ -599,6 +607,33 @@ public class BigBangActivity extends BaseActivity {
         tabCnDict = (TextView) findViewById(R.id.tab_cn_dict);
         transCopyBtn = (TextView) findViewById(R.id.trans_copy_btn);
         transBackBtn = (TextView) findViewById(R.id.trans_back_btn);
+        transAudioBar = findViewById(R.id.trans_audio_bar);
+        transPhoneticTv = (TextView) findViewById(R.id.trans_phonetic_tv);
+        btnSpeakUk = (TextView) findViewById(R.id.btn_speak_uk);
+        btnSpeakUs = (TextView) findViewById(R.id.btn_speak_us);
+        btnSpeakCn = (TextView) findViewById(R.id.btn_speak_cn);
+
+        if (btnSpeakUk != null) {
+            btnSpeakUk.setOnClickListener(v -> {
+                if (!TextUtils.isEmpty(mSpeakEnglishText)) {
+                    PronunciationPlayer.speakEnglishUk(this, mSpeakEnglishText);
+                }
+            });
+        }
+        if (btnSpeakUs != null) {
+            btnSpeakUs.setOnClickListener(v -> {
+                if (!TextUtils.isEmpty(mSpeakEnglishText)) {
+                    PronunciationPlayer.speakEnglishUs(this, mSpeakEnglishText);
+                }
+            });
+        }
+        if (btnSpeakCn != null) {
+            btnSpeakCn.setOnClickListener(v -> {
+                if (!TextUtils.isEmpty(mSpeakChineseText)) {
+                    PronunciationPlayer.speakChinese(this, mSpeakChineseText);
+                }
+            });
+        }
 
         int propColor = ColorUtil.getPropertyTextColor(lastPickedColor, alpha);
         if (transTitleTv != null) transTitleTv.setTextColor(propColor);
@@ -713,12 +748,12 @@ public class BigBangActivity extends BaseActivity {
             transLangToggle.setText(SmartTranslator.getTargetPillLabel(mTransTargetMode));
         }
         if (transTitleTv != null) {
-            transTitleTv.setText(cnDictMode ? "新华字典 · 词典 · 成语（离线带拼音）" : "离线词典 + 智能翻译");
+            transTitleTv.setText(cnDictMode ? "离线中英词典 · 字典 · 成语（音标/拼音）" : "离线词典 + 智能翻译（带音标/发音）");
         }
         if (toTrans != null) {
             toTrans.setHint(cnDictMode
-                    ? "输入汉字、词语、成语、首字母(如 hldj) 或整句注音"
-                    : "输入或修改待翻译文字");
+                    ? "输入英文单词、汉字、词语、成语、首字母(如 hldj) 或整句注音"
+                    : "输入或修改待翻译文字（支持英/美真人与离线发音）");
         }
         if (transCopyBtn != null) {
             transCopyBtn.setText(cnDictMode ? "复制释义" : "复制译文");
@@ -734,19 +769,55 @@ public class BigBangActivity extends BaseActivity {
             toTrans.setSelection(safeText.length());
         }
         if (TextUtils.isEmpty(safeText.trim())) {
+            updatePronunciationBar("", "", "");
             if (transEngineBadge != null) {
                 transEngineBadge.setText(cnDictMode
-                        ? "离线库：新华字典 1.6万字 · 汉语词典 26.4万词 · 成语 3.1万条（全带标准拼音）"
-                        : "引擎：离线 ECDICT 全量词典 + 多路免费神经翻译（点右侧下拉切语种）");
+                        ? "离线库：ECDICT 77万英文(带音标) · 新华字典 · 汉语词典 · 成语 3.1万条"
+                        : "引擎：离线 ECDICT 全量词典 + 多路免费神经翻译（支持英/美音标与发音）");
             }
             if (transResult != null) {
                 transResult.setText(cnDictMode
-                        ? "请输入任意汉字、词语、成语、成语拼音首字母（如 hldj）或整段中文，点右上角图标或回车立即离线查询。\n\n示例：\n• 单字：龘 / 饕 / 行（查拼音、部首、笔画、繁体、释义、组词）\n• 词语：韬光养晦 / 银行（查多音字拼音、现代汉语释义）\n• 成语：画龙点睛 或 hldj（查拼音、释义、出处、例句）\n• 整句：自动全句注音 + 提取句中成语词语释义"
-                        : "请输入待翻译文本，支持中英自动互译及 10 种目标语言下拉直选。");
+                        ? "请输入任意英文单词/词组、汉字、词语、成语、首字母（如 hldj）或整段中文，点右上角图标或回车立即离线查询。\n\n示例：\n• 英文：apple / algorithm（离线查国际音标、释义 + 英/美真人/离线发音）\n• 单字：龘 / 饕 / 行（查拼音、部首、笔画、繁体、释义、英文、组词）\n• 词语：韬光养晦 / 银行（查多音字拼音、现代汉语释义、对应英文）\n• 成语：画龙点睛 或 hldj（查拼音、释义、出处、例句）"
+                        : "请输入待翻译文本，支持中英自动互译、10 种目标语言下拉直选、英/美双音标及真人/离线发音。");
             }
             return;
         }
         runActivePanelQuery(safeText);
+    }
+
+    private void updatePronunciationBar(String phoneticLine, String enText, String cnText) {
+        mSpeakEnglishText = enText == null ? "" : enText.trim();
+        mSpeakChineseText = cnText == null ? "" : cnText.trim();
+        String ipa = phoneticLine == null ? "" : phoneticLine.trim();
+
+        boolean hasEn = !TextUtils.isEmpty(mSpeakEnglishText);
+        boolean hasCn = !TextUtils.isEmpty(mSpeakChineseText);
+        boolean hasIpa = !TextUtils.isEmpty(ipa);
+
+        if (transAudioBar == null) return;
+        if (!hasEn && !hasCn && !hasIpa) {
+            transAudioBar.setVisibility(View.GONE);
+            return;
+        }
+        transAudioBar.setVisibility(View.VISIBLE);
+        if (transPhoneticTv != null) {
+            if (hasIpa) {
+                transPhoneticTv.setText(ipa);
+            } else if (hasEn) {
+                transPhoneticTv.setText("英文发音（真人/离线）");
+            } else {
+                transPhoneticTv.setText("中文语音朗读");
+            }
+        }
+        if (btnSpeakUk != null) {
+            btnSpeakUk.setVisibility(hasEn ? View.VISIBLE : View.GONE);
+        }
+        if (btnSpeakUs != null) {
+            btnSpeakUs.setVisibility(hasEn ? View.VISIBLE : View.GONE);
+        }
+        if (btnSpeakCn != null) {
+            btnSpeakCn.setVisibility(hasCn ? View.VISIBLE : View.GONE);
+        }
     }
 
     private void runActivePanelQuery(String text) {
@@ -760,13 +831,15 @@ public class BigBangActivity extends BaseActivity {
     private void lookupChineseDictionary(String text) {
         if (TextUtils.isEmpty(text)) {
             if (transResult != null) transResult.setText("");
+            updatePronunciationBar("", "", "");
             return;
         }
+        updatePronunciationBar("", "", "");
         if (transResult != null) {
-            transResult.setText("正在检索本地离线新华字典 / 现代汉语词典 / 成语大词典…");
+            transResult.setText("正在检索本地离线中英词典 / 新华字典 / 现代汉语词典 / 成语大词典…");
         }
         if (transEngineBadge != null) {
-            transEngineBadge.setText("引擎：全离线中文词典（带标准声调拼音，0流量）");
+            transEngineBadge.setText("引擎：全离线中英词典（ECDICT 音标 + 标准声调拼音，0流量）");
         }
         final int seq = ++mTransSeq;
         OfflineChineseDictionary.lookupAsync(this, text, result -> {
@@ -777,12 +850,16 @@ public class BigBangActivity extends BaseActivity {
             if (transEngineBadge != null && result != null && !TextUtils.isEmpty(result.badge)) {
                 transEngineBadge.setText("引擎：" + result.badge);
             }
+            if (result != null) {
+                updatePronunciationBar(result.phoneticLine, result.speakableEnglish, result.speakableChinese);
+            }
         });
     }
 
     private void translate(String text) {
         if (TextUtils.isEmpty(text)) {
             if (transResult != null) transResult.setText("");
+            updatePronunciationBar("", "", "");
             return;
         }
         if (bigBangLayoutWrapper != null) bigBangLayoutWrapper.setVisibility(View.GONE);
@@ -791,6 +868,7 @@ public class BigBangActivity extends BaseActivity {
             toTrans.setText(text);
             toTrans.setSelection(text.length());
         }
+        updatePronunciationBar("", "", "");
         if (transResult != null) {
             transResult.setText("正在翻译（离线词典 + 微软 Bing LLM 翻译）…");
         }
@@ -806,11 +884,21 @@ public class BigBangActivity extends BaseActivity {
             if (transEngineBadge != null && result != null && !TextUtils.isEmpty(result.engineName)) {
                 transEngineBadge.setText("引擎：" + result.engineName);
             }
+            if (result != null) {
+                updatePronunciationBar(result.phoneticLine, result.speakableEnglish, result.speakableChinese);
+            }
         });
     }
 
     @Override
+    protected void onDestroy() {
+        PronunciationPlayer.stop();
+        super.onDestroy();
+    }
+
+    @Override
     public void onBackPressed() {
+        PronunciationPlayer.stop();
         if (mDirectToolMode && TextUtils.isEmpty(originString)) {
             finish();
             return;

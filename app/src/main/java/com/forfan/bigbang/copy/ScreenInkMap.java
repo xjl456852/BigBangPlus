@@ -21,10 +21,11 @@ public final class ScreenInkMap {
     public static final int TILE_SIZE = 8;
 
     // Tile bit flags packed into a single byte
-    private static final int BIT_BRIGHT_INK = 1;      // Crisp high-contrast foreground text/stroke
-    private static final int BIT_DIM_INK = 1 << 1;    // Stroke inside darkened dim-scrim region
-    private static final int BIT_BRIGHT_LUM = 1 << 2; // Tile has maxLum >= 135 (not under dark scrim)
-    private static final int BIT_DARK_DIM = 1 << 3;   // Tile has maxLum < 112 (under dark scrim)
+    private static final int BIT_BRIGHT_INK = 1;           // Crisp high-contrast foreground text/stroke
+    private static final int BIT_DIM_INK = 1 << 1;         // Stroke inside darkened dim-scrim region
+    private static final int BIT_BRIGHT_LUM = 1 << 2;      // Tile has maxLum >= 135 (not under dark scrim)
+    private static final int BIT_DARK_DIM = 1 << 3;        // Tile has maxLum < 112 (under dark scrim)
+    private static final int BIT_PURE_BRIGHT_INK = 1 << 4; // Crisp stroke reaching maxLum >= 130 (real un-scrimmed light/dark-mode text; impossible under 65%+ dark modal scrim!)
 
     public final int screenWidth;
     public final int screenHeight;
@@ -140,6 +141,9 @@ public final class ScreenInkMap {
                     } else {
                         mask |= BIT_DIM_INK;
                     }
+                    if ((maxL >= 130 && contrast >= 30) || (maxL >= 118 && contrast >= 50)) {
+                        mask |= BIT_PURE_BRIGHT_INK;
+                    }
                 }
                 tiles[rowOffset + tx] = (byte) mask;
             }
@@ -189,6 +193,7 @@ public final class ScreenInkMap {
 
         int inkTiles = 0;
         int brightInkTiles = 0;
+        int pureBrightInkTiles = 0;
         int brightLumTiles = 0;
         int darkDimTiles = 0;
         int midRowInk = 0;
@@ -221,6 +226,7 @@ public final class ScreenInkMap {
                 if (hasAnyInk) {
                     inkTiles++;
                     if (hasBrightInk) brightInkTiles++;
+                    if ((v & BIT_PURE_BRIGHT_INK) != 0) pureBrightInkTiles++;
                     if (inMidY) {
                         midRowInk++;
                         if (tx >= centerXStart && tx < centerXEnd) centerMidInk++;
@@ -236,11 +242,16 @@ public final class ScreenInkMap {
         int brightLumPermille = (brightLumTiles * 1000) / totalTiles;
         int darkDimPermille = (darkDimTiles * 1000) / totalTiles;
 
+        int giantW = (screenWidth * 34) / 100;
+        int giantH = (screenHeight * 10) / 100;
+
         boolean isGhost = false;
         if (inkTiles == 0) {
             isGhost = true;
-        } else if (!isEditText && spanTy >= 4 && h >= 40 && midRowInk == 0) {
-            // Empty middle 50% vertical band -> only grazed a neighbor above or below
+        } else if (!isEditText && spanTy >= 4 && h >= 40 && midRowInk == 0
+                && inkFillPermille < 120 && pureBrightInkTiles < 3) {
+            // Empty middle 50% vertical band with very low ink -> only grazed a neighbor above/below
+            // (Safe for launcher icons like 便签/MiX whose crisp label has pureBrightInkTiles >= 4!)
             isGhost = true;
         } else if (spanTx >= 6 && w >= 48 && nonRightFringeInk == 0) {
             // 100% of ink confined to rightmost 12.5% sliver (modal border graze)
@@ -248,12 +259,14 @@ public final class ScreenInkMap {
         } else if (!isEditText && spanTx >= 6 && w >= 48 && h >= 72 && nonLeftFringeInk == 0) {
             // Tall box with 100% of ink confined to leftmost 12.5% sliver (icon edge graze)
             isGhost = true;
-        } else if (!isEditText && h >= 80 && w >= 80 && inkFillPermille < 200
-                && centerMidInk == 0 && leftMidInk == 0) {
-            // Mostly blank 2D box (> 80% empty) whose ink is neither centered nor left-aligned
+        } else if (!isEditText && h >= 90 && w >= 90 && inkFillPermille < 90
+                && centerMidInk == 0 && leftMidInk == 0 && pureBrightInkTiles < 4) {
+            // Mostly blank 2D box (> 91% empty) whose ink is neither centered nor left-aligned
             isGhost = true;
-        } else if (!isEditText && h >= 135 && w >= 135 && inkFillPermille < 190) {
-            // Giant sparse card (> 81% empty)
+        } else if (!isEditText && w >= giantW && h >= giantH
+                && inkFillPermille < 100 && pureBrightInkTiles < 8) {
+            // Giant sparse H5 card (>= 34% screen width & >= 10% screen height, > 90% empty;
+            // screen-relative so 1-cell 20%-width launcher icons like 便签/MiX on 2K displays are NEVER touched!)
             isGhost = true;
         }
 
@@ -262,9 +275,14 @@ public final class ScreenInkMap {
         m.brightInkTiles = brightInkTiles;
         m.inkFillPermille = inkFillPermille;
         m.isBlankGhost = isGhost;
-        m.isDimmedBg = !isGhost && ((brightInkTiles == 0 && darkDimPermille >= 450)
-                || (brightLumPermille < 260 && darkDimPermille >= 550));
-        m.isBrightFg = !isGhost && !m.isDimmedBg && brightLumPermille >= 250 && brightInkTiles >= 2;
+        // CRITICAL Dark-Wallpaper & Dark-Mode protection:
+        // On dark wallpapers (Obsidian / MiX / 万能分词 / 便签), white text labels reach maxLum=255 (pureBrightInkTiles >= 3),
+        // whereas behind a real 70% dark modal dim scrim, white text is crushed <= 105 (pureBrightInkTiles == 0)!
+        m.isDimmedBg = !isGhost && pureBrightInkTiles < 2
+                && ((brightInkTiles == 0 && darkDimPermille >= 450)
+                || (brightLumPermille < 200 && darkDimPermille >= 600));
+        m.isBrightFg = !isGhost && !m.isDimmedBg
+                && (pureBrightInkTiles >= 2 || (brightLumPermille >= 250 && brightInkTiles >= 2));
         return m;
     }
 

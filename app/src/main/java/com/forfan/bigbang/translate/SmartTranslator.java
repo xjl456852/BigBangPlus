@@ -110,16 +110,33 @@ public final class SmartTranslator {
         public final String translatedText;
         public final String engineName;
         public final boolean isFinal;
+        public final String phoneticLine;
+        public final String speakableEnglish;
+        public final String speakableChinese;
 
         public Result(String translatedText, String engineName, boolean isFinal) {
+            this(translatedText, engineName, isFinal, "", "", "");
+        }
+
+        public Result(String translatedText, String engineName, boolean isFinal,
+                      String phoneticLine, String speakableEnglish, String speakableChinese) {
             this.translatedText = translatedText;
             this.engineName = engineName;
             this.isFinal = isFinal;
+            this.phoneticLine = phoneticLine == null ? "" : phoneticLine;
+            this.speakableEnglish = speakableEnglish == null ? "" : speakableEnglish;
+            this.speakableChinese = speakableChinese == null ? "" : speakableChinese;
         }
     }
 
     public interface Callback {
         void onResult(Result result);
+    }
+
+    private static final class OfflinePreview {
+        String dictBlock;
+        String phoneticLine = "";
+        String speakableEnglish = "";
     }
 
     public static void translateAsync(Context context, String rawText, String targetMode, Callback cb) {
@@ -132,13 +149,24 @@ public final class SmartTranslator {
         final Context appCtx = context.getApplicationContext();
         final String resolvedTarget = resolveTargetLang(text, targetMode);
         final boolean isMostlyChinese = isMostlyChinese(text);
+        final boolean inputHasEnglish = !isMostlyChinese && containsAsciiLetter(text);
 
         EXECUTOR.execute(() -> {
-            // Phase 1: Instant Offline ECDICT Dictionary lookup (<2ms, works 100% offline!)
-            String offlineDictBlock = tryOfflineDictionary(appCtx, text, isMostlyChinese);
+            // Phase 1: Instant Offline ECDICT Dictionary lookup (<2ms, works 100% offline with IPA!)
+            OfflinePreview offline = tryOfflineDictionaryPreview(appCtx, text, isMostlyChinese);
+            String offlineDictBlock = offline.dictBlock;
+            String initSpeakEn = !TextUtils.isEmpty(offline.speakableEnglish)
+                    ? offline.speakableEnglish
+                    : (inputHasEnglish ? cleanSingleLine(text) : "");
+            String initSpeakCn = isMostlyChinese ? cleanSingleLine(text) : "";
+            String initPhonetic = offline.phoneticLine;
+
             if (!TextUtils.isEmpty(offlineDictBlock)) {
-                final String partial = offlineDictBlock + "\n\n⏳ 正在同步获取在线神经译文…";
-                MAIN.post(() -> cb.onResult(new Result(partial, "离线 ECDICT 全量词典", false)));
+                final String partial = offlineDictBlock + "\n\n⏳ 正在同步获取在线神经译文与真人音标…";
+                final String pLine = initPhonetic;
+                final String pEn = initSpeakEn;
+                final String pCn = initSpeakCn;
+                MAIN.post(() -> cb.onResult(new Result(partial, "离线 ECDICT 全量词典", false, pLine, pEn, pCn)));
             }
 
             // Phase 2: Multi-route Free Online Neural Translation cascade
@@ -175,8 +203,46 @@ public final class SmartTranslator {
                 }
             }
 
-            // Compose clean final output
+            // Compose clean final output + Online UK/US IPA Phonetics + Audio targets
             if (!TextUtils.isEmpty(onlineText)) {
+                String finalSpeakEn = initSpeakEn;
+                String finalSpeakCn = initSpeakCn;
+                String phoneticTarget = "";
+
+                if (inputHasEnglish) {
+                    finalSpeakEn = cleanSingleLine(text);
+                    if (isMostlyChinese(onlineText)) {
+                        finalSpeakCn = cleanSingleLine(onlineText);
+                    }
+                    phoneticTarget = stripEdgePunct(text);
+                } else if (TARGET_EN.equals(resolvedTarget) && containsAsciiLetter(onlineText)) {
+                    finalSpeakEn = cleanSingleLine(onlineText);
+                    phoneticTarget = stripEdgePunct(onlineText);
+                }
+
+                // If Chinese -> English produced a single English word/phrase, enrich with offline ECDICT!
+                String finalPhonetic = initPhonetic;
+                if (!TextUtils.isEmpty(phoneticTarget) && isShortEnglishPhraseForPhonetics(phoneticTarget)) {
+                    if (TextUtils.isEmpty(offlineDictBlock) && isMostlyChinese) {
+                        OfflineDictionary.DictEntry outEn = OfflineDictionary.lookupEnglish(appCtx, phoneticTarget);
+                        if (outEn != null) {
+                            offlineDictBlock = outEn.formatReadable();
+                            if (!TextUtils.isEmpty(outEn.phonetic)) {
+                                finalPhonetic = "离线音标  /" + outEn.phonetic + "/";
+                            }
+                        }
+                    } else if (TextUtils.isEmpty(finalPhonetic)) {
+                        OfflineDictionary.DictEntry outEn = OfflineDictionary.lookupEnglish(appCtx, phoneticTarget);
+                        if (outEn != null && !TextUtils.isEmpty(outEn.phonetic)) {
+                            finalPhonetic = "离线音标  /" + outEn.phonetic + "/";
+                        }
+                    }
+                    String onlinePhonetics = fetchOnlinePhonetics(phoneticTarget);
+                    if (!TextUtils.isEmpty(onlinePhonetics)) {
+                        finalPhonetic = onlinePhonetics;
+                    }
+                }
+
                 String combined;
                 String badge;
                 if (!TextUtils.isEmpty(offlineDictBlock)) {
@@ -188,55 +254,209 @@ public final class SmartTranslator {
                 }
                 final String finalOut = combined;
                 final String finalBadge = badge;
-                MAIN.post(() -> cb.onResult(new Result(finalOut, finalBadge, true)));
+                final String outPhonetic = finalPhonetic;
+                final String outSpeakEn = finalSpeakEn;
+                final String outSpeakCn = finalSpeakCn;
+                MAIN.post(() -> cb.onResult(new Result(finalOut, finalBadge, true, outPhonetic, outSpeakEn, outSpeakCn)));
                 return;
             }
 
             // Phase 3: Fully Offline Fallback (Airplane mode / no network!)
             if (!TextUtils.isEmpty(offlineDictBlock)) {
                 final String out = offlineDictBlock;
-                MAIN.post(() -> cb.onResult(new Result(out, "离线 ECDICT 全量词典（当前离线）", true)));
+                final String outPhonetic = initPhonetic;
+                final String outSpeakEn = initSpeakEn;
+                final String outSpeakCn = initSpeakCn;
+                MAIN.post(() -> cb.onResult(new Result(out, "离线 ECDICT 全量词典（当前离线）", true,
+                        outPhonetic, outSpeakEn, outSpeakCn)));
                 return;
             }
             if (!isMostlyChinese) {
                 String glossary = OfflineDictionary.buildOfflineSentenceGlossary(appCtx, text);
                 if (!TextUtils.isEmpty(glossary)) {
                     final String out = "【当前离线 · 关键词离线释义】\n" + glossary;
-                    MAIN.post(() -> cb.onResult(new Result(out, "离线 ECDICT 逐词释义", true)));
+                    final String outSpeakEn = initSpeakEn;
+                    MAIN.post(() -> cb.onResult(new Result(out, "离线 ECDICT 逐词释义", true, "", outSpeakEn, "")));
                     return;
                 }
             }
 
+            final String failSpeakEn = initSpeakEn;
+            final String failSpeakCn = initSpeakCn;
             MAIN.post(() -> cb.onResult(new Result(
                     "暂时无法连接在线翻译服务，且本地离线词典未命中该句。\n请检查网络后点击右上角重试，或选中单个英文/中文词汇使用离线词典速查。",
-                    "网络不可用", true)));
+                    "网络不可用", true, initPhonetic, failSpeakEn, failSpeakCn)));
         });
     }
 
-    private static String tryOfflineDictionary(Context ctx, String text, boolean isMostlyChinese) {
-        if (text.length() > 48 || text.contains("\n")) return null;
+    private static OfflinePreview tryOfflineDictionaryPreview(Context ctx, String text, boolean isMostlyChinese) {
+        OfflinePreview preview = new OfflinePreview();
+        if (text.length() > 48 || text.contains("\n")) return preview;
         if (!isMostlyChinese) {
-            // Single English word or short phrase (<= 4 words)
-            String[] tokens = text.split("\\s+");
-            if (tokens.length <= 4) {
-                OfflineDictionary.DictEntry entry = OfflineDictionary.lookupEnglish(ctx, text);
+            String cleanEn = stripEdgePunct(text);
+            String[] tokens = cleanEn.split("\\s+");
+            if (tokens.length <= 4 && !cleanEn.isEmpty()) {
+                OfflineDictionary.DictEntry entry = OfflineDictionary.lookupEnglish(ctx, cleanEn);
                 if (entry != null) {
-                    return entry.formatReadable();
+                    preview.dictBlock = entry.formatReadable();
+                    preview.speakableEnglish = entry.word;
+                    if (!TextUtils.isEmpty(entry.phonetic)) {
+                        preview.phoneticLine = "离线音标  /" + entry.phonetic + "/";
+                    }
+                    return preview;
                 }
             }
         } else if (text.length() <= 6) {
             List<OfflineDictionary.DictEntry> hits = OfflineDictionary.lookupChineseReverse(ctx, text, 6);
             if (!hits.isEmpty()) {
+                OfflineDictionary.DictEntry top = hits.get(0);
+                preview.speakableEnglish = top.word;
+                if (!TextUtils.isEmpty(top.phonetic)) {
+                    preview.phoneticLine = top.word + "  /" + top.phonetic + "/";
+                }
                 StringBuilder sb = new StringBuilder();
                 for (int i = 0; i < hits.size(); i++) {
                     OfflineDictionary.DictEntry e = hits.get(i);
                     if (i > 0) sb.append("\n");
                     sb.append("• ").append(e.word);
-                    if (!e.phonetic.isEmpty()) sb.append(" /").append(e.phonetic).append("/");
+                    if (!e.phonetic.isEmpty()) sb.append("  /").append(e.phonetic).append("/");
                     sb.append(" — ").append(e.translation.split("\n")[0]);
                 }
-                return sb.toString();
+                preview.dictBlock = sb.toString();
+                return preview;
             }
+        }
+        return preview;
+    }
+
+    private static boolean containsAsciiLetter(String text) {
+        if (TextUtils.isEmpty(text)) return false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) return true;
+        }
+        return false;
+    }
+
+    private static String stripEdgePunct(String s) {
+        if (s == null) return "";
+        return s.replaceAll("^[\\p{P}\\p{S}\\s]+|[\\p{P}\\p{S}\\s]+$", "").trim();
+    }
+
+    private static String cleanSingleLine(String s) {
+        if (s == null) return "";
+        String one = s.replaceAll("[\\r\\n]+", " ").replaceAll("\\s+", " ").trim();
+        return one.length() > 180 ? one.substring(0, 180).trim() : one;
+    }
+
+    private static boolean isShortEnglishPhraseForPhonetics(String s) {
+        if (TextUtils.isEmpty(s) || s.length() > 36) return false;
+        if (!s.matches("[A-Za-z][A-Za-z\\s'\\-]{0,35}")) return false;
+        return s.split("\\s+").length <= 2;
+    }
+
+    /**
+     * Fetches dual UK / US IPA phonetics online (Youdao JSON direct in China -> Free Dictionary API fallback).
+     */
+    private static String fetchOnlinePhonetics(String englishWord) {
+        String youdao = fetchYoudaoPhonetics(englishWord);
+        if (!TextUtils.isEmpty(youdao)) return youdao;
+        if (!englishWord.contains(" ")) {
+            return fetchFreeDictPhonetics(englishWord);
+        }
+        return null;
+    }
+
+    private static String fetchYoudaoPhonetics(String word) {
+        HttpURLConnection conn = null;
+        try {
+            String urlStr = "https://dict.youdao.com/jsonapi?q=" + URLEncoder.encode(word, "UTF-8");
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(2200);
+            conn.setReadTimeout(3000);
+            conn.setRequestProperty("User-Agent", UA);
+            if (conn.getResponseCode() != 200) return null;
+            JSONObject root = new JSONObject(readStream(conn));
+            String uk = "";
+            String us = "";
+            String single = "";
+
+            JSONObject ec = root.optJSONObject("ec");
+            JSONArray ecWords = ec != null ? ec.optJSONArray("word") : null;
+            if (ecWords != null && ecWords.length() > 0) {
+                JSONObject w0 = ecWords.optJSONObject(0);
+                if (w0 != null) {
+                    uk = w0.optString("ukphone", "").trim();
+                    us = w0.optString("usphone", "").trim();
+                    single = w0.optString("phone", "").trim();
+                }
+            }
+            if (uk.isEmpty() && us.isEmpty()) {
+                JSONObject simple = root.optJSONObject("simple");
+                JSONArray sWords = simple != null ? simple.optJSONArray("word") : null;
+                if (sWords != null && sWords.length() > 0) {
+                    JSONObject w0 = sWords.optJSONObject(0);
+                    if (w0 != null) {
+                        uk = w0.optString("ukphone", "").trim();
+                        us = w0.optString("usphone", "").trim();
+                        if (single.isEmpty()) single = w0.optString("phone", "").trim();
+                    }
+                }
+            }
+            uk = OfflineDictionary.DictEntry.normalizeIpa(uk);
+            us = OfflineDictionary.DictEntry.normalizeIpa(us);
+            single = OfflineDictionary.DictEntry.normalizeIpa(single);
+            if (!uk.isEmpty() && !us.isEmpty()) {
+                return "英 /" + uk + "/   美 /" + us + "/";
+            }
+            if (!uk.isEmpty()) return "英 /" + uk + "/";
+            if (!us.isEmpty()) return "美 /" + us + "/";
+            if (!single.isEmpty()) return "/" + single + "/";
+        } catch (Throwable ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return null;
+    }
+
+    private static String fetchFreeDictPhonetics(String word) {
+        HttpURLConnection conn = null;
+        try {
+            String urlStr = "https://api.dictionaryapi.dev/api/v2/entries/en/" + URLEncoder.encode(word, "UTF-8");
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(2200);
+            conn.setReadTimeout(3000);
+            conn.setRequestProperty("User-Agent", UA);
+            if (conn.getResponseCode() != 200) return null;
+            JSONArray arr = new JSONArray(readStream(conn));
+            if (arr.length() == 0) return null;
+            JSONObject first = arr.optJSONObject(0);
+            if (first == null) return null;
+            String p = first.optString("phonetic", "").trim();
+            if (p.isEmpty()) {
+                JSONArray phonetics = first.optJSONArray("phonetics");
+                if (phonetics != null) {
+                    for (int i = 0; i < phonetics.length(); i++) {
+                        JSONObject item = phonetics.optJSONObject(i);
+                        if (item != null) {
+                            String txt = item.optString("text", "").trim();
+                            if (!txt.isEmpty()) {
+                                p = txt;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (!p.isEmpty()) {
+                p = p.replaceAll("^/|/$", "");
+                return "/" + OfflineDictionary.DictEntry.normalizeIpa(p) + "/";
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
         }
         return null;
     }

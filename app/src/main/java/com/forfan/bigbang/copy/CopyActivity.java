@@ -111,6 +111,7 @@ public class CopyActivity extends BaseActivity {
     private boolean mBottomDockHidden = false;
     private TextView mBtnSimplify;
     private TextView mBtnSelectAll;
+    private TextView mBtnInvert;
     private TextView mBtnBigBang;
     private TextView mBtnCopy;
 
@@ -396,6 +397,9 @@ public class CopyActivity extends BaseActivity {
         mBtnSelectAll = makeDockBtn("全选", "#455A64");
         mBtnSelectAll.setOnClickListener(v -> toggleSelectAll());
 
+        mBtnInvert = makeDockBtn("反选", "#5C6BC0");
+        mBtnInvert.setOnClickListener(v -> invertSelection());
+
         mBtnBigBang = makeDockBtn("分词", "#1E88E5");
         mBtnBigBang.setOnClickListener(v -> sendSelectionToBigBang(null));
 
@@ -404,6 +408,7 @@ public class CopyActivity extends BaseActivity {
 
         btnRow.addView(mBtnSimplify);
         btnRow.addView(mBtnSelectAll);
+        btnRow.addView(mBtnInvert);
         btnRow.addView(mBtnBigBang);
         btnRow.addView(mBtnCopy);
         mBottomDock.addView(btnRow, new LinearLayout.LayoutParams(
@@ -504,15 +509,15 @@ public class CopyActivity extends BaseActivity {
         TextView tv = new TextView(this);
         tv.setText(text);
         tv.setTextColor(Color.WHITE);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         tv.getPaint().setFakeBoldText(true);
         tv.setSingleLine(true);
         tv.setGravity(Gravity.CENTER);
-        tv.setPadding(dp(4), dp(10), dp(4), dp(10));
+        tv.setPadding(dp(2), dp(10), dp(2), dp(10));
         setRoundedColor(tv, colorHex);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        lp.leftMargin = dp(3);
-        lp.rightMargin = dp(3);
+        lp.leftMargin = dp(2);
+        lp.rightMargin = dp(2);
         tv.setLayoutParams(lp);
         return tv;
     }
@@ -673,29 +678,20 @@ public class CopyActivity extends BaseActivity {
             if (source.size() > 3 && cArea > screenArea * (ultraClean ? 0.045f : 0.08f) && normCand.length() < 18) {
                 continue;
             }
-            // 4. Metadata & geometry-driven decorative icon / non-leaf wrapper pruning in 极简框
+            // 4. Metadata-driven decorative ImageView / giant blank-strip pruning in 极简框
+            //    Note: NEVER blanket-drop contentDescription app icons (len<=6) or standalone non-leaf icon
+            //    containers here — Step 5 (nonWrappers) drops redundant parent wrappers cleanly while
+            //    preserving Home screen icons (便签/MiX/微信1/腾讯会议/Obsidian/万能分词)!
             if (ultraClean && preferRealText && candidate.hasMetadata()) {
                 if (candidate.isImageNode() && !candidate.isFromText()) {
                     continue;
                 }
-                if (!candidate.isLeaf() && !candidate.isFromText()) {
+                if (!candidate.isLeaf() && cArea > screenArea * 0.045f) {
                     continue;
                 }
-                if (!candidate.isLeaf() && cArea > screenArea * 0.035f) {
-                    continue;
-                }
-                if (!candidate.isFromText() && normCand.length() <= 8) {
-                    continue;
-                }
-                // Filter square/vertical floating game-icon tiles (e.g. hollow orchard icons grazing left/right edges)
-                if (cr.height() >= dp(46) && cr.width() <= cr.height() * 1.28f
-                        && normCand.length() <= 6 && !candidate.isEditTextNode()
-                        && (!candidate.isPixelVerified() || candidate.getInkFillPermille() < 450)) {
-                    continue;
-                }
-                // Filter mostly-blank wide boxes where visible strokes fill < 16% of a tall non-button box
-                if (candidate.isPixelVerified() && cr.height() >= dp(42) && cr.width() >= dp(90)
-                        && candidate.getInkFillPermille() < 150) {
+                // Filter giant wide blank strips (> 44dp tall, > 100dp wide) with < 9.5% visible ink
+                if (candidate.isPixelVerified() && cr.height() >= dp(44) && cr.width() >= dp(100)
+                        && candidate.getInkFillPermille() < 95) {
                     continue;
                 }
             }
@@ -1081,6 +1077,19 @@ public class CopyActivity extends BaseActivity {
         for (CopyNodeView v : mRenderedViews) {
             v.setActiveState(selectAll);
             if (selectAll) {
+                mSelectedNodes.add(v);
+            }
+        }
+        updateStatusHint();
+    }
+
+    private void invertSelection() {
+        if (mRenderedViews.isEmpty()) return;
+        mSelectedNodes.clear();
+        for (CopyNodeView v : mRenderedViews) {
+            boolean newState = !v.isSelectedState();
+            v.setActiveState(newState);
+            if (newState) {
                 mSelectedNodes.add(v);
             }
         }

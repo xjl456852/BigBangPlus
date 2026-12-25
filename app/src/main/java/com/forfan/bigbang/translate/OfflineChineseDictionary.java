@@ -58,11 +58,22 @@ public final class OfflineChineseDictionary {
         public final String formattedText;
         public final String badge;
         public final boolean found;
+        public final String phoneticLine;
+        public final String speakableEnglish;
+        public final String speakableChinese;
 
         public LookupResult(String formattedText, String badge, boolean found) {
+            this(formattedText, badge, found, "", "", "");
+        }
+
+        public LookupResult(String formattedText, String badge, boolean found,
+                            String phoneticLine, String speakableEnglish, String speakableChinese) {
             this.formattedText = formattedText;
             this.badge = badge;
             this.found = found;
+            this.phoneticLine = phoneticLine == null ? "" : phoneticLine;
+            this.speakableEnglish = speakableEnglish == null ? "" : speakableEnglish;
+            this.speakableChinese = speakableChinese == null ? "" : speakableChinese;
         }
     }
 
@@ -167,28 +178,92 @@ public final class OfflineChineseDictionary {
             return new LookupResult("本地离线中文词典尚未就绪，请稍后重试。" + detail, "离线词典未就绪", false);
         }
 
-        // Case 1: Pure ASCII letters (2..10 chars) -> Idiom pinyin-initial search (e.g. "hldj" -> 画龙点睛) + English ECDICT hint!
-        if (q.matches("[A-Za-z]{2,12}")) {
-            String lower = q.toLowerCase(Locale.US);
-            List<String> abbrMatches = queryIdiomsByAbbr(db, lower, 12);
+        // Case 1: Pure English / ASCII words, phrases, sentences & Idiom pinyin-initial search!
+        if (q.matches("[A-Za-z][A-Za-z0-9\\s'\\-\\.,!?;:]{0,160}")) {
+            String cleanEn = q.replaceAll("^[\\p{P}\\s]+|[\\p{P}\\s]+$", "");
+            if (cleanEn.isEmpty()) cleanEn = q;
+            OfflineDictionary.DictEntry en = OfflineDictionary.lookupEnglish(context, cleanEn);
+            List<String> abbrMatches = cleanEn.matches("[A-Za-z]{2,10}")
+                    ? queryIdiomsByAbbr(db, cleanEn.toLowerCase(Locale.US), 8)
+                    : new ArrayList<>();
+
+            if (en != null) {
+                StringBuilder sb = new StringBuilder();
+                sb.append("【离线英汉词典（ECDICT）】\n").append(en.formatReadable());
+                if (!abbrMatches.isEmpty()) {
+                    sb.append("\n\n─── 🏮 同首字母成语反查（")
+                            .append(cleanEn.toLowerCase(Locale.US)).append("）───");
+                    for (String m : abbrMatches) {
+                        sb.append("\n\n").append(m);
+                    }
+                }
+                String phoneticLine = !TextUtils.isEmpty(en.phonetic)
+                        ? ("离线音标  /" + en.phonetic + "/")
+                        : "";
+                return new LookupResult(
+                        sb.toString(),
+                        "离线英汉词典（ECDICT 77万词条 · 带音标）",
+                        true,
+                        phoneticLine,
+                        en.word,
+                        "");
+            }
             if (!abbrMatches.isEmpty()) {
+                String lower = cleanEn.toLowerCase(Locale.US);
                 StringBuilder sb = new StringBuilder();
                 sb.append("【成语首字母反查：").append(lower).append("】\n");
                 for (int i = 0; i < abbrMatches.size(); i++) {
                     if (i > 0) sb.append("\n\n");
                     sb.append(abbrMatches.get(i));
                 }
-                return new LookupResult(sb.toString(), "离线成语词典 · 首字母检索（3.1万条）", true);
+                return new LookupResult(sb.toString(), "离线成语词典 · 首字母检索（3.1万条）", true, "", "", "");
             }
-            OfflineDictionary.DictEntry en = OfflineDictionary.lookupEnglish(context, q);
-            if (en != null) {
-                return new LookupResult(en.formatReadable(), "离线英汉词典（ECDICT）", true);
+            String glossary = OfflineDictionary.buildOfflineSentenceGlossary(context, cleanEn);
+            if (!TextUtils.isEmpty(glossary)) {
+                return new LookupResult(
+                        "【离线英汉逐词释义（ECDICT）】\n" + glossary,
+                        "离线英汉词典（ECDICT 逐词释义）",
+                        true,
+                        "",
+                        cleanEn,
+                        "");
             }
+            return new LookupResult(
+                    "离线英汉词典暂未收录「" + q + "」，可切换上方「智能翻译」获取在线释义与双语发音。",
+                    "离线英汉词典（ECDICT 77万词条）",
+                    false,
+                    "",
+                    cleanEn,
+                    "");
         }
 
         // Strip edge punctuation for clean dictionary lookup while preserving full query for sentence annotation
         String cleanCn = q.replaceAll("^[\\p{P}\\p{S}\\s]+|[\\p{P}\\p{S}\\s]+$", "");
         if (cleanCn.isEmpty()) cleanCn = q;
+
+        // Pre-query offline reverse Chinese -> English hits for short Chinese terms (provides offline English + IPA!)
+        String reverseEnPhonetic = "";
+        String reverseSpeakEn = "";
+        String reverseEnBlock = "";
+        if (containsAnyCjk(cleanCn) && cleanCn.length() <= 6) {
+            List<OfflineDictionary.DictEntry> revHits = OfflineDictionary.lookupChineseReverse(context, cleanCn, 4);
+            if (revHits != null && !revHits.isEmpty()) {
+                OfflineDictionary.DictEntry top = revHits.get(0);
+                reverseSpeakEn = top.word;
+                if (!TextUtils.isEmpty(top.phonetic)) {
+                    reverseEnPhonetic = "英译：" + top.word + "  /" + top.phonetic + "/";
+                }
+                StringBuilder rb = new StringBuilder();
+                for (int i = 0; i < revHits.size(); i++) {
+                    OfflineDictionary.DictEntry e = revHits.get(i);
+                    if (i > 0) rb.append("\n");
+                    rb.append("• ").append(e.word);
+                    if (!TextUtils.isEmpty(e.phonetic)) rb.append("  /").append(e.phonetic).append("/");
+                    rb.append(" — ").append(e.translation.split("\n")[0]);
+                }
+                reverseEnBlock = rb.toString();
+            }
+        }
 
         StringBuilder out = new StringBuilder();
         List<String> hitModules = new ArrayList<>();
@@ -199,6 +274,10 @@ public final class OfflineChineseDictionary {
             if (!TextUtils.isEmpty(charBlock)) {
                 out.append(charBlock);
                 hitModules.add("新华字典");
+            }
+            if (!TextUtils.isEmpty(reverseEnBlock)) {
+                if (out.length() > 0) out.append("\n\n");
+                out.append("─── 🌐 对应英文（离线 ECDICT）───\n").append(reverseEnBlock);
             }
             // Append related idioms & common words starting with or containing this character
             List<String> relIdioms = queryIdiomsContaining(db, cleanCn, 5);
@@ -218,7 +297,8 @@ public final class OfflineChineseDictionary {
                 }
             }
             if (out.length() > 0) {
-                return new LookupResult(out.toString(), "离线 " + TextUtils.join(" + ", hitModules), true);
+                return new LookupResult(out.toString(), "离线 " + TextUtils.join(" + ", hitModules),
+                        true, reverseEnPhonetic, reverseSpeakEn, cleanCn);
             }
         }
 
@@ -239,11 +319,15 @@ public final class OfflineChineseDictionary {
 
         // For short exact idiom/word (2..6 Hanzi), also append quick per-character radical/stroke/pinyin breakdown
         if (out.length() > 0 && cleanCn.length() >= 2 && cleanCn.length() <= 6 && containsAnyCjk(cleanCn)) {
+            if (!TextUtils.isEmpty(reverseEnBlock)) {
+                out.append("\n\n─── 🌐 对应英文（离线 ECDICT）───\n").append(reverseEnBlock);
+            }
             String breakdown = buildCompactCharBreakdown(db, cleanCn);
             if (!TextUtils.isEmpty(breakdown)) {
                 out.append("\n\n─── 🔤 逐字拼音与部首 ───\n").append(breakdown);
             }
-            return new LookupResult(out.toString(), "离线 " + TextUtils.join(" + ", hitModules) + "（带拼音）", true);
+            return new LookupResult(out.toString(), "离线 " + TextUtils.join(" + ", hitModules) + "（带拼音）",
+                    true, reverseEnPhonetic, reverseSpeakEn, cleanCn);
         }
 
         // Case 5: Fuzzy partial match for short Chinese query (2..6 chars) + full Pinyin annotation
@@ -252,6 +336,9 @@ public final class OfflineChineseDictionary {
             if (!TextUtils.isEmpty(annotated)) {
                 out.append("【全句智能注音（含多音字识别）】\n").append(annotated);
                 hitModules.add("全量注音");
+            }
+            if (!TextUtils.isEmpty(reverseEnBlock)) {
+                out.append("\n\n─── 🌐 对应英文（离线 ECDICT）───\n").append(reverseEnBlock);
             }
 
             if (cleanCn.length() <= 6) {
@@ -283,13 +370,14 @@ public final class OfflineChineseDictionary {
                 }
             }
             if (out.length() > 0) {
-                return new LookupResult(out.toString(), "离线 " + TextUtils.join(" + ", hitModules), true);
+                return new LookupResult(out.toString(), "离线 " + TextUtils.join(" + ", hitModules),
+                        true, reverseEnPhonetic, reverseSpeakEn, q);
             }
         }
 
         return new LookupResult(
-                "未在离线中文字典/词典/成语库中命中「" + q + "」。\n支持输入：单个汉字、现代汉语词语、成语、成语拼音首字母（如 hldj）或整段中文自动注音。",
-                "离线中文字典（31万词条）", false);
+                "未在离线中文字典/词典/成语库中命中「" + q + "」。\n支持输入：英文单词/词组（带音标发音）、单个汉字、现代汉语词语、成语、成语拼音首字母（如 hldj）或整段中文自动注音。",
+                "离线中英词典（108万词条）", false);
     }
 
     private static String querySingleChar(SQLiteDatabase db, String ch) {

@@ -46,9 +46,19 @@ public final class OfflineDictionary {
 
         public DictEntry(String word, String phonetic, String tags, String translation) {
             this.word = word;
-            this.phonetic = phonetic == null ? "" : phonetic;
+            this.phonetic = normalizeIpa(phonetic);
             this.tags = tags == null ? "" : tags;
             this.translation = translation == null ? "" : translation.replace("\\n", "\n");
+        }
+
+        public static String normalizeIpa(String raw) {
+            if (raw == null || raw.trim().isEmpty()) return "";
+            // Convert legacy ECDICT ASCII stress marks & Cyrillic schwa into crisp standard IPA
+            return raw.trim()
+                    .replace("'", "ˈ")
+                    .replace(",", "ˌ")
+                    .replace('\u04d9', '\u0259')
+                    .replace('\u0261', 'g');
         }
 
         public String formatReadable() {
