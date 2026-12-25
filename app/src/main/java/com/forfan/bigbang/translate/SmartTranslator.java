@@ -155,18 +155,28 @@ public final class SmartTranslator {
             // Phase 1: Instant Offline ECDICT Dictionary lookup (<2ms, works 100% offline with IPA!)
             OfflinePreview offline = tryOfflineDictionaryPreview(appCtx, text, isMostlyChinese);
             String offlineDictBlock = offline.dictBlock;
-            String initSpeakEn = !TextUtils.isEmpty(offline.speakableEnglish)
-                    ? offline.speakableEnglish
-                    : (inputHasEnglish ? cleanSingleLine(text) : "");
-            String initSpeakCn = isMostlyChinese ? cleanSingleLine(text) : "";
-            String initPhonetic = offline.phoneticLine;
+
+            // Strict symmetry for audio buttons:
+            // - English -> Chinese: input IS already the English word -> show UK/US buttons immediately, wait for Chinese for 朗读.
+            // - Chinese -> English: wait until the REAL English translation arrives before showing UK/US buttons & IPA!
+            String phase1SpeakEn = inputHasEnglish
+                    ? (!TextUtils.isEmpty(offline.speakableEnglish) ? offline.speakableEnglish : cleanSingleLine(text))
+                    : "";
+            String phase1SpeakCn = isMostlyChinese ? cleanSingleLine(text) : "";
+            String phase1Phonetic = inputHasEnglish ? offline.phoneticLine : "";
 
             if (!TextUtils.isEmpty(offlineDictBlock)) {
                 final String partial = offlineDictBlock + "\n\n⏳ 正在同步获取在线神经译文与真人音标…";
-                final String pLine = initPhonetic;
-                final String pEn = initSpeakEn;
-                final String pCn = initSpeakCn;
+                final String pLine = phase1Phonetic;
+                final String pEn = phase1SpeakEn;
+                final String pCn = phase1SpeakCn;
                 MAIN.post(() -> cb.onResult(new Result(partial, "离线 ECDICT 全量词典", false, pLine, pEn, pCn)));
+            } else if (!TextUtils.isEmpty(phase1SpeakCn) || !TextUtils.isEmpty(phase1SpeakEn)) {
+                final String waiting = "正在翻译（微软 Bing LLM 翻译）…";
+                final String pLine = phase1Phonetic;
+                final String pEn = phase1SpeakEn;
+                final String pCn = phase1SpeakCn;
+                MAIN.post(() -> cb.onResult(new Result(waiting, "离线词典 + 多路免费神经翻译", false, pLine, pEn, pCn)));
             }
 
             // Phase 2: Multi-route Free Online Neural Translation cascade
@@ -205,8 +215,8 @@ public final class SmartTranslator {
 
             // Compose clean final output + Online UK/US IPA Phonetics + Audio targets
             if (!TextUtils.isEmpty(onlineText)) {
-                String finalSpeakEn = initSpeakEn;
-                String finalSpeakCn = initSpeakCn;
+                String finalSpeakEn = phase1SpeakEn;
+                String finalSpeakCn = phase1SpeakCn;
                 String phoneticTarget = "";
 
                 if (inputHasEnglish) {
@@ -220,10 +230,12 @@ public final class SmartTranslator {
                     phoneticTarget = stripEdgePunct(onlineText);
                 }
 
-                // If Chinese -> English produced a single English word/phrase, enrich with offline ECDICT!
-                String finalPhonetic = initPhonetic;
+                // When Chinese -> English produces an actual English word/phrase (e.g. "Time"),
+                // look up THAT exact English word in offline ECDICT so we show its full authentic dictionary entry
+                // instead of unrelated reverse-search candidates!
+                String finalPhonetic = phase1Phonetic;
                 if (!TextUtils.isEmpty(phoneticTarget) && isShortEnglishPhraseForPhonetics(phoneticTarget)) {
-                    if (TextUtils.isEmpty(offlineDictBlock) && isMostlyChinese) {
+                    if (isMostlyChinese) {
                         OfflineDictionary.DictEntry outEn = OfflineDictionary.lookupEnglish(appCtx, phoneticTarget);
                         if (outEn != null) {
                             offlineDictBlock = outEn.formatReadable();
@@ -262,11 +274,15 @@ public final class SmartTranslator {
             }
 
             // Phase 3: Fully Offline Fallback (Airplane mode / no network!)
+            // Only here (when no online translation is available) do we expose the ranked offline English match!
             if (!TextUtils.isEmpty(offlineDictBlock)) {
                 final String out = offlineDictBlock;
-                final String outPhonetic = initPhonetic;
-                final String outSpeakEn = initSpeakEn;
-                final String outSpeakCn = initSpeakCn;
+                final boolean allowOfflineEn = inputHasEnglish || TARGET_EN.equals(resolvedTarget);
+                final String outPhonetic = allowOfflineEn ? offline.phoneticLine : "";
+                final String outSpeakEn = allowOfflineEn
+                        ? (!TextUtils.isEmpty(offline.speakableEnglish) ? offline.speakableEnglish : phase1SpeakEn)
+                        : "";
+                final String outSpeakCn = phase1SpeakCn;
                 MAIN.post(() -> cb.onResult(new Result(out, "离线 ECDICT 全量词典（当前离线）", true,
                         outPhonetic, outSpeakEn, outSpeakCn)));
                 return;
@@ -275,17 +291,17 @@ public final class SmartTranslator {
                 String glossary = OfflineDictionary.buildOfflineSentenceGlossary(appCtx, text);
                 if (!TextUtils.isEmpty(glossary)) {
                     final String out = "【当前离线 · 关键词离线释义】\n" + glossary;
-                    final String outSpeakEn = initSpeakEn;
+                    final String outSpeakEn = phase1SpeakEn;
                     MAIN.post(() -> cb.onResult(new Result(out, "离线 ECDICT 逐词释义", true, "", outSpeakEn, "")));
                     return;
                 }
             }
 
-            final String failSpeakEn = initSpeakEn;
-            final String failSpeakCn = initSpeakCn;
+            final String failSpeakEn = phase1SpeakEn;
+            final String failSpeakCn = phase1SpeakCn;
             MAIN.post(() -> cb.onResult(new Result(
                     "暂时无法连接在线翻译服务，且本地离线词典未命中该句。\n请检查网络后点击右上角重试，或选中单个英文/中文词汇使用离线词典速查。",
-                    "网络不可用", true, initPhonetic, failSpeakEn, failSpeakCn)));
+                    "网络不可用", true, phase1Phonetic, failSpeakEn, failSpeakCn)));
         });
     }
 
@@ -310,8 +326,8 @@ public final class SmartTranslator {
             List<OfflineDictionary.DictEntry> hits = OfflineDictionary.lookupChineseReverse(ctx, text, 6);
             if (!hits.isEmpty()) {
                 OfflineDictionary.DictEntry top = hits.get(0);
-                preview.speakableEnglish = top.word;
                 if (!TextUtils.isEmpty(top.phonetic)) {
+                    preview.speakableEnglish = top.word;
                     preview.phoneticLine = top.word + "  /" + top.phonetic + "/";
                 }
                 StringBuilder sb = new StringBuilder();

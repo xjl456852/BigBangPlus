@@ -10,6 +10,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.PushbackInputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -31,6 +32,8 @@ public final class OfflineDictionary {
     private static final String ASSET_PATH_GZ = "dict/ecdict_offline.db.gz";
     private static final String DB_FILE_NAME = "ecdict_offline_v2.db";
     private static final Pattern EN_WORD = Pattern.compile("[a-zA-Z][a-zA-Z'\\-]{1,36}");
+    private static final Pattern POS_PREFIX = Pattern.compile("^(?:[a-z]{1,4}\\.\\s*)+");
+    private static final Pattern COLLINS_STAR = Pattern.compile("柯林斯(\\d)★");
 
     private static volatile SQLiteDatabase sDb;
     private static final Object LOCK = new Object();
@@ -163,38 +166,127 @@ public final class OfflineDictionary {
         return null;
     }
 
+    private static final class ScoredEntry {
+        final DictEntry entry;
+        final int score;
+
+        ScoredEntry(DictEntry entry, int score) {
+            this.entry = entry;
+            this.score = score;
+        }
+    }
+
     /**
-     * Reverse offline lookup for short Chinese words/phrases (1-6 chars) -> matching English words.
+     * Reverse offline lookup for short Chinese words/phrases (1-6 chars) -> ranked everyday English words.
+     * Scores exact primary-sense matches + Collins stars + Oxford3000/exam tags high, and penalizes
+     * uppercase jargon abbreviations (e.g. "PT" / "GMT") so "时间" reliably ranks "time" #1!
      */
     public static List<DictEntry> lookupChineseReverse(Context context, String cnQuery, int limit) {
         List<DictEntry> out = new ArrayList<>();
-        if (TextUtils.isEmpty(cnQuery)) return out;
+        if (TextUtils.isEmpty(cnQuery) || limit <= 0) return out;
         String q = cnQuery.trim();
         if (q.isEmpty() || q.length() > 8) return out;
         SQLiteDatabase db = getDb(context);
         if (db == null) return out;
 
-        // Prioritize core/tagged entries first (g != '') so common everyday English words appear at the top!
+        List<ScoredEntry> candidates = new ArrayList<>();
         String likeArg = "%" + q + "%";
+        String quotedQ = Pattern.quote(q);
+        Pattern exactStartPat = Pattern.compile("^" + quotedQ + "(?:$|[，,;；、\\s(（])");
+        Pattern exactSensePat = Pattern.compile("(?:^|[.,，;；、\\s\\)\\]】\\n])" + quotedQ + "(?:$|[.,，;；、\\s(（\\n])");
+
+        // Pass 1: Core tagged everyday English vocabulary (Oxford 3000 / Collins / Exam tags)
         try (Cursor c = db.rawQuery(
-                "SELECT w, p, g, t FROM dict WHERE g != '' AND t LIKE ? ORDER BY length(w) ASC LIMIT ?",
-                new String[]{likeArg, String.valueOf(limit)})) {
+                "SELECT w, p, g, t FROM dict WHERE g != '' AND t LIKE ? LIMIT 1500",
+                new String[]{likeArg})) {
             while (c.moveToNext()) {
-                out.add(new DictEntry(c.getString(0), c.getString(1), c.getString(2), c.getString(3)));
+                DictEntry e = new DictEntry(c.getString(0), c.getString(1), c.getString(2), c.getString(3));
+                int sc = scoreChineseReverseCandidate(e, exactStartPat, exactSensePat);
+                candidates.add(new ScoredEntry(e, sc));
             }
         } catch (Throwable ignored) {
         }
-        if (out.isEmpty()) {
+
+        // Pass 2: Fallback across full 769k dict when core tags have no strong match (e.g. modern compounds like "手机")
+        boolean hasStrongHit = false;
+        for (ScoredEntry se : candidates) {
+            if (se.score >= 280) {
+                hasStrongHit = true;
+                break;
+            }
+        }
+        if (!hasStrongHit) {
             try (Cursor c = db.rawQuery(
-                    "SELECT w, p, g, t FROM dict WHERE t LIKE ? ORDER BY length(w) ASC LIMIT ?",
-                    new String[]{likeArg, String.valueOf(limit)})) {
+                    "SELECT w, p, g, t FROM dict WHERE g = '' AND t LIKE ? LIMIT 400",
+                    new String[]{likeArg})) {
                 while (c.moveToNext()) {
-                    out.add(new DictEntry(c.getString(0), c.getString(1), c.getString(2), c.getString(3)));
+                    DictEntry e = new DictEntry(c.getString(0), c.getString(1), c.getString(2), c.getString(3));
+                    int sc = scoreChineseReverseCandidate(e, exactStartPat, exactSensePat) - 20;
+                    candidates.add(new ScoredEntry(e, sc));
                 }
             } catch (Throwable ignored) {
             }
         }
+
+        if (candidates.isEmpty()) return out;
+
+        Collections.sort(candidates, (a, b) -> {
+            if (b.score != a.score) return Integer.compare(b.score, a.score);
+            return Integer.compare(a.entry.word.length(), b.entry.word.length());
+        });
+
+        LinkedHashSet<String> seenLower = new LinkedHashSet<>();
+        for (ScoredEntry se : candidates) {
+            if (out.size() >= limit) break;
+            String key = se.entry.word.toLowerCase(Locale.US);
+            if (seenLower.add(key)) {
+                out.add(se.entry);
+            }
+        }
         return out;
+    }
+
+    private static int scoreChineseReverseCandidate(DictEntry e, Pattern exactStartPat, Pattern exactSensePat) {
+        String trans = e.translation == null ? "" : e.translation;
+        int nl = trans.indexOf('\n');
+        String firstLine = (nl >= 0 ? trans.substring(0, nl) : trans).trim();
+        String bodyFirst = POS_PREFIX.matcher(firstLine).replaceFirst("").trim();
+
+        int sc = 0;
+        if (exactStartPat.matcher(bodyFirst).find()) {
+            sc += 500; // Primary first meaning matches query verbatim (e.g. "n. 时间, ...")
+        } else if (exactSensePat.matcher(firstLine).find()) {
+            sc += 280; // Standalone sense on first line (not substring of another word!)
+        } else if (exactSensePat.matcher(trans).find()) {
+            sc += 140; // Standalone sense on later line
+        }
+
+        String tags = e.tags == null ? "" : e.tags;
+        Matcher mStar = COLLINS_STAR.matcher(tags);
+        if (mStar.find()) {
+            try {
+                sc += Integer.parseInt(mStar.group(1)) * 28;
+            } catch (Throwable ignored) {
+            }
+        }
+        if (tags.contains("牛津3000")) sc += 45;
+        if (tags.contains("中考")) sc += 45;
+        if (tags.contains("高考")) sc += 25;
+        if (tags.contains("四级")) sc += 15;
+
+        if (!TextUtils.isEmpty(e.phonetic)) {
+            sc += 35;
+        } else {
+            sc -= 55;
+        }
+        String w = e.word == null ? "" : e.word;
+        boolean allUpperAbbr = w.length() >= 2 && w.length() <= 5 && w.equals(w.toUpperCase(Locale.US))
+                && !w.equals(w.toLowerCase(Locale.US));
+        if (allUpperAbbr) sc -= 200;
+        if (firstLine.startsWith("[")) sc -= 120; // Technical jargon tag like "[计]" / "[医]"
+        if (w.contains(" ")) sc -= 35;
+        if (w.length() <= 12) sc += Math.max(0, 12 - w.length());
+        return sc;
     }
 
     /**

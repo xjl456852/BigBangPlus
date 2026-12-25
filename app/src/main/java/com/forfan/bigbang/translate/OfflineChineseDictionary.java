@@ -241,7 +241,7 @@ public final class OfflineChineseDictionary {
         String cleanCn = q.replaceAll("^[\\p{P}\\p{S}\\s]+|[\\p{P}\\p{S}\\s]+$", "");
         if (cleanCn.isEmpty()) cleanCn = q;
 
-        // Pre-query offline reverse Chinese -> English hits for short Chinese terms (provides offline English + IPA!)
+        // Pre-query ranked offline reverse Chinese -> English hits for short Chinese terms (provides offline English + IPA!)
         String reverseEnPhonetic = "";
         String reverseSpeakEn = "";
         String reverseEnBlock = "";
@@ -249,8 +249,9 @@ public final class OfflineChineseDictionary {
             List<OfflineDictionary.DictEntry> revHits = OfflineDictionary.lookupChineseReverse(context, cleanCn, 4);
             if (revHits != null && !revHits.isEmpty()) {
                 OfflineDictionary.DictEntry top = revHits.get(0);
-                reverseSpeakEn = top.word;
+                // Only bind English UK/US audio buttons when top ranked hit is a real word with IPA phonetic (never random abbreviations!)
                 if (!TextUtils.isEmpty(top.phonetic)) {
+                    reverseSpeakEn = top.word;
                     reverseEnPhonetic = "英译：" + top.word + "  /" + top.phonetic + "/";
                 }
                 StringBuilder rb = new StringBuilder();
