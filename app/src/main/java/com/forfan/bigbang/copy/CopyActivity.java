@@ -115,9 +115,8 @@ public class CopyActivity extends BaseActivity {
     private TextView mBtnBigBang;
     private TextView mBtnCopy;
 
-    private static final int BOX_MODE_ULTRA_CLEAN = 0; // 极简框（去空框 + 去遮暗背景 + 去图标杂框 + 前景优先 YOLO NMS）
-    private static final int BOX_MODE_CLEAN = 1;       // 精简框（去空框 + 去大容器 + YOLO 去重，保留暗层文字）
-    private static final int BOX_MODE_ALL = 2;         // 全部框（保留全部原始有效节点）
+    private static final int BOX_MODE_ULTRA_CLEAN = 0; // 极简框（全能默认：去空框 + 智能弹窗暗幕识别 + 去横纹杂框 + 墨水独占去重，兼容桌面/深色/弹窗全场景）
+    private static final int BOX_MODE_ALL = 1;         // 全部框（保留全部原始有效节点）
 
     private final List<CopyNodeView> mSelectedNodes = new ArrayList<>();
     private final List<CopyNodeView> mRenderedViews = new ArrayList<>();
@@ -125,7 +124,6 @@ public class CopyActivity extends BaseActivity {
     private boolean mSwipeTargetSelectState = true;
     private ArrayList<CopyNode> mRawNodes = new ArrayList<>();
     private ArrayList<CopyNode> mCleanAllNodes = new ArrayList<>();
-    private ArrayList<CopyNode> mSimplifiedNodes = new ArrayList<>();
     private ArrayList<CopyNode> mUltraCleanNodes = new ArrayList<>();
     private ScreenInkMap mScreenInkMap = null;
 
@@ -618,29 +616,34 @@ public class CopyActivity extends BaseActivity {
             mCleanAllNodes = new ArrayList<>(mRawNodes);
         }
 
-        // Step 2: Build BOTH "精简框" and "极简框" using Pixel-Truth + Foreground-First YOLO IoU/Containment NMS!
+        // Step 2: Build the universal all-in-one "极简框" using Pixel-Truth + Bimodal Modal-Scrim + Exclusionary Ink NMS!
         if (mIsOcrMode) {
-            mSimplifiedNodes = new ArrayList<>(mCleanAllNodes);
             mUltraCleanNodes = new ArrayList<>(mCleanAllNodes);
             return;
         }
-        mSimplifiedNodes = buildFilteredNodes(mCleanAllNodes, screenArea, false);
-        mUltraCleanNodes = buildFilteredNodes(mCleanAllNodes, screenArea, true);
+        mUltraCleanNodes = buildUltraCleanNodes(mCleanAllNodes, screenArea);
     }
 
     /**
-     * Ultra-fast (< 0.5ms) Foreground-First YOLO-style IoU + Containment NMS combined with Pixel-Truth verification:
-     * - Strips FLAG_BLANK_GHOST boxes (zero visible strokes on solid modal backgrounds)
-     * - In 极简框 (ultraClean): also strips dimmed behind-modal scrim boxes (with Dark-Mode safety net!)
-     *   and decorative ImageView / contentDescription-only icon wrappers
-     * - Sorts real bright foreground leaf TextViews & higher treeOrder FIRST so foreground modal text
-     *   (like "发现精选好物(0/5)") ALWAYS beats and suppresses occluded background elements!
+     * Universal All-in-One "极简框" Engine (v2.10.14, < 0.6ms):
+     * 1. Pixel-Truth Blank-Ghost & Horizontal-Typography Verification (eliminates empty covered boxes,
+     *    top/bottom/left/right edge-grazing boxes, and decorative grass hills / dividers while keeping
+     *    100% of real text & launcher icons like 便签 / MiX / WeChat short rows!).
+     * 2. Bimodal Modal-Scrim Auto-Detection: ONLY activates strict dimmed-scrim suppression when the screen
+     *    simultaneously proves (a) >= 2 bright foreground modal-card boxes, (b) >= 2 undeniably crushed
+     *    dark-scrim background boxes, and (c) >= 20% whole-screen dark scrim — so Dark-Wallpaper Home Screen,
+     *    Dark-Mode apps, and Light-Mode apps with dark thumbnails are 100% protected, while H5 modal popups
+     *    strip every dimmed background button (even ones partially overlapped by floating mascots/Q&A bubbles!).
+     * 3. Exclusionary Pixel-Ink Ownership NMS + YOLO IoU/Containment NMS so the fullest visible text box
+     *    always wins and eliminates partial/offset/borrowing duplicates.
      */
-    private ArrayList<CopyNode> buildFilteredNodes(List<CopyNode> source, long screenArea, boolean ultraClean) {
+    private ArrayList<CopyNode> buildUltraCleanNodes(List<CopyNode> source, long screenArea) {
         int realTextNodeCount = 0;
         int pixelVerifiedCount = 0;
         int nonGhostCount = 0;
         int brightFgCount = 0;
+        int brightCardCount = 0;
+        int standardDimmedCount = 0;
         for (CopyNode n : source) {
             if (n.hasMetadata() && n.isFromText() && !n.isBlankGhost()) {
                 realTextNodeCount++;
@@ -649,11 +652,21 @@ public class CopyActivity extends BaseActivity {
                 pixelVerifiedCount++;
                 if (!n.isBlankGhost()) nonGhostCount++;
                 if (n.isBrightForeground()) brightFgCount++;
+                if (n.isBrightCard()) brightCardCount++;
+                if (n.isDimmedBackground()) standardDimmedCount++;
             }
         }
         boolean usePixelGhostFilter = (pixelVerifiedCount >= 3 && nonGhostCount >= 2);
-        // Dark-Mode safety net: ONLY strip dimmed behind-modal boxes when >= 3 bright foreground text blocks exist!
-        boolean useDimmedFilter = ultraClean && usePixelGhostFilter && (brightFgCount >= 3);
+        // Dark-Mode safety net: ONLY strip standard dimmed boxes when >= 3 bright foreground blocks exist!
+        boolean useDimmedFilter = usePixelGhostFilter && (brightFgCount >= 3);
+        // Whole-screen Bimodal Modal-Scrim Detection:
+        // Proven modal popup over dark scrim (bright card >= 2 AND crushed dark scrim nodes >= 2 AND bodyDark >= 20%)!
+        // Guaranteed FALSE on Dark Wallpaper Home Screen (brightCardCount == 0) & Light-Mode feeds (standardDimmedCount == 0)!
+        boolean isBimodalModalScene = usePixelGhostFilter
+                && brightCardCount >= 2
+                && standardDimmedCount >= 2
+                && mScreenInkMap != null
+                && mScreenInkMap.getBodyDarkDimPermille() >= 200;
         boolean preferRealText = (realTextNodeCount >= 2);
 
         List<CopyNode> preFiltered = new ArrayList<>();
@@ -662,27 +675,29 @@ public class CopyActivity extends BaseActivity {
             long cArea = Math.max(1L, (long) cr.width() * (long) cr.height());
             String normCand = normalizeForOverlap(candidate.getContent());
 
-            // 1. Pixel-Truth Blank Ghost elimination (kills empty covered boxes on white modal cards!)
+            // 1. Pixel-Truth Blank Ghost & Non-Text Graphic elimination
             if (usePixelGhostFilter && candidate.isBlankGhost()) {
                 continue;
             }
-            // 2. Pixel-Truth Dimmed-Scrim background elimination in 极简框
+            // 2. Pixel-Truth Dimmed-Scrim background elimination (+ Bimodal Modal-Scrim for overlapped dimmed items!)
             if (useDimmedFilter && candidate.isDimmedBackground()) {
                 continue;
             }
+            if (isBimodalModalScene && candidate.isModalScrimCandidate()) {
+                continue;
+            }
             // 3. Oversized container / giant sparse card elimination
-            float maxAreaRatio = ultraClean ? 0.14f : 0.22f;
-            if (source.size() > 3 && cArea > screenArea * maxAreaRatio) {
+            if (source.size() > 3 && cArea > screenArea * 0.14f) {
                 continue;
             }
-            if (source.size() > 3 && cArea > screenArea * (ultraClean ? 0.045f : 0.08f) && normCand.length() < 18) {
+            if (source.size() > 3 && cArea > screenArea * 0.045f && normCand.length() < 18) {
                 continue;
             }
-            // 4. Metadata-driven decorative ImageView / giant blank-strip pruning in 极简框
+            // 4. Metadata-driven decorative ImageView / giant blank-strip pruning
             //    Note: NEVER blanket-drop contentDescription app icons (len<=6) or standalone non-leaf icon
             //    containers here — Step 5 (nonWrappers) drops redundant parent wrappers cleanly while
             //    preserving Home screen icons (便签/MiX/微信1/腾讯会议/Obsidian/万能分词)!
-            if (ultraClean && preferRealText && candidate.hasMetadata()) {
+            if (preferRealText && candidate.hasMetadata()) {
                 if (candidate.isImageNode() && !candidate.isFromText()) {
                     continue;
                 }
@@ -817,9 +832,9 @@ public class CopyActivity extends BaseActivity {
         });
 
         boolean[] claimedMask = (inkMap != null) ? inkMap.createClaimMask() : null;
-        float iouThresh = ultraClean ? 0.30f : 0.44f;
-        float coverCandThresh = ultraClean ? 0.50f : 0.68f;
-        float minUnclaimedInkRatio = ultraClean ? 0.45f : 0.35f;
+        float iouThresh = 0.30f;
+        float coverCandThresh = 0.50f;
+        float minUnclaimedInkRatio = 0.45f;
 
         ArrayList<CopyNode> keptList = new ArrayList<>();
         for (CopyNode cand : orderedForNms) {
@@ -1007,14 +1022,9 @@ public class CopyActivity extends BaseActivity {
         float mapX = useFrozenImageMapping ? (containerW / (float) mBgRefWidth) : 1f;
         float mapY = useFrozenImageMapping ? (containerH / (float) mBgRefHeight) : 1f;
 
-        List<CopyNode> target;
-        if (mIsOcrMode || mBoxMode == BOX_MODE_ALL) {
-            target = mCleanAllNodes;
-        } else if (mBoxMode == BOX_MODE_ULTRA_CLEAN) {
-            target = mUltraCleanNodes;
-        } else {
-            target = mSimplifiedNodes;
-        }
+        List<CopyNode> target = (mIsOcrMode || mBoxMode == BOX_MODE_ALL)
+                ? mCleanAllNodes
+                : mUltraCleanNodes;
         // Sort LARGEST area first, SMALLEST area last so smallest text boxes always sit on top for tapping!
         List<CopyNode> sorted = new ArrayList<>(target);
         Collections.sort(sorted, (a, b) -> Long.compare(b.caculateSize(), a.caculateSize()));
@@ -1043,9 +1053,6 @@ public class CopyActivity extends BaseActivity {
         } else if (mBoxMode == BOX_MODE_ULTRA_CLEAN) {
             mBtnSimplify.setText("极简框");
             setRoundedColor(mBtnSimplify, "#00897B");
-        } else if (mBoxMode == BOX_MODE_CLEAN) {
-            mBtnSimplify.setText("精简框");
-            setRoundedColor(mBtnSimplify, "#0277BD");
         } else {
             mBtnSimplify.setText("全部框");
             setRoundedColor(mBtnSimplify, "#546E7A");
@@ -1058,12 +1065,10 @@ public class CopyActivity extends BaseActivity {
             ToastUtil.show("当前已是 PP-OCRv6 纯视觉文字框（" + mCleanAllNodes.size() + " 框）");
             return;
         }
-        mBoxMode = (mBoxMode + 1) % 3;
+        mBoxMode = (mBoxMode == BOX_MODE_ULTRA_CLEAN) ? BOX_MODE_ALL : BOX_MODE_ULTRA_CLEAN;
         renderCurrentNodes();
         if (mBoxMode == BOX_MODE_ULTRA_CLEAN) {
-            ToastUtil.show("已切换：极简框（" + mUltraCleanNodes.size() + " 框 · 仅保留可见前景文字）");
-        } else if (mBoxMode == BOX_MODE_CLEAN) {
-            ToastUtil.show("已切换：精简框（" + mSimplifiedNodes.size() + " 框 · 含暗层文字去重）");
+            ToastUtil.show("已切换：极简框（" + mUltraCleanNodes.size() + " 框 · 智能全能去杂）");
         } else {
             ToastUtil.show("已切换：全部框（" + mCleanAllNodes.size() + " 框 · 原始全节点）");
         }
@@ -1104,8 +1109,6 @@ public class CopyActivity extends BaseActivity {
             modeStr = "视觉识图";
         } else if (mBoxMode == BOX_MODE_ULTRA_CLEAN) {
             modeStr = "极简";
-        } else if (mBoxMode == BOX_MODE_CLEAN) {
-            modeStr = "精简";
         } else {
             modeStr = "全部";
         }

@@ -25,13 +25,15 @@ public final class ScreenInkMap {
     private static final int BIT_DIM_INK = 1 << 1;         // Stroke inside darkened dim-scrim region
     private static final int BIT_BRIGHT_LUM = 1 << 2;      // Tile has maxLum >= 135 (not under dark scrim)
     private static final int BIT_DARK_DIM = 1 << 3;        // Tile has maxLum < 112 (under dark scrim)
-    private static final int BIT_PURE_BRIGHT_INK = 1 << 4; // Crisp stroke reaching maxLum >= 130 (real un-scrimmed light/dark-mode text; impossible under 65%+ dark modal scrim!)
+    private static final int BIT_PURE_BRIGHT_INK = 1 << 4; // Crisp stroke reaching maxLum >= 145 (real un-scrimmed light/dark-mode text; impossible under 65%+ dark modal scrim!)
+    private static final int BIT_H_STROKE = 1 << 5;        // Horizontal light<->dark transition (vertical letter stems; distinguishes real typography from horizontal gradients/grass hills!)
 
     public final int screenWidth;
     public final int screenHeight;
     public final int gridW;
     public final int gridH;
     private final byte[] tiles;
+    private final int bodyDarkDimPermille;
 
     public static final class NodeInkMetrics {
         public int totalTiles;
@@ -41,14 +43,22 @@ public final class ScreenInkMap {
         public boolean isBlankGhost;
         public boolean isDimmedBg;
         public boolean isBrightFg;
+        public boolean isBrightCard;
+        public boolean isModalScrimCandidate;
     }
 
-    private ScreenInkMap(int screenWidth, int screenHeight, int gridW, int gridH, byte[] tiles) {
+    private ScreenInkMap(int screenWidth, int screenHeight, int gridW, int gridH,
+                         byte[] tiles, int bodyDarkDimPermille) {
         this.screenWidth = screenWidth;
         this.screenHeight = screenHeight;
         this.gridW = gridW;
         this.gridH = gridH;
         this.tiles = tiles;
+        this.bodyDarkDimPermille = bodyDarkDimPermille;
+    }
+
+    public int getBodyDarkDimPermille() {
+        return bodyDarkDimPermille;
     }
 
     /**
@@ -82,16 +92,22 @@ public final class ScreenInkMap {
         int[] rowBuf = new int[bw];
         int[] tileMin = new int[gridW];
         int[] tileMax = new int[gridW];
-        int[] tileEdges = new int[gridW];
+        int[] tileHEdges = new int[gridW];
+        int[] tileVEdges = new int[gridW];
         int[] prevScanLum = new int[(bw + 1) / 2];
 
         final int[] subOffsets = new int[]{1, 4, 6}; // 3 scanlines per 8px tile row -> never misses 1.5px strokes!
+        final int bodyStartTy = (gridH * 8) / 100;
+        final int bodyEndTy = (gridH * 90) / 100;
+        int bodyTotalTiles = 0;
+        int bodyDarkTiles = 0;
 
         for (int ty = 0; ty < gridH; ty++) {
             int baseY = ty * TILE_SIZE;
             Arrays.fill(tileMin, 255);
             Arrays.fill(tileMax, 0);
-            Arrays.fill(tileEdges, 0);
+            Arrays.fill(tileHEdges, 0);
+            Arrays.fill(tileVEdges, 0);
 
             boolean hasPrevScanInTile = false;
             for (int s = 0; s < subOffsets.length; s++) {
@@ -109,10 +125,10 @@ public final class ScreenInkMap {
                     if (lum > tileMax[tx]) tileMax[tx] = lum;
 
                     if (prevLum >= 0 && Math.abs(lum - prevLum) >= 20) {
-                        tileEdges[tx]++;
+                        tileHEdges[tx]++;
                     }
                     if (hasPrevScanInTile && Math.abs(lum - prevScanLum[sampleIdx]) >= 20) {
-                        tileEdges[tx]++;
+                        tileVEdges[tx]++;
                     }
                     prevScanLum[sampleIdx] = lum;
                     prevLum = lum;
@@ -121,19 +137,23 @@ public final class ScreenInkMap {
                 hasPrevScanInTile = true;
             }
 
+            boolean inBody = (ty >= bodyStartTy && ty < bodyEndTy);
             int rowOffset = ty * gridW;
             for (int tx = 0; tx < gridW; tx++) {
                 int minL = tileMin[tx];
                 int maxL = tileMax[tx];
                 if (maxL < minL) continue;
                 int contrast = maxL - minL;
-                int edges = tileEdges[tx];
+                int hEdges = tileHEdges[tx];
+                int edges = hEdges + tileVEdges[tx];
                 int mask = 0;
                 if (maxL >= 135) {
                     mask |= BIT_BRIGHT_LUM;
                 } else if (maxL < 112) {
                     mask |= BIT_DARK_DIM;
+                    if (inBody) bodyDarkTiles++;
                 }
+                if (inBody) bodyTotalTiles++;
                 boolean hasStroke = (contrast >= 22 && edges >= 1) || contrast >= 34;
                 if (hasStroke) {
                     if (maxL >= 115 || contrast >= 55) {
@@ -141,15 +161,19 @@ public final class ScreenInkMap {
                     } else {
                         mask |= BIT_DIM_INK;
                     }
-                    if ((maxL >= 130 && contrast >= 30) || (maxL >= 118 && contrast >= 50)) {
+                    if ((maxL >= 145 && contrast >= 32) || (maxL >= 130 && contrast >= 45)) {
                         mask |= BIT_PURE_BRIGHT_INK;
+                    }
+                    if (hEdges >= 1) {
+                        mask |= BIT_H_STROKE;
                     }
                 }
                 tiles[rowOffset + tx] = (byte) mask;
             }
         }
 
-        return new ScreenInkMap(bw, bh, gridW, gridH, tiles);
+        int bodyDarkPermille = bodyTotalTiles > 0 ? ((bodyDarkTiles * 1000) / bodyTotalTiles) : 0;
+        return new ScreenInkMap(bw, bh, gridW, gridH, tiles, bodyDarkPermille);
     }
 
     /**
@@ -170,13 +194,22 @@ public final class ScreenInkMap {
             return m;
         }
 
-        // Inset slightly to avoid neighboring card border hairlines spoofing text edges
+        // Inset slightly to avoid neighboring card border hairlines & screen-edge floating sidebars spoofing text edges
         int padX = Math.min(8, Math.max(1, w / 16));
         int padY = Math.min(6, Math.max(1, h / 12));
         int x0 = (w > padX * 2 + 8) ? (rawX0 + padX) : rawX0;
         int x1 = (w > padX * 2 + 8) ? (rawX1 - padX) : rawX1;
         int y0 = (h > padY * 2 + 8) ? (rawY0 + padY) : rawY0;
         int y1 = (h > padY * 2 + 8) ? (rawY1 - padY) : rawY1;
+
+        // Screen-edge sidebar guard: trim 18px on screen edges so BigBang/ColorOS edge handle never leaks into dimmed icons!
+        int edgeGuard = Math.max(16, screenWidth / 56);
+        if (rawX1 >= screenWidth - 14 && (x1 - x0) > edgeGuard + 16) {
+            x1 = Math.min(x1, screenWidth - edgeGuard);
+        }
+        if (rawX0 <= 14 && (x1 - x0) > edgeGuard + 16) {
+            x0 = Math.max(x0, edgeGuard);
+        }
 
         int tx0 = Math.max(0, Math.min(gridW - 1, x0 / TILE_SIZE));
         int tx1 = Math.max(tx0 + 1, Math.min(gridW, (x1 + TILE_SIZE - 1) / TILE_SIZE));
@@ -192,6 +225,7 @@ public final class ScreenInkMap {
         }
 
         int inkTiles = 0;
+        int hInkTiles = 0;
         int brightInkTiles = 0;
         int pureBrightInkTiles = 0;
         int brightLumTiles = 0;
@@ -201,6 +235,8 @@ public final class ScreenInkMap {
         int leftMidInk = 0;
         int nonRightFringeInk = 0;
         int nonLeftFringeInk = 0;
+        int nonTopFringeInk = 0;
+        int nonBottomFringeInk = 0;
 
         int midYStart = ty0 + spanTy / 4;
         int midYEnd = ty1 - spanTy / 4;
@@ -208,6 +244,8 @@ public final class ScreenInkMap {
             midYStart = ty0;
             midYEnd = ty1;
         }
+        int topFringeEnd = ty0 + Math.max(1, spanTy / 4);
+        int bottomFringeStart = ty1 - Math.max(1, spanTy / 4);
         int rightFringeStart = tx0 + Math.max(1, (spanTx * 7) / 8);
         int leftFringeEnd = tx0 + Math.max(1, spanTx / 8);
         int centerXStart = tx0 + (spanTx * 3) / 8;
@@ -217,6 +255,8 @@ public final class ScreenInkMap {
         for (int ty = ty0; ty < ty1; ty++) {
             int rowOff = ty * gridW;
             boolean inMidY = (ty >= midYStart && ty < midYEnd);
+            boolean belowTopFringe = (ty >= topFringeEnd);
+            boolean aboveBottomFringe = (ty < bottomFringeStart);
             for (int tx = tx0; tx < tx1; tx++) {
                 int v = tiles[rowOff + tx] & 0xFF;
                 if ((v & BIT_BRIGHT_LUM) != 0) brightLumTiles++;
@@ -225,6 +265,7 @@ public final class ScreenInkMap {
                 boolean hasAnyInk = hasBrightInk || ((v & BIT_DIM_INK) != 0);
                 if (hasAnyInk) {
                     inkTiles++;
+                    if ((v & BIT_H_STROKE) != 0) hInkTiles++;
                     if (hasBrightInk) brightInkTiles++;
                     if ((v & BIT_PURE_BRIGHT_INK) != 0) pureBrightInkTiles++;
                     if (inMidY) {
@@ -232,6 +273,8 @@ public final class ScreenInkMap {
                         if (tx >= centerXStart && tx < centerXEnd) centerMidInk++;
                         if (tx < leftThirdEnd) leftMidInk++;
                     }
+                    if (belowTopFringe) nonTopFringeInk++;
+                    if (aboveBottomFringe) nonBottomFringeInk++;
                     if (tx < rightFringeStart) nonRightFringeInk++;
                     if (tx >= leftFringeEnd) nonLeftFringeInk++;
                 }
@@ -248,10 +291,9 @@ public final class ScreenInkMap {
         boolean isGhost = false;
         if (inkTiles == 0) {
             isGhost = true;
-        } else if (!isEditText && spanTy >= 4 && h >= 40 && midRowInk == 0
-                && inkFillPermille < 120 && pureBrightInkTiles < 3) {
-            // Empty middle 50% vertical band with very low ink -> only grazed a neighbor above/below
-            // (Safe for launcher icons like 便签/MiX whose crisp label has pureBrightInkTiles >= 4!)
+        } else if (!isEditText && spanTy >= 4 && h >= 40 && midRowInk == 0 && inkFillPermille < 180) {
+            // Empty middle 50% vertical band -> purely grazed an adjacent banner/quote above or below!
+            // (Safe for ALL real text & launcher icons like 便签/MiX whose icon/text fills midRowInk >= 20!)
             isGhost = true;
         } else if (spanTx >= 6 && w >= 48 && nonRightFringeInk == 0) {
             // 100% of ink confined to rightmost 12.5% sliver (modal border graze)
@@ -259,14 +301,24 @@ public final class ScreenInkMap {
         } else if (!isEditText && spanTx >= 6 && w >= 48 && h >= 72 && nonLeftFringeInk == 0) {
             // Tall box with 100% of ink confined to leftmost 12.5% sliver (icon edge graze)
             isGhost = true;
+        } else if (!isEditText && spanTy >= 5 && h >= 56 && nonTopFringeInk == 0) {
+            // 100% of ink confined to top 25% sliver (e.g. blank white box grazing green header banner!)
+            isGhost = true;
+        } else if (!isEditText && spanTy >= 5 && h >= 56 && nonBottomFringeInk == 0) {
+            // 100% of ink confined to bottom 25% sliver (e.g. blank white box grazing quote/text below!)
+            isGhost = true;
         } else if (!isEditText && h >= 90 && w >= 90 && inkFillPermille < 90
-                && centerMidInk == 0 && leftMidInk == 0 && pureBrightInkTiles < 4) {
+                && centerMidInk == 0 && leftMidInk == 0) {
             // Mostly blank 2D box (> 91% empty) whose ink is neither centered nor left-aligned
             isGhost = true;
         } else if (!isEditText && w >= giantW && h >= giantH
                 && inkFillPermille < 100 && pureBrightInkTiles < 8) {
             // Giant sparse H5 card (>= 34% screen width & >= 10% screen height, > 90% empty;
             // screen-relative so 1-cell 20%-width launcher icons like 便签/MiX on 2K displays are NEVER touched!)
+            isGhost = true;
+        } else if (!isEditText && inkTiles >= 6 && (hInkTiles * 100) < (inkTiles * 30)) {
+            // Horizontal-Stroke Typography Guard: real text/icons have 60%-97% horizontal stem transitions;
+            // smooth grass hills, shadows & horizontal dividers have < 30% -> pure decorative graphic!
             isGhost = true;
         }
 
@@ -275,14 +327,16 @@ public final class ScreenInkMap {
         m.brightInkTiles = brightInkTiles;
         m.inkFillPermille = inkFillPermille;
         m.isBlankGhost = isGhost;
-        // CRITICAL Dark-Wallpaper & Dark-Mode protection:
-        // On dark wallpapers (Obsidian / MiX / 万能分词 / 便签), white text labels reach maxLum=255 (pureBrightInkTiles >= 3),
-        // whereas behind a real 70% dark modal dim scrim, white text is crushed <= 105 (pureBrightInkTiles == 0)!
-        m.isDimmedBg = !isGhost && pureBrightInkTiles < 2
+        // Standard Dark-Scrim Detection (with Dark-Wallpaper & Dark-Mode protection: real white/light text
+        // on dark wallpapers reaches pureBrightInkTiles >= 4, whereas behind a 65%+ modal scrim it is 0..1!)
+        m.isDimmedBg = !isGhost && pureBrightInkTiles < 4
                 && ((brightInkTiles == 0 && darkDimPermille >= 450)
-                || (brightLumPermille < 200 && darkDimPermille >= 600));
+                || (brightLumPermille < 200 && darkDimPermille >= 580));
+        // Bimodal Modal-Scrim Markers (used only when whole screen proves a bright modal card sits over a dark scrim!)
+        m.isBrightCard = !isGhost && brightLumPermille >= 850 && darkDimPermille <= 50 && hInkTiles >= 4;
+        m.isModalScrimCandidate = !isGhost && darkDimPermille >= 580 && brightLumPermille < 320;
         m.isBrightFg = !isGhost && !m.isDimmedBg
-                && (pureBrightInkTiles >= 2 || (brightLumPermille >= 250 && brightInkTiles >= 2));
+                && (pureBrightInkTiles >= 4 || (brightLumPermille >= 250 && brightInkTiles >= 2));
         return m;
     }
 

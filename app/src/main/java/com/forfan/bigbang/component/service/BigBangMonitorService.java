@@ -3776,6 +3776,12 @@ public class BigBangMonitorService extends AccessibilityService {
             } else if (m.isBrightFg) {
                 extraFlags |= CopyNode.FLAG_BRIGHT_FG;
             }
+            if (m.isBrightCard) {
+                extraFlags |= CopyNode.FLAG_BRIGHT_CARD;
+            }
+            if (m.isModalScrimCandidate) {
+                extraFlags |= CopyNode.FLAG_MODAL_SCRIM_CANDIDATE;
+            }
             nodes.set(idx, new CopyNode(node.getBound(), node.getContent(),
                     node.getFlags() | extraFlags, node.getTreeOrder(), m.inkFillPermille));
         }
