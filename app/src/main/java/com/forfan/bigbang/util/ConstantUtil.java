@@ -218,4 +218,13 @@ public class ConstantUtil {
     public static final String VAULT_OPEN_QUICK_OVERLAY_BROADCAST = "com.xjl.bigbangplus.VAULT_OPEN_QUICK_OVERLAY";
     public static final String SNIFFER_SAVE_TREE_URI = "sniffer_save_tree_uri";
     public static final String SNIFFER_SAVE_DIR_LABEL = "sniffer_save_dir_label";
+    public static final String SCREENSHOT_MODE_PREF = "screenshot_mode_pref";
+    public static final String XPOSED_CAPTURE_SCREEN_BROADCAST = "com.xjl.bigbangplus.XPOSED_CAPTURE_SCREEN";
+    public static final String XPOSED_CAPTURE_RESULT_BROADCAST = "com.xjl.bigbangplus.XPOSED_CAPTURE_RESULT";
+    public static final String EXTRA_CAPTURE_REQ_ID = "capture_req_id";
+    public static final String EXTRA_CAPTURE_OUTPUT_URI = "capture_output_uri";
+    public static final String EXTRA_CAPTURE_TARGET_PKG = "capture_target_pkg";
+    public static final String EXTRA_CAPTURE_SUCCESS = "capture_success";
+    public static final String EXTRA_CAPTURE_JPEG_BYTES = "capture_jpeg_bytes";
+    public static final String EXTRA_CAPTURE_METHOD = "capture_method";
 }

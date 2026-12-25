@@ -41,6 +41,16 @@ public class XposedConstant {
     public static final String SP_INPUT_DOUBLE_TAP_ENABLED = "sp_input_double_tap_enabled";
     public static final String SP_INPUT_DOUBLE_TAP_INTERVAL = "sp_input_double_tap_interval";
 
+    // Vector / Xposed 进程内直绘强抓截屏（专治 FLAG_SECURE 禁止截图与黑屏）
+    public static final String XPOSED_CAPTURE_SCREEN_BROADCAST = "com.xjl.bigbangplus.XPOSED_CAPTURE_SCREEN";
+    public static final String XPOSED_CAPTURE_RESULT_BROADCAST = "com.xjl.bigbangplus.XPOSED_CAPTURE_RESULT";
+    public static final String EXTRA_CAPTURE_REQ_ID = "capture_req_id";
+    public static final String EXTRA_CAPTURE_OUTPUT_URI = "capture_output_uri";
+    public static final String EXTRA_CAPTURE_TARGET_PKG = "capture_target_pkg";
+    public static final String EXTRA_CAPTURE_SUCCESS = "capture_success";
+    public static final String EXTRA_CAPTURE_JPEG_BYTES = "capture_jpeg_bytes";
+    public static final String EXTRA_CAPTURE_METHOD = "capture_method";
+
     /**
      * Safely obtains LSPosed world-readable SharedPreferences when LSPosed is active,
      * falling back to MODE_PRIVATE without crashing on unrooted Android 7-17 devices.

@@ -6,7 +6,11 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Rect;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -31,6 +35,8 @@ import android.widget.Toast;
 
 import com.forfan.bigbang.copy.CopyNode;
 
+import java.io.ByteArrayOutputStream;
+import java.io.OutputStream;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -39,6 +45,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
+import static com.shang.xposed.XposedConstant.EXTRA_CAPTURE_JPEG_BYTES;
+import static com.shang.xposed.XposedConstant.EXTRA_CAPTURE_METHOD;
+import static com.shang.xposed.XposedConstant.EXTRA_CAPTURE_OUTPUT_URI;
+import static com.shang.xposed.XposedConstant.EXTRA_CAPTURE_REQ_ID;
+import static com.shang.xposed.XposedConstant.EXTRA_CAPTURE_SUCCESS;
+import static com.shang.xposed.XposedConstant.EXTRA_CAPTURE_TARGET_PKG;
 import static com.shang.xposed.XposedConstant.EXTRA_PASTE_EXPIRE_AT;
 import static com.shang.xposed.XposedConstant.EXTRA_PASTE_METHOD;
 import static com.shang.xposed.XposedConstant.EXTRA_PASTE_REQ_ID;
@@ -56,6 +68,8 @@ import static com.shang.xposed.XposedConstant.SIGNAL_PASTE_ACK_PREFIX;
 import static com.shang.xposed.XposedConstant.UNIVERSAL_COPY_BROADCAST_XP;
 import static com.shang.xposed.XposedConstant.VAULT_DIRECT_PASTE_ACK_BROADCAST;
 import static com.shang.xposed.XposedConstant.VAULT_DIRECT_PASTE_BROADCAST;
+import static com.shang.xposed.XposedConstant.XPOSED_CAPTURE_RESULT_BROADCAST;
+import static com.shang.xposed.XposedConstant.XPOSED_CAPTURE_SCREEN_BROADCAST;
 
 /**
  * Modernized In-Process View Tree Universal Copy Handler for LSPosed on Android 14-17.
@@ -80,6 +94,7 @@ public class XposedUniversalCopyHandler {
     public XposedUniversalCopyHandler() {
         intentFilter.addAction(UNIVERSAL_COPY_BROADCAST_XP);
         intentFilter.addAction(VAULT_DIRECT_PASTE_BROADCAST);
+        intentFilter.addAction(XPOSED_CAPTURE_SCREEN_BROADCAST);
     }
 
     public void setHostPackageName(String hostPkg) {
@@ -348,9 +363,172 @@ public class XposedUniversalCopyHandler {
                 handler.post(() -> handleDirectPaste(finalPasteText, reqId, targetPkg, expireAt));
             } else if (UNIVERSAL_COPY_BROADCAST_XP.equals(action)) {
                 handler.post(XposedUniversalCopyHandler.this::startUniversalCopy);
+            } else if (XPOSED_CAPTURE_SCREEN_BROADCAST.equals(action)) {
+                final long reqId = intent.getLongExtra(EXTRA_CAPTURE_REQ_ID, 0L);
+                final String targetPkg = intent.getStringExtra(EXTRA_CAPTURE_TARGET_PKG);
+                final String outputUriStr = intent.getStringExtra(EXTRA_CAPTURE_OUTPUT_URI);
+                handler.post(() -> handleDirectScreenCapture(reqId, targetPkg, outputUriStr));
             }
         }
     };
+
+    // ==================== Vector / Xposed In-Process Direct Render Screenshot (Bypasses FLAG_SECURE 100%) ====================
+
+    private static volatile long sLastHandledCaptureReqId = -1L;
+
+    private void handleDirectScreenCapture(final long reqId, final String targetPkg, final String outputUriStr) {
+        if (reqId > 0L && reqId == sLastHandledCaptureReqId) {
+            return;
+        }
+        Activity top = getCurrentActivity();
+        if (top == null || top.isFinishing() || top.isDestroyed()) {
+            return;
+        }
+        String activityPkg = top.getPackageName();
+        String effectiveHostPkg = !TextUtils.isEmpty(mHostPackageName) ? mHostPackageName : activityPkg;
+        if (!TextUtils.isEmpty(targetPkg)
+                && !targetPkg.equals(effectiveHostPkg)
+                && !targetPkg.equals(activityPkg)) {
+            return;
+        }
+        View decor = top.getWindow() != null ? top.getWindow().getDecorView() : null;
+        if (decor == null || decor.getWindowVisibility() != View.VISIBLE || !decor.isAttachedToWindow()) {
+            return;
+        }
+        if (TextUtils.isEmpty(targetPkg) && mResumedActivityRef.get() != top) {
+            return;
+        }
+        if (reqId > 0L) {
+            sLastHandledCaptureReqId = reqId;
+        }
+
+        try {
+            WindowManager wm = (WindowManager) top.getSystemService(Context.WINDOW_SERVICE);
+            DisplayMetrics dm = new DisplayMetrics();
+            if (wm != null) {
+                wm.getDefaultDisplay().getRealMetrics(dm);
+            }
+            int sw = dm.widthPixels > 0 ? dm.widthPixels : Math.max(1, decor.getWidth());
+            int sh = dm.heightPixels > 0 ? dm.heightPixels : Math.max(1, decor.getHeight());
+
+            // Collect ALL visible window roots in this process (Activity + Dialogs + PopupWindows) in z-order!
+            List<View> rootViews = collectVisibleProcessRoots(decor);
+            final Bitmap bmp = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bmp);
+            canvas.drawColor(Color.BLACK);
+            int[] loc = new int[2];
+            for (View rv : rootViews) {
+                if (rv == null || rv.getVisibility() != View.VISIBLE || rv.getWidth() <= 0 || rv.getHeight() <= 0) {
+                    continue;
+                }
+                try {
+                    rv.getLocationOnScreen(loc);
+                    int save = canvas.save();
+                    canvas.translate(loc[0], loc[1]);
+                    rv.draw(canvas);
+                    canvas.restoreToCount(save);
+                } catch (Throwable ignored) {
+                }
+            }
+
+            final Context realCtx = getRealHostContext(top);
+            new Thread(() -> {
+                boolean writtenToUri = false;
+                byte[] fallbackJpeg = null;
+                try {
+                    if (!TextUtils.isEmpty(outputUriStr) && realCtx != null) {
+                        try {
+                            Uri uri = Uri.parse(outputUriStr);
+                            try (OutputStream os = realCtx.getContentResolver().openOutputStream(uri, "w")) {
+                                if (os != null) {
+                                    writtenToUri = bmp.compress(Bitmap.CompressFormat.PNG, 95, os);
+                                    os.flush();
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (!writtenToUri) {
+                        // Safe Binder-sized JPEG fallback (< 360 KB) when cross-user FileProvider write isn't permitted
+                        Bitmap scaled = bmp;
+                        int maxDim = Math.max(bmp.getWidth(), bmp.getHeight());
+                        if (maxDim > 1440) {
+                            float ratio = 1440f / maxDim;
+                            scaled = Bitmap.createScaledBitmap(bmp,
+                                    Math.max(1, Math.round(bmp.getWidth() * ratio)),
+                                    Math.max(1, Math.round(bmp.getHeight() * ratio)), true);
+                        }
+                        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                        int q = 84;
+                        scaled.compress(Bitmap.CompressFormat.JPEG, q, baos);
+                        while (baos.size() > 360 * 1024 && q > 45) {
+                            baos.reset();
+                            q -= 12;
+                            scaled.compress(Bitmap.CompressFormat.JPEG, q, baos);
+                        }
+                        fallbackJpeg = baos.toByteArray();
+                        if (scaled != bmp && !scaled.isRecycled()) {
+                            scaled.recycle();
+                        }
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (!bmp.isRecycled()) {
+                        bmp.recycle();
+                    }
+                }
+
+                if (realCtx != null && (writtenToUri || (fallbackJpeg != null && fallbackJpeg.length > 512))) {
+                    try {
+                        Intent res = new Intent(XPOSED_CAPTURE_RESULT_BROADCAST);
+                        res.setPackage(PACKAGE_NAME);
+                        res.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+                        res.putExtra(EXTRA_CAPTURE_REQ_ID, reqId);
+                        res.putExtra(EXTRA_CAPTURE_SUCCESS, true);
+                        res.putExtra(EXTRA_CAPTURE_METHOD, "Vector/Xposed 进程直绘");
+                        if (!writtenToUri && fallbackJpeg != null) {
+                            res.putExtra(EXTRA_CAPTURE_JPEG_BYTES, fallbackJpeg);
+                        }
+                        realCtx.sendBroadcast(res);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, "BigBang-XpCapOut").start();
+        } catch (Throwable e) {
+            Log.w(TAG, "handleDirectScreenCapture failed: " + e.getMessage());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<View> collectVisibleProcessRoots(View fallbackDecor) {
+        List<View> out = new ArrayList<>();
+        try {
+            Class<?> wmgCls = Class.forName("android.view.WindowManagerGlobal");
+            Method getInst = wmgCls.getDeclaredMethod("getInstance");
+            getInst.setAccessible(true);
+            Object wmg = getInst.invoke(null);
+            Field mViewsField = wmgCls.getDeclaredField("mViews");
+            mViewsField.setAccessible(true);
+            Object raw = mViewsField.get(wmg);
+            if (raw instanceof List) {
+                List<?> list = (List<?>) raw;
+                for (Object item : list) {
+                    if (item instanceof View) {
+                        View v = (View) item;
+                        if (v.getWindowVisibility() == View.VISIBLE && v.getVisibility() == View.VISIBLE
+                                && v.isAttachedToWindow() && v.getWidth() > 0 && v.getHeight() > 0) {
+                            out.add(v);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (out.isEmpty() && fallbackDecor != null) {
+            out.add(fallbackDecor);
+        }
+        return out;
+    }
 
     // ==================== Vector / LSPosed In-Process Verified Direct Paste Engine ====================
     // Penetrates WeChat CustomTextView (cedit), MMEditText, WeWork, QQ, Alipay, Compose, Flutter,

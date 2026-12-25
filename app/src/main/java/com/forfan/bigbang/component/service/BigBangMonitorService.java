@@ -43,6 +43,7 @@ import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
 import com.forfan.bigbang.BigBangApp;
 import com.forfan.bigbang.R;
 import com.forfan.bigbang.component.activity.BigBangActivity;
+import com.forfan.bigbang.component.activity.screen.SmartScreenshotEngine;
 import com.forfan.bigbang.component.activity.setting.SettingActivity;
 import com.forfan.bigbang.component.activity.whitelist.SelectionDbHelper;
 import com.forfan.bigbang.copy.CopyActivity;
@@ -2866,14 +2867,57 @@ public class BigBangMonitorService extends AccessibilityService {
         }
     }
 
-    private interface BitmapCaptureCallback {
+    public interface BitmapCaptureCallback {
         void onCaptured(Bitmap bitmap);
         void onFailed(String reason);
     }
 
     /**
+     * Pure AccessibilityService.takeScreenshot() helper (no internal fallback) used by SmartScreenshotEngine
+     * so it can detect FLAG_SECURE black frames and cleanly escalate across Root -> Xposed -> MediaProjection.
+     */
+    public static void captureViaAccessibilityOnly(final BitmapCaptureCallback cb) {
+        if (cb == null) return;
+        final BigBangMonitorService svc = sInstance;
+        if (svc == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            cb.onFailed("无障碍截屏不可用");
+            return;
+        }
+        try {
+            svc.takeScreenshot(Display.DEFAULT_DISPLAY, svc.getMainExecutor(), new TakeScreenshotCallback() {
+                @Override
+                public void onSuccess(@NonNull ScreenshotResult screenshot) {
+                    try {
+                        HardwareBuffer buffer = screenshot.getHardwareBuffer();
+                        ColorSpace colorSpace = screenshot.getColorSpace();
+                        Bitmap hwBitmap = Bitmap.wrapHardwareBuffer(buffer, colorSpace);
+                        Bitmap softBitmap = hwBitmap != null ? hwBitmap.copy(Bitmap.Config.ARGB_8888, false) : null;
+                        buffer.close();
+                        if (hwBitmap != null) hwBitmap.recycle();
+                        if (softBitmap != null) {
+                            cb.onCaptured(softBitmap);
+                        } else {
+                            cb.onFailed("截屏位图为空");
+                        }
+                    } catch (Throwable e) {
+                        cb.onFailed("截屏解码失败");
+                    }
+                }
+
+                @Override
+                public void onFailure(int errorCode) {
+                    cb.onFailed("无障碍截屏错误码: " + errorCode);
+                }
+            });
+        } catch (Throwable e) {
+            cb.onFailed("无障碍截屏异常");
+        }
+    }
+
+    /**
      * Captures the current screen cleanly via AccessibilityService.takeScreenshot() (Android 11+),
-     * falling back safely to Shizuku `screencap -p` (which NEVER conflicts with AccessibilityService!).
+     * automatically detecting FLAG_SECURE pure-black frames and escalating cleanly to
+     * Root/Shizuku `screencap -p` -> Vector/Xposed In-Process Direct View Render!
      */
     private void captureScreenBitmapSafe(final BitmapCaptureCallback cb) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -2888,9 +2932,12 @@ public class BigBangMonitorService extends AccessibilityService {
                             Bitmap softBitmap = hwBitmap != null ? hwBitmap.copy(Bitmap.Config.ARGB_8888, false) : null;
                             buffer.close();
                             if (hwBitmap != null) hwBitmap.recycle();
-                            if (softBitmap != null) {
+                            if (softBitmap != null && !SmartScreenshotEngine.isBlackOrBlockedBitmap(softBitmap)) {
                                 cb.onCaptured(softBitmap);
                             } else {
+                                if (softBitmap != null && !softBitmap.isRecycled()) {
+                                    softBitmap.recycle();
+                                }
                                 fallbackShizukuScreencap(cb);
                             }
                         } catch (Throwable e) {
@@ -2911,24 +2958,27 @@ public class BigBangMonitorService extends AccessibilityService {
     }
 
     private void fallbackShizukuScreencap(final BitmapCaptureCallback cb) {
-        if (!ShizukuBridge.isPermissionGranted()) {
-            handler.post(() -> cb.onFailed("截屏冷却或权限受限"));
-            return;
-        }
         new Thread(() -> {
             try {
-                java.io.File outFile = new java.io.File(getCacheDir(), "bigbang_shizuku_cap.png");
-                boolean ok = ShizukuBridge.captureScreenToFile(outFile);
-                if (!ok) {
-                    handler.post(() -> cb.onFailed("Shizuku 截屏失败"));
+                if (ShizukuBridge.isPermissionGranted()) {
+                    java.io.File outFile = new java.io.File(getCacheDir(), "bigbang_shizuku_cap.png");
+                    boolean ok = ShizukuBridge.captureScreenToFile(outFile);
+                    if (ok && outFile.exists() && outFile.length() > 512) {
+                        Bitmap bmp = BitmapFactory.decodeFile(outFile.getAbsolutePath());
+                        if (bmp != null && !SmartScreenshotEngine.isBlackOrBlockedBitmap(bmp)) {
+                            handler.post(() -> cb.onCaptured(bmp));
+                            return;
+                        }
+                        if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+                    }
+                }
+                // Auto-escalate to Vector/Xposed In-Process Direct Render when FLAG_SECURE blocks OS screencap!
+                Bitmap xpBmp = SmartScreenshotEngine.captureViaXposedBitmapSync(BigBangMonitorService.this);
+                if (xpBmp != null) {
+                    handler.post(() -> cb.onCaptured(xpBmp));
                     return;
                 }
-                Bitmap bmp = BitmapFactory.decodeFile(outFile.getAbsolutePath());
-                if (bmp != null) {
-                    handler.post(() -> cb.onCaptured(bmp));
-                } else {
-                    handler.post(() -> cb.onFailed("截屏解码失败"));
-                }
+                handler.post(() -> cb.onFailed("当前页面禁止截屏或权限受限（可在 Vector 勾选目标应用与系统框架破防）"));
             } catch (Throwable e) {
                 handler.post(() -> cb.onFailed("截屏异常"));
             }

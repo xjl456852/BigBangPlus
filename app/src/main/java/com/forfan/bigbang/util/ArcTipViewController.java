@@ -41,6 +41,7 @@ import com.forfan.bigbang.R;
 import com.forfan.bigbang.component.activity.BigBangActivity;
 import com.forfan.bigbang.component.activity.SettingFloatViewActivity;
 import com.forfan.bigbang.component.activity.screen.ScreenCaptureActivity;
+import com.forfan.bigbang.component.activity.screen.SmartScreenshotEngine;
 import com.forfan.bigbang.component.activity.vault.AppCacheSnifferActivity;
 import com.forfan.bigbang.component.activity.vault.TextVaultActivity;
 import com.forfan.bigbang.component.service.BigBangMonitorService;
@@ -995,10 +996,10 @@ public class ArcTipViewController implements View.OnTouchListener {
         };
         String[] descriptions = new String[]{
                 "历史中心（长按弹出极速悬浮粘贴窗）",
-                "手动滚动采集（长按选自动/OCR/Shizuku）",
-                "手动框选截屏（长按探测当前应用缓存文件并另存为）",
-                "全屏 PP-OCRv6 离线识图（自动存历史并分词）",
-                "增强版全局复制（精简框+零偏移）"
+                "手动滚动采集（长按选自动/OCR/缓存探测）",
+                "智能框选截屏（长按切换截屏方式/破防防截屏黑屏）",
+                "全屏 PP-OCRv6 离线识图（长按启动视觉框选）",
+                "增强版全局复制（长按打开扩展工具箱：缓存探测/词典/翻译）"
         };
 
         for (int i = 0; i < labels.length; i++) {
@@ -1010,13 +1011,10 @@ public class ArcTipViewController implements View.OnTouchListener {
                     showFloatImageView();
                 }
             };
-            View.OnLongClickListener longClickListener = null;
-            if (pos == 0 || pos == 1 || pos == 2 || pos == 3) {
-                longClickListener = v -> {
-                    handleMenuLongClick(pos);
-                    return true;
-                };
-            }
+            View.OnLongClickListener longClickListener = v -> {
+                handleMenuLongClick(pos);
+                return true;
+            };
             menu.addItem(item, clickListener, longClickListener);
         }
     }
@@ -1073,7 +1071,54 @@ public class ArcTipViewController implements View.OnTouchListener {
     }
 
     private void launchManualScreenshot() {
+        launchManualScreenshotWithMode(SmartScreenshotEngine.getPreferredMode());
+    }
+
+    private void launchManualScreenshotWithMode(final String mode) {
         UrlCountUtil.onEvent(UrlCountUtil.CLICK_TIPVIEW_SCREEN);
+        if (SmartScreenshotEngine.MODE_MEDIA_PROJECTION.equals(mode)) {
+            openLiveMediaProjectionCrop();
+            return;
+        }
+        ToastUtil.enterCaptureQuietWindow();
+        setTemporarilyHidden(true);
+        mainHandler.postDelayed(() -> SmartScreenshotEngine.captureAsync(mContext, mode,
+                new SmartScreenshotEngine.CaptureCallback() {
+                    @Override
+                    public void onSuccess(File imageFile, String engineLabel, boolean bypassedSecure) {
+                        setTemporarilyHidden(false);
+                        ToastUtil.exitCaptureQuietWindow();
+                        if (bypassedSecure) {
+                            ToastUtil.show("🛡️ 已自动破防防截屏：" + engineLabel);
+                        }
+                        try {
+                            Intent intent = new Intent(mContext, ScreenCaptureActivity.class);
+                            intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            intent.putExtra(ScreenCaptureActivity.EXTRA_PRECAPTURED_FILE, imageFile.getAbsolutePath());
+                            intent.putExtra(ScreenCaptureActivity.EXTRA_CAPTURE_ENGINE_LABEL, engineLabel);
+                            mContext.startActivity(intent);
+                        } catch (Throwable e) {
+                            ToastUtil.show("打开截屏裁剪界面失败: " + e.getMessage());
+                        }
+                    }
+
+                    @Override
+                    public void onNeedMediaProjection(String reason) {
+                        setTemporarilyHidden(false);
+                        ToastUtil.exitCaptureQuietWindow();
+                        openLiveMediaProjectionCrop();
+                    }
+
+                    @Override
+                    public void onFailure(String reason) {
+                        setTemporarilyHidden(false);
+                        ToastUtil.exitCaptureQuietWindow();
+                        ToastUtil.show(TextUtils.isEmpty(reason) ? "截屏失败" : reason);
+                    }
+                }), 220);
+    }
+
+    private void openLiveMediaProjectionCrop() {
         setTemporarilyHidden(true);
         mainHandler.postDelayed(() -> {
             setTemporarilyHidden(false);
@@ -1082,7 +1127,7 @@ public class ArcTipViewController implements View.OnTouchListener {
                 intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 mContext.startActivity(intent);
             } catch (Throwable e) {
-                ToastUtil.show("启动手动截屏失败: " + e.getMessage());
+                ToastUtil.show("启动系统截屏失败: " + e.getMessage());
             }
         }, 120);
     }
@@ -1094,17 +1139,21 @@ public class ArcTipViewController implements View.OnTouchListener {
                 showFloatImageView();
                 QuickVaultOverlayController.getInstance().show(BigBangMonitorService.getLastForegroundPackage());
                 break;
-            case 1: // 长按「滚动」-> 弹出采集模式选择器（手动滚 / 自动翻页 / 手动滚+OCR / Shizuku 强抓）
+            case 1: // 长按「滚动」-> 弹出采集模式选择器（含缓存探测入口）
                 showFloatImageView();
                 showScrollModePicker();
                 break;
-            case 2: // 长按「截屏」-> 探测当前前台应用最近下载/缓存的文件与图片并另存为指定文件夹
+            case 2: // 长按「截屏」-> 弹出截屏引擎选择器（智能自动 / Xposed破防 / Root底层 / 无障碍极速 / 系统投屏）
                 showFloatImageView();
-                openAppCacheSniffer();
+                showScreenshotModePicker();
                 break;
-            case 3: // 长按「OCR」-> 框选截屏（ScreenCaptureActivity）
+            case 3: // 长按「OCR」-> PP-OCRv6 视觉框选（全局识图）
                 showFloatImageView();
-                launchManualScreenshot();
+                triggerOcrBoxesCopy();
+                break;
+            case 4: // 长按「全局」-> 弹出扩展工具箱（缓存文件探测与另存为 / 视觉识图 / 截屏引擎 / 离线词典 / 翻译）
+                showFloatImageView();
+                showExtraToolsPicker();
                 break;
         }
     }
@@ -1446,6 +1495,10 @@ public class ArcTipViewController implements View.OnTouchListener {
                 dismissModePicker();
                 triggerOcrBoxesCopy();
             }));
+            panel.addView(makePickerOption("📦 探测当前应用缓存文件并另存为", "#00897B", () -> {
+                dismissModePicker();
+                openAppCacheSniffer();
+            }));
             panel.addView(makePickerOption("取消", "#455A64", this::dismissModePicker));
 
             int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
@@ -1482,6 +1535,171 @@ public class ArcTipViewController implements View.OnTouchListener {
                 }
             }
         });
+    }
+
+    /**
+     * Dark-glass Screenshot Engine Chooser when long-pressing "截屏" in the floating menu.
+     * Supports Auto (Normal -> Root -> Xposed FLAG_SECURE bypass) plus explicit manual mode selection.
+     */
+    private void showScreenshotModePicker() {
+        mainHandler.post(() -> {
+            dismissModePicker();
+            String curMode = SmartScreenshotEngine.getPreferredMode();
+            LinearLayout panel = new LinearLayout(mContext);
+            panel.setOrientation(LinearLayout.VERTICAL);
+            int p = ViewUtil.dp2px(12);
+            panel.setPadding(p, p, p, p);
+
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.parseColor("#F21C2430"));
+            bg.setCornerRadius(ViewUtil.dp2px(14));
+            bg.setStroke(ViewUtil.dp2px(1), Color.parseColor("#44FFFFFF"));
+            panel.setBackground(bg);
+
+            TextView title = new TextView(mContext);
+            title.setText("选择截屏方式（当前：" + SmartScreenshotEngine.getModeShortName(curMode) + " · 点选即刻截屏）");
+            title.setTextColor(Color.parseColor("#FFE082"));
+            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
+            title.setPadding(ViewUtil.dp2px(4), 0, ViewUtil.dp2px(4), ViewUtil.dp2px(8));
+            panel.addView(title);
+
+            panel.addView(makePickerOption(
+                    (SmartScreenshotEngine.MODE_AUTO.equals(curMode) ? "✓ " : "") + "🤖 智能自动（正常极速 / 黑屏自动破防）",
+                    "#00897B", () -> {
+                        dismissModePicker();
+                        SmartScreenshotEngine.setPreferredMode(SmartScreenshotEngine.MODE_AUTO);
+                        launchManualScreenshotWithMode(SmartScreenshotEngine.MODE_AUTO);
+                    }));
+            panel.addView(makePickerOption(
+                    (SmartScreenshotEngine.MODE_XPOSED.equals(curMode) ? "✓ " : "") + "🛡️ Xposed/Vector 破防直绘（专治禁止截图/黑屏）",
+                    "#8E24AA", () -> {
+                        dismissModePicker();
+                        SmartScreenshotEngine.setPreferredMode(SmartScreenshotEngine.MODE_XPOSED);
+                        launchManualScreenshotWithMode(SmartScreenshotEngine.MODE_XPOSED);
+                    }));
+            panel.addView(makePickerOption(
+                    (SmartScreenshotEngine.MODE_ROOT.equals(curMode) ? "✓ " : "") + "🔧 Root / Shizuku 底层截屏（screencap）",
+                    "#1E88E5", () -> {
+                        dismissModePicker();
+                        SmartScreenshotEngine.setPreferredMode(SmartScreenshotEngine.MODE_ROOT);
+                        launchManualScreenshotWithMode(SmartScreenshotEngine.MODE_ROOT);
+                    }));
+            panel.addView(makePickerOption(
+                    (SmartScreenshotEngine.MODE_NORMAL.equals(curMode) ? "✓ " : "") + "⚡ 普通无障碍极速截屏（免弹窗）",
+                    "#FB8C00", () -> {
+                        dismissModePicker();
+                        SmartScreenshotEngine.setPreferredMode(SmartScreenshotEngine.MODE_NORMAL);
+                        launchManualScreenshotWithMode(SmartScreenshotEngine.MODE_NORMAL);
+                    }));
+            panel.addView(makePickerOption(
+                    (SmartScreenshotEngine.MODE_MEDIA_PROJECTION.equals(curMode) ? "✓ " : "") + "✂️ 传统系统框选截屏（MediaProjection）",
+                    "#546E7A", () -> {
+                        dismissModePicker();
+                        SmartScreenshotEngine.setPreferredMode(SmartScreenshotEngine.MODE_MEDIA_PROJECTION);
+                        launchManualScreenshotWithMode(SmartScreenshotEngine.MODE_MEDIA_PROJECTION);
+                    }));
+            panel.addView(makePickerOption("取消", "#37474F", this::dismissModePicker));
+
+            attachOverlayPickerPanel(panel, "无法弹出截屏模式选择器");
+        });
+    }
+
+    /**
+     * Dark-glass Extra Toolbox when long-pressing "全局" in the floating menu.
+     * Hosts App Cache Sniffer ("缓存文件探测并另存为"), Visual OCR, Screenshot Engine, Offline Dict & Translate.
+     */
+    private void showExtraToolsPicker() {
+        mainHandler.post(() -> {
+            dismissModePicker();
+            LinearLayout panel = new LinearLayout(mContext);
+            panel.setOrientation(LinearLayout.VERTICAL);
+            int p = ViewUtil.dp2px(12);
+            panel.setPadding(p, p, p, p);
+
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.parseColor("#F21C2430"));
+            bg.setCornerRadius(ViewUtil.dp2px(14));
+            bg.setStroke(ViewUtil.dp2px(1), Color.parseColor("#44FFFFFF"));
+            panel.setBackground(bg);
+
+            TextView title = new TextView(mContext);
+            title.setText("万能分词 · 扩展功能箱");
+            title.setTextColor(Color.parseColor("#80CBC4"));
+            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            title.setPadding(ViewUtil.dp2px(4), 0, ViewUtil.dp2px(4), ViewUtil.dp2px(8));
+            panel.addView(title);
+
+            panel.addView(makePickerOption("📦 探测当前应用缓存文件并另存为", "#00897B", () -> {
+                dismissModePicker();
+                openAppCacheSniffer();
+            }));
+            panel.addView(makePickerOption("🛡️ 选择截屏方式（破防禁止截图 / 黑屏）", "#8E24AA", () -> {
+                dismissModePicker();
+                showScreenshotModePicker();
+            }));
+            panel.addView(makePickerOption("🔍 PP-OCRv6 视觉框选（全局识图）", "#F4511E", () -> {
+                dismissModePicker();
+                triggerOcrBoxesCopy();
+            }));
+            panel.addView(makePickerOption("📖 离线中英词典 / 字典 / 成语", "#1E88E5", () -> {
+                dismissModePicker();
+                openDirectDictOrTranslate(true);
+            }));
+            panel.addView(makePickerOption("🌐 智能多语种翻译（带英/美音标发音）", "#00ACC1", () -> {
+                dismissModePicker();
+                openDirectDictOrTranslate(false);
+            }));
+            panel.addView(makePickerOption("取消", "#455A64", this::dismissModePicker));
+
+            attachOverlayPickerPanel(panel, "无法弹出扩展功能箱");
+        });
+    }
+
+    private void openDirectDictOrTranslate(boolean dictMode) {
+        try {
+            Intent intent = new Intent(mContext, BigBangActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            intent.putExtra(dictMode ? BigBangActivity.EXTRA_OPEN_DICT_DIRECT : BigBangActivity.EXTRA_OPEN_TRANS_DIRECT, true);
+            mContext.startActivity(intent);
+        } catch (Throwable e) {
+            ToastUtil.show("打开工具失败: " + e.getMessage());
+        }
+    }
+
+    private void attachOverlayPickerPanel(LinearLayout panel, String failToast) {
+        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+        WindowManager pickerWm = BigBangMonitorService.getBestOverlayWindowManager(mContext);
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                BigBangMonitorService.getBestOverlayWindowType(),
+                flags,
+                PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.CENTER;
+
+        panel.setOnTouchListener((v, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_OUTSIDE) {
+                dismissModePicker();
+                return true;
+            }
+            return false;
+        });
+
+        try {
+            pickerWm.addView(panel, lp);
+            mModePickerView = panel;
+            mAttachedPickerWm = pickerWm;
+        } catch (Throwable e) {
+            try {
+                lp.type = NotificationHelper.getOverlayWindowType();
+                mWindowManager.addView(panel, lp);
+                mModePickerView = panel;
+                mAttachedPickerWm = mWindowManager;
+            } catch (Throwable e2) {
+                ToastUtil.show(failToast);
+            }
+        }
     }
 
     private TextView makePickerOption(String label, String colorHex, Runnable action) {

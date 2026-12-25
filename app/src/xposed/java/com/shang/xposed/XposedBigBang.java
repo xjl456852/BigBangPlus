@@ -96,6 +96,7 @@ public class XposedBigBang implements IXposedHookLoadPackage {
 
         if ("android".equals(pkg)) {
             hookSystemClipboardAccess(loadPackageParam);
+            hookSystemDisableFlagSecure(loadPackageParam);
             return;
         }
         if (PACKAGE_NAME.equals(pkg)
@@ -180,7 +181,7 @@ public class XposedBigBang implements IXposedHookLoadPackage {
     }
 
     private void hookAntiBlockProtection(final String pkg) {
-        // 1. Strip FLAG_SECURE so screenshot & offline OCR always work
+        // 1. Strip FLAG_SECURE across Window, SurfaceView & WindowManagerGlobal so screenshot & offline OCR always work
         try {
             findAndHookMethod(Window.class, "setFlags", int.class, int.class, new XC_MethodHook() {
                 @Override
@@ -202,6 +203,36 @@ public class XposedBigBang implements IXposedHookLoadPackage {
                     }
                 }
             });
+            findAndHookMethod(android.view.SurfaceView.class, "setSecure", boolean.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (Boolean.TRUE.equals(param.args[0])) {
+                        param.args[0] = false;
+                    }
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+
+        // 1a. Strip FLAG_SECURE inside WindowManagerGlobal.addView / updateViewLayout (catches Dialogs & custom floating windows!)
+        try {
+            Class<?> wmgCls = Class.forName("android.view.WindowManagerGlobal");
+            XC_MethodHook stripWmSecure = new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.args == null) return;
+                    for (Object arg : param.args) {
+                        if (arg instanceof WindowManager.LayoutParams) {
+                            WindowManager.LayoutParams lp = (WindowManager.LayoutParams) arg;
+                            if ((lp.flags & WindowManager.LayoutParams.FLAG_SECURE) != 0) {
+                                lp.flags &= ~WindowManager.LayoutParams.FLAG_SECURE;
+                            }
+                        }
+                    }
+                }
+            };
+            XposedBridge.hookAllMethods(wmgCls, "addView", stripWmSecure);
+            XposedBridge.hookAllMethods(wmgCls, "updateViewLayout", stripWmSecure);
         } catch (Throwable ignored) {
         }
 
@@ -214,6 +245,31 @@ public class XposedBigBang implements IXposedHookLoadPackage {
                         if (Boolean.TRUE.equals(param.args[0])) {
                             param.args[0] = false;
                         }
+                    }
+                });
+            }
+        } catch (Throwable ignored) {
+        }
+
+        // 1c. Neutralize Android 14-17 screenshot & screen-recording detection callbacks so apps cannot hide content or warn
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 34) {
+                XposedBridge.hookAllMethods(Activity.class, "registerScreenCaptureCallback", new XC_MethodReplacement() {
+                    @Override
+                    protected Object replaceHookedMethod(MethodHookParam param) {
+                        return null;
+                    }
+                });
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 35) {
+                Class<?> wmImpl = Class.forName("android.view.WindowManagerImpl");
+                XposedBridge.hookAllMethods(wmImpl, "addScreenRecordingCallback", new XC_MethodReplacement() {
+                    @Override
+                    protected Object replaceHookedMethod(MethodHookParam param) {
+                        return 0; // SCREEN_RECORDING_STATE_NOT_VISIBLE
                     }
                 });
             }
@@ -601,6 +657,47 @@ public class XposedBigBang implements IXposedHookLoadPackage {
             };
             XposedBridge.hookAllMethods(csClass, "clipboardAccessAllowed", allowHook);
             XposedBridge.hookAllMethods(csClass, "isClipboardAccessAllowed", allowHook);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Built-in DisableFlagSecure / Enable Screenshot system_server hook (Android 10-17 & ColorOS safe).
+     * When "System Framework (android)" is checked in Vector / LSPosed Manager, hooks only the
+     * canonical boolean isSecureLocked() getters in WindowState & WindowManagerService so FLAG_SECURE
+     * windows render cleanly in screenshots & offline OCR without black screens or bootloop risk.
+     */
+    private void hookSystemDisableFlagSecure(XC_LoadPackage.LoadPackageParam lpparam) {
+        try {
+            Class<?> wsClass = XposedHelpers.findClassIfExists(
+                    "com.android.server.wm.WindowState", lpparam.classLoader);
+            if (wsClass != null) {
+                XposedBridge.hookAllMethods(wsClass, "isSecureLocked", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.method instanceof java.lang.reflect.Method
+                                && ((java.lang.reflect.Method) param.method).getReturnType() == boolean.class) {
+                            param.setResult(false);
+                        }
+                    }
+                });
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Class<?> wmsClass = XposedHelpers.findClassIfExists(
+                    "com.android.server.wm.WindowManagerService", lpparam.classLoader);
+            if (wmsClass != null) {
+                XposedBridge.hookAllMethods(wmsClass, "isSecureLocked", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.method instanceof java.lang.reflect.Method
+                                && ((java.lang.reflect.Method) param.method).getReturnType() == boolean.class) {
+                            param.setResult(false);
+                        }
+                    }
+                });
+            }
         } catch (Throwable ignored) {
         }
     }
