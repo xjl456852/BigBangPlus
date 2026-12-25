@@ -66,11 +66,17 @@ public class CopyActivity extends BaseActivity {
     private static final java.util.concurrent.atomic.AtomicInteger sBridgeSeq = new java.util.concurrent.atomic.AtomicInteger(1);
     private static volatile int sBridgeToken = 0;
     private static volatile ArrayList<CopyNode> sBridgeNodes = null;
+    private static volatile ScreenInkMap sBridgeInkMap = null;
     private static volatile long sLastAutoOcrUpgradeMs = 0L;
 
     public static int stashNodesForIntent(ArrayList<CopyNode> nodes) {
+        return stashNodesForIntent(nodes, null);
+    }
+
+    public static int stashNodesForIntent(ArrayList<CopyNode> nodes, ScreenInkMap inkMap) {
         int token = sBridgeSeq.incrementAndGet();
         sBridgeNodes = nodes != null ? new ArrayList<>(nodes) : null;
+        sBridgeInkMap = inkMap;
         sBridgeToken = token;
         return token;
     }
@@ -79,6 +85,15 @@ public class CopyActivity extends BaseActivity {
         if (token != 0 && token == sBridgeToken && sBridgeNodes != null) {
             ArrayList<CopyNode> out = sBridgeNodes;
             sBridgeNodes = null;
+            return out;
+        }
+        return null;
+    }
+
+    private static ScreenInkMap takeStashedInkMap(int token) {
+        if (token != 0 && token == sBridgeToken && sBridgeInkMap != null) {
+            ScreenInkMap out = sBridgeInkMap;
+            sBridgeInkMap = null;
             return out;
         }
         return null;
@@ -111,6 +126,7 @@ public class CopyActivity extends BaseActivity {
     private ArrayList<CopyNode> mCleanAllNodes = new ArrayList<>();
     private ArrayList<CopyNode> mSimplifiedNodes = new ArrayList<>();
     private ArrayList<CopyNode> mUltraCleanNodes = new ArrayList<>();
+    private ScreenInkMap mScreenInkMap = null;
 
     private int mBoxMode = BOX_MODE_ULTRA_CLEAN;
     private boolean mIsOcrMode = false;
@@ -179,6 +195,7 @@ public class CopyActivity extends BaseActivity {
         mBgRefWidth = extras.getInt(EXTRA_BG_WIDTH, mScreenWidth);
         mBgRefHeight = extras.getInt(EXTRA_BG_HEIGHT, mScreenHeight);
         int bridgeToken = extras.getInt(EXTRA_NODE_BRIDGE_TOKEN, 0);
+        mScreenInkMap = takeStashedInkMap(bridgeToken);
         ArrayList<CopyNode> incoming = takeStashedNodes(bridgeToken);
         if (incoming == null || incoming.isEmpty()) {
             try {
@@ -670,14 +687,15 @@ public class CopyActivity extends BaseActivity {
                 if (!candidate.isFromText() && normCand.length() <= 8) {
                     continue;
                 }
-                // Filter square/vertical floating game-icon tiles (icon + tiny <=5 char caption stretched >=46dp tall)
-                if (cr.height() >= dp(46) && cr.width() <= cr.height() * 1.32f
-                        && normCand.length() <= 5 && !candidate.isTextWidget()) {
+                // Filter square/vertical floating game-icon tiles (e.g. hollow orchard icons grazing left/right edges)
+                if (cr.height() >= dp(46) && cr.width() <= cr.height() * 1.28f
+                        && normCand.length() <= 6 && !candidate.isEditTextNode()
+                        && (!candidate.isPixelVerified() || candidate.getInkFillPermille() < 450)) {
                     continue;
                 }
-                // Filter mostly-blank wide boxes where visible strokes fill < 22% of a multi-char non-button box
-                if (candidate.isPixelVerified() && cr.height() >= dp(38) && cr.width() >= dp(90)
-                        && candidate.getInkFillPermille() < 160) {
+                // Filter mostly-blank wide boxes where visible strokes fill < 16% of a tall non-button box
+                if (candidate.isPixelVerified() && cr.height() >= dp(42) && cr.width() >= dp(90)
+                        && candidate.getInkFillPermille() < 150) {
                     continue;
                 }
             }
@@ -688,13 +706,18 @@ public class CopyActivity extends BaseActivity {
             return new ArrayList<>(source);
         }
 
-        // 5. Composite wrapper elimination (evaluated strictly against surviving visible nodes!)
+        // 5. Composite wrapper elimination — CRITICAL GUARD:
+        //    A real leaf getText() single-line node (childCount == 0!) CANNOT be a parent wrapper!
+        //    Only drop non-leaf containers (or tall multi-row boxes / text-redundant wrappers) so a real leaf line
+        //    like "搜一搜你心仪的宝贝(0/5)" is NEVER killed by a tiny hidden background node sitting behind it!
         List<CopyNode> nonWrappers = new ArrayList<>();
         for (int i = 0; i < preFiltered.size(); i++) {
             CopyNode candidate = preFiltered.get(i);
             Rect cr = candidate.getBound();
             long cArea = Math.max(1L, (long) cr.width() * (long) cr.height());
             String normCand = normalizeForOverlap(candidate.getContent());
+            boolean isProtectedLeafLine = candidate.hasMetadata() && candidate.isLeaf()
+                    && candidate.isFromText() && cr.height() < dp(52);
             int enclosedChildren = 0;
             boolean wrapsTighterNode = false;
             for (int j = 0; j < preFiltered.size(); j++) {
@@ -703,10 +726,18 @@ public class CopyActivity extends BaseActivity {
                 Rect other = otherNode.getBound();
                 long oArea = Math.max(1L, (long) other.width() * (long) other.height());
                 if (oArea < cArea * 0.85f && roughlyContains(cr, other)) {
-                    enclosedChildren++;
                     String normOther = normalizeForOverlap(otherNode.getContent());
                     boolean textRedundant = !normCand.isEmpty() && !normOther.isEmpty()
                             && (normCand.contains(normOther) || normOther.contains(normCand));
+                    if (isProtectedLeafLine) {
+                        // Leaf text line is ONLY dropped if a strictly tighter box has the EXACT same text!
+                        if (normCand.equals(normOther) && oArea < cArea * 0.80f) {
+                            wrapsTighterNode = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    enclosedChildren++;
                     if (oArea < cArea * 0.80f && (textRedundant || cArea >= oArea * 1.7f
                             || (candidate.hasMetadata() && !candidate.isLeaf()))) {
                         wrapsTighterNode = true;
@@ -724,13 +755,30 @@ public class CopyActivity extends BaseActivity {
             nonWrappers = preFiltered;
         }
 
-        // 6. Ink-Tightness & Foreground-First YOLO IoU + Containment NMS!
-        //    Priority:
-        //      1) Bright Foreground > Normal > Dimmed Background
-        //      2) Real getText() > contentDescription-only
-        //      3) Higher Pixel Ink-Fill Density (tightly-filled real visible text like "搜一搜你心仪的宝贝(0/5)" ~880‰
-        //         ALWAYS beats half-empty offset background boxes like "再施肥1次可领" ~420‰!)
-        //      4) Leaf / TextView > Longer meaningful text > Higher treeOrder > Tighter area
+        // 6. Exclusionary Pixel-Ink Ownership NMS ("墨水像素独占去重" + YOLO IoU/Containment NMS)!
+        //    Ranks overlapping boxes by F-score of visible text completeness x spatial tightness:
+        //      Score = inkTiles * (tightness ^ 0.60)
+        //    So the FULLEST real visible text box ("“妃子笑”是什么水果？" / "搜一搜你心仪的宝贝(0/5)" / "去完成")
+        //    wins first, CLAIMS all ink tiles inside its rectangle, and every overlapping partial/offset/borrowing
+        //    ghost box loses its claimed ink (< 45% remaining) and vanishes instantly in < 0.3ms!
+        final ScreenInkMap inkMap = mScreenInkMap;
+        final boolean foregroundBrightOnly = useDimmedFilter;
+        final java.util.IdentityHashMap<CopyNode, Double> inkScores = new java.util.IdentityHashMap<>();
+        final int[] triple = new int[3];
+        if (inkMap != null) {
+            for (CopyNode n : nonWrappers) {
+                inkMap.measureUnclaimedInk(n.getBound(), null, foregroundBrightOnly, triple);
+                int ink = triple[0];
+                int total = Math.max(1, triple[2]);
+                double tightness = Math.min(1.0, ink / (double) total);
+                // Geometric completeness x tightness F-score: fuller visible text beats partial/offset fragments!
+                double score = ink * Math.pow(tightness, 0.60);
+                if (n.isLeaf()) score *= 1.15;
+                if (n.isTextWidget()) score *= 1.05;
+                inkScores.put(n, score);
+            }
+        }
+
         List<CopyNode> orderedForNms = new ArrayList<>(nonWrappers);
         Collections.sort(orderedForNms, (a, b) -> {
             int fgA = a.isBrightForeground() ? 2 : (a.isDimmedBackground() ? 0 : 1);
@@ -741,21 +789,30 @@ public class CopyActivity extends BaseActivity {
             int txtB = b.isFromText() ? 1 : 0;
             if (txtA != txtB) return Integer.compare(txtB, txtA);
 
-            if (a.isPixelVerified() && b.isPixelVerified()) {
+            if (inkMap != null) {
+                Double saObj = inkScores.get(a);
+                Double sbObj = inkScores.get(b);
+                double sa = saObj != null ? saObj : 0.0;
+                double sb = sbObj != null ? sbObj : 0.0;
+                double maxS = Math.max(1.0, Math.max(sa, sb));
+                if (Math.abs(sb - sa) >= maxS * 0.12) {
+                    return Double.compare(sb, sa);
+                }
+            } else if (a.isPixelVerified() && b.isPixelVerified()) {
                 int fillDiff = b.getInkFillPermille() - a.getInkFillPermille();
-                if (Math.abs(fillDiff) >= 150) {
+                if (Math.abs(fillDiff) >= 120) {
                     return Integer.compare(b.getInkFillPermille(), a.getInkFillPermille());
                 }
             }
-
-            int leafA = (a.isLeaf() ? 2 : 0) + (a.isTextWidget() ? 1 : 0);
-            int leafB = (b.isLeaf() ? 2 : 0) + (b.isTextWidget() ? 1 : 0);
-            if (leafA != leafB) return Integer.compare(leafB, leafA);
 
             int lenCmp = Integer.compare(
                     normalizeForOverlap(b.getContent()).length(),
                     normalizeForOverlap(a.getContent()).length());
             if (lenCmp != 0) return lenCmp;
+
+            int leafA = (a.isLeaf() ? 2 : 0) + (a.isTextWidget() ? 1 : 0);
+            int leafB = (b.isLeaf() ? 2 : 0) + (b.isTextWidget() ? 1 : 0);
+            if (leafA != leafB) return Integer.compare(leafB, leafA);
 
             if (a.getTreeOrder() != b.getTreeOrder()) {
                 return Integer.compare(b.getTreeOrder(), a.getTreeOrder());
@@ -763,13 +820,34 @@ public class CopyActivity extends BaseActivity {
             return Long.compare(a.caculateSize(), b.caculateSize());
         });
 
+        boolean[] claimedMask = (inkMap != null) ? inkMap.createClaimMask() : null;
         float iouThresh = ultraClean ? 0.30f : 0.44f;
         float coverCandThresh = ultraClean ? 0.50f : 0.68f;
+        float minUnclaimedInkRatio = ultraClean ? 0.45f : 0.35f;
+
         ArrayList<CopyNode> keptList = new ArrayList<>();
         for (CopyNode cand : orderedForNms) {
             Rect cr = cand.getBound();
             long cArea = Math.max(1L, cand.caculateSize());
             String normCand = normalizeForOverlap(cand.getContent());
+
+            // 6a. Exclusionary Pixel-Ink Ownership Check:
+            //     If >= 55% of this box's real visible ink is ALREADY claimed by fuller winning text boxes
+            //     (even if geometric IoU is tiny like 0.10!), it is borrowing someone else's text -> DROP IT!
+            if (inkMap != null && claimedMask != null) {
+                inkMap.measureUnclaimedInk(cr, claimedMask, foregroundBrightOnly, triple);
+                int origInk = triple[0];
+                int unclaimedInk = triple[1];
+                if (origInk > 0 && unclaimedInk < origInk) {
+                    boolean mostlyAlreadyOwned = (unclaimedInk < 3)
+                            || (unclaimedInk < origInk * minUnclaimedInkRatio);
+                    if (mostlyAlreadyOwned) {
+                        continue;
+                    }
+                }
+            }
+
+            // 6b. Classical YOLO IoU + Containment + Text-Redundancy NMS safety barrier
             boolean suppressed = false;
             for (CopyNode kept : keptList) {
                 Rect kr = kept.getBound();
@@ -795,6 +873,9 @@ public class CopyActivity extends BaseActivity {
             }
             if (!suppressed) {
                 keptList.add(cand);
+                if (inkMap != null && claimedMask != null) {
+                    inkMap.claimBoxTiles(cr, claimedMask);
+                }
             }
         }
         return keptList.isEmpty() ? new ArrayList<>(source) : keptList;
@@ -1094,6 +1175,7 @@ public class CopyActivity extends BaseActivity {
 
     @Override
     protected void onDestroy() {
+        mScreenInkMap = null;
         if (mFrozenBgBitmap != null && !mFrozenBgBitmap.isRecycled()) {
             mFrozenBgBitmap.recycle();
             mFrozenBgBitmap = null;

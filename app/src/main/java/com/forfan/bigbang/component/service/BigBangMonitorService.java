@@ -47,6 +47,7 @@ import com.forfan.bigbang.component.activity.setting.SettingActivity;
 import com.forfan.bigbang.component.activity.whitelist.SelectionDbHelper;
 import com.forfan.bigbang.copy.CopyActivity;
 import com.forfan.bigbang.copy.CopyNode;
+import com.forfan.bigbang.copy.ScreenInkMap;
 import com.forfan.bigbang.ocr.OfflineOcrEngine;
 import com.forfan.bigbang.shizuku.PrivilegedClipboardMonitor;
 import com.forfan.bigbang.shizuku.ShizukuBridge;
@@ -3707,7 +3708,7 @@ public class BigBangMonitorService extends AccessibilityService {
         final AtomicBoolean launched = new AtomicBoolean(false);
         final Runnable timeoutLaunch = () -> {
             if (launched.compareAndSet(false, true)) {
-                launchCopyActivity(nodes, sourcePackage, false, null, 0, 0);
+                launchCopyActivity(nodes, sourcePackage, false, null, 0, 0, null);
             }
         };
         handler.postDelayed(timeoutLaunch, 180L);
@@ -3716,6 +3717,7 @@ public class BigBangMonitorService extends AccessibilityService {
                 @Override
                 public void onSuccess(@NonNull ScreenshotResult screenshot) {
                     Bitmap softBitmap = null;
+                    ScreenInkMap inkMap = null;
                     try {
                         HardwareBuffer buffer = screenshot.getHardwareBuffer();
                         ColorSpace colorSpace = screenshot.getColorSpace();
@@ -3726,7 +3728,10 @@ public class BigBangMonitorService extends AccessibilityService {
                         }
                         buffer.close();
                         if (softBitmap != null && !launched.get()) {
-                            annotateNodesWithPixelTruth(nodes, softBitmap);
+                            inkMap = ScreenInkMap.fromBitmap(softBitmap);
+                            if (inkMap != null) {
+                                annotateNodesWithInkMap(nodes, inkMap);
+                            }
                         }
                     } catch (Throwable ignored) {
                     } finally {
@@ -3734,8 +3739,9 @@ public class BigBangMonitorService extends AccessibilityService {
                             softBitmap.recycle();
                         }
                         handler.removeCallbacks(timeoutLaunch);
+                        final ScreenInkMap finalInkMap = inkMap;
                         if (launched.compareAndSet(false, true)) {
-                            launchCopyActivity(nodes, sourcePackage, false, null, 0, 0);
+                            launchCopyActivity(nodes, sourcePackage, false, null, 0, 0, finalInkMap);
                         }
                     }
                 }
@@ -3744,199 +3750,44 @@ public class BigBangMonitorService extends AccessibilityService {
                 public void onFailure(int errorCode) {
                     handler.removeCallbacks(timeoutLaunch);
                     if (launched.compareAndSet(false, true)) {
-                        launchCopyActivity(nodes, sourcePackage, false, null, 0, 0);
+                        launchCopyActivity(nodes, sourcePackage, false, null, 0, 0, null);
                     }
                 }
             });
         } catch (Throwable ignored) {
             handler.removeCallbacks(timeoutLaunch);
             if (launched.compareAndSet(false, true)) {
-                launchCopyActivity(nodes, sourcePackage, false, null, 0, 0);
+                launchCopyActivity(nodes, sourcePackage, false, null, 0, 0, null);
             }
         }
     }
 
-    private void annotateNodesWithPixelTruth(ArrayList<CopyNode> nodes, Bitmap bmp) {
-        if (nodes == null || nodes.isEmpty() || bmp == null || bmp.isRecycled()) return;
-        int bw = bmp.getWidth();
-        int bh = bmp.getHeight();
-        if (bw < 64 || bh < 64) return;
-
-        // Guard against FLAG_SECURE all-black screenshots: sample 9 grid points across the screen
-        boolean anyNonBlack = false;
-        for (int gy = 1; gy <= 3 && !anyNonBlack; gy++) {
-            int py = (bh * gy) / 4;
-            for (int gx = 1; gx <= 3; gx++) {
-                int px = (bw * gx) / 4;
-                int p = bmp.getPixel(px, py);
-                if (((p >> 16) & 0xFF) > 6 || ((p >> 8) & 0xFF) > 6 || (p & 0xFF) > 6) {
-                    anyNonBlack = true;
-                    break;
-                }
-            }
-        }
-        if (!anyNonBlack) return;
-
-        int[] rowBuf = new int[bw];
-        int[] prevLineLum = new int[96];
-        int[] cellMin = new int[32];
-        int[] cellMax = new int[32];
-        int[] cellEdges = new int[32];
-
+    private void annotateNodesWithInkMap(ArrayList<CopyNode> nodes, ScreenInkMap inkMap) {
+        if (nodes == null || nodes.isEmpty() || inkMap == null) return;
         for (int idx = 0; idx < nodes.size(); idx++) {
             CopyNode node = nodes.get(idx);
             if (node == null || node.getBound() == null) continue;
-            Rect r = node.getBound();
-            int rawX0 = Math.max(0, Math.min(bw - 1, r.left));
-            int rawY0 = Math.max(0, Math.min(bh - 1, r.top));
-            int rawX1 = Math.max(rawX0 + 1, Math.min(bw, r.right));
-            int rawY1 = Math.max(rawY0 + 1, Math.min(bh, r.bottom));
-            int w = rawX1 - rawX0;
-            int h = rawY1 - rawY0;
-            if (w < 6 || h < 6) continue;
-
-            // Inset slightly so adjacent card divider hairlines on outer borders never spoof text strokes
-            int padX = Math.min(8, Math.max(1, w / 14));
-            int padY = Math.min(6, Math.max(1, h / 10));
-            int x0 = (w > padX * 2 + 4) ? (rawX0 + padX) : rawX0;
-            int x1 = (w > padX * 2 + 4) ? (rawX1 - padX) : rawX1;
-            int y0 = (h > padY * 2 + 4) ? (rawY0 + padY) : rawY0;
-            int y1 = (h > padY * 2 + 4) ? (rawY1 - padY) : rawY1;
-            int spanX = x1 - x0;
-            int spanY = y1 - y0;
-            if (spanX < 4 || spanY < 4) continue;
-
-            // 8x4 (or 8x2 for ultra-thin lines) 2D sub-grid stroke-density & spatial alignment audit (< 0.025ms/box!)
-            final int gridCols = 8;
-            final int gridRows = (spanY >= 16) ? 4 : 2;
-            final int totalCells = gridCols * gridRows;
-            for (int c = 0; c < totalCells; c++) {
-                cellMin[c] = 255;
-                cellMax[c] = 0;
-                cellEdges[c] = 0;
-            }
-
-            int scanLines = gridRows * 2; // 2 scanlines per grid row (8 scanlines total)
-            int cols = Math.min(64, Math.max(16, spanX));
-            int stepX = Math.max(1, spanX / cols);
-            int globalMinLum = 255;
-            int globalMaxLum = 0;
-            int globalEdges = 0;
-            boolean hasPrevLine = false;
-
-            for (int sy = 0; sy < scanLines; sy++) {
-                int gy = sy / 2;
-                int py = Math.min(bh - 1, y0 + ((sy * 2 + 1) * spanY) / (scanLines * 2));
-                bmp.getPixels(rowBuf, 0, spanX, x0, py, spanX, 1);
-                int prevLum = -1;
-                int sampleCol = 0;
-                for (int dx = 0; dx < spanX && sampleCol < prevLineLum.length; dx += stepX) {
-                    int gx = Math.min(gridCols - 1, (dx * gridCols) / spanX);
-                    int cellIdx = gy * gridCols + gx;
-                    int px = rowBuf[dx];
-                    int lum = (((px >> 16) & 0xFF) * 30 + ((px >> 8) & 0xFF) * 59 + (px & 0xFF) * 11) / 100;
-                    if (lum < globalMinLum) globalMinLum = lum;
-                    if (lum > globalMaxLum) globalMaxLum = lum;
-                    if (lum < cellMin[cellIdx]) cellMin[cellIdx] = lum;
-                    if (lum > cellMax[cellIdx]) cellMax[cellIdx] = lum;
-
-                    if (prevLum >= 0 && Math.abs(lum - prevLum) >= 20) {
-                        globalEdges++;
-                        cellEdges[cellIdx]++;
-                    }
-                    if (hasPrevLine && Math.abs(lum - prevLineLum[sampleCol]) >= 20) {
-                        globalEdges++;
-                        if ((sy & 1) == 1) {
-                            cellEdges[cellIdx]++;
-                        }
-                    }
-                    prevLineLum[sampleCol] = lum;
-                    prevLum = lum;
-                    sampleCol++;
-                }
-                hasPrevLine = true;
-            }
-
-            int activeCells = 0;
-            int midRowActiveCells = 0;
-            int centerMidInk = 0;
-            int leftMidInk = 0;
-            int innerLeftSevenColsInk = 0; // gx in [0..6] (excludes far-right border sliver gx==7)
-            int innerRightSevenColsInk = 0; // gx in [1..7] (excludes far-left icon sliver gx==0)
-            int brightCells = 0;
-            int darkDimCells = 0;
-
-            for (int gy = 0; gy < gridRows; gy++) {
-                boolean isMidRow = (gridRows == 2) || (gy == 1 || gy == 2);
-                for (int gx = 0; gx < gridCols; gx++) {
-                    int ci = gy * gridCols + gx;
-                    int cContrast = (cellMax[ci] >= cellMin[ci]) ? (cellMax[ci] - cellMin[ci]) : 0;
-                    if (cellMax[ci] >= 135) {
-                        brightCells++;
-                    } else if (cellMax[ci] < 112) {
-                        darkDimCells++;
-                    }
-                    boolean cellHasInk = (cContrast >= 22 && cellEdges[ci] >= 2)
-                            || (cContrast >= 36 && cellEdges[ci] >= 1);
-                    if (cellHasInk) {
-                        activeCells++;
-                        if (isMidRow) {
-                            midRowActiveCells++;
-                            if (gx == 3 || gx == 4) centerMidInk++;
-                            if (gx <= 2) leftMidInk++;
-                        }
-                        if (gx <= 6) innerLeftSevenColsInk++;
-                        if (gx >= 1) innerRightSevenColsInk++;
-                    }
-                }
-            }
-
-            int inkFillPermille = (activeCells * 1000) / totalCells;
-            int brightPermille = (brightCells * 1000) / totalCells;
-            int darkDimPermille = (darkDimCells * 1000) / totalCells;
-            int globalContrast = globalMaxLum - globalMinLum;
-            boolean isEditText = node.isEditTextNode();
-
-            // Geometric + Visual Ghost Detection ("无字空框" & "只含边缘少量文字其余全空白的幽灵框"):
-            boolean isGhost = false;
-            if (globalContrast < 22 || globalEdges < 3 || activeCells == 0) {
-                // G1: Completely flat solid background
-                isGhost = true;
-            } else if (!isEditText && gridRows == 4 && h >= 40 && midRowActiveCells == 0) {
-                // G2: Middle 50% vertical band (25%..75%) is 100% blank -> only grazed top/bottom neighbor!
-                isGhost = true;
-            } else if (w >= 48 && innerLeftSevenColsInk == 0) {
-                // G3a: 100% of ink is stuck in the far-right 12.5% border sliver (grazing modal right frame)
-                isGhost = true;
-            } else if (!isEditText && w >= 48 && h >= 72 && innerRightSevenColsInk == 0) {
-                // G3b: Tall box where 100% of ink is stuck in the far-left 12.5% sliver (grazing left icon)
-                isGhost = true;
-            } else if (!isEditText && h >= 80 && w >= 80 && inkFillPermille < 240
-                    && centerMidInk == 0 && leftMidInk == 0) {
-                // G4a: 2D box > 76% blank whose ink is neither centered nor left-aligned (corner-grazing ghost!)
-                isGhost = true;
-            } else if (!isEditText && h >= 135 && w >= 135 && inkFillPermille < 230) {
-                // G4b: Large 2D card > 77% blank space (e.g. giant hidden product cards grazing 1 corner of a button)
-                isGhost = true;
-            }
-
+            ScreenInkMap.NodeInkMetrics m = inkMap.analyzeNode(node.getBound(), node.isEditTextNode());
             int extraFlags = CopyNode.FLAG_PIXEL_VERIFIED;
-            if (isGhost) {
+            if (m.isBlankGhost) {
                 extraFlags |= CopyNode.FLAG_BLANK_GHOST;
-            } else if ((globalMaxLum < 110 && globalContrast < 55)
-                    || (brightPermille < 260 && darkDimPermille >= 550)) {
-                // Behind darkened modal scrim (even if 1 corner touches a bright foreground sticker!)
+            } else if (m.isDimmedBg) {
                 extraFlags |= CopyNode.FLAG_DIMMED_BG;
-            } else if (brightPermille >= 250 && globalContrast >= 26 && activeCells >= 2) {
+            } else if (m.isBrightFg) {
                 extraFlags |= CopyNode.FLAG_BRIGHT_FG;
             }
-            nodes.set(idx, new CopyNode(r, node.getContent(), node.getFlags() | extraFlags,
-                    node.getTreeOrder(), inkFillPermille));
+            nodes.set(idx, new CopyNode(node.getBound(), node.getContent(),
+                    node.getFlags() | extraFlags, node.getTreeOrder(), m.inkFillPermille));
         }
     }
 
     private void launchCopyActivity(ArrayList<CopyNode> nodes, String sourcePackage, boolean isOcrMode,
                                     String bgImagePath, int bgWidth, int bgHeight) {
+        launchCopyActivity(nodes, sourcePackage, isOcrMode, bgImagePath, bgWidth, bgHeight, null);
+    }
+
+    private void launchCopyActivity(ArrayList<CopyNode> nodes, String sourcePackage, boolean isOcrMode,
+                                    String bgImagePath, int bgWidth, int bgHeight, ScreenInkMap inkMap) {
         if (nodes == null || nodes.isEmpty()) {
             ToastUtil.show("当前屏幕未识别到可选文字");
             return;
@@ -3945,8 +3796,8 @@ public class BigBangMonitorService extends AccessibilityService {
             try {
                 Intent intent = new Intent(BigBangMonitorService.this, CopyActivity.class);
                 intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                // In-process node bridge prevents Android 1MB Binder TransactionTooLargeException on huge screens!
-                int token = CopyActivity.stashNodesForIntent(nodes);
+                // In-process node + inkMap bridge prevents Android 1MB Binder TransactionTooLargeException!
+                int token = CopyActivity.stashNodesForIntent(nodes, inkMap);
                 intent.putExtra(CopyActivity.EXTRA_NODE_BRIDGE_TOKEN, token);
                 intent.putExtra("source_package", sourcePackage == null ? "" : sourcePackage);
                 intent.putExtra(CopyActivity.EXTRA_IS_OCR_MODE, isOcrMode);
