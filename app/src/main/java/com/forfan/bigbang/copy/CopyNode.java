@@ -15,6 +15,7 @@ public class CopyNode implements Parcelable {
     public static final int FLAG_BLANK_GHOST = 1 << 6;
     public static final int FLAG_DIMMED_BG = 1 << 7;
     public static final int FLAG_BRIGHT_FG = 1 << 8;
+    public static final int FLAG_IS_EDIT_TEXT = 1 << 9;
 
     public static final Creator<CopyNode> CREATOR = new Creator<CopyNode>() {
         @Override
@@ -32,16 +33,22 @@ public class CopyNode implements Parcelable {
     private final String content;
     private final int flags;
     private final int treeOrder;
+    private final int inkFillPermille;
 
     public CopyNode(Rect bound, String content) {
-        this(bound, content, 0, 0);
+        this(bound, content, 0, 0, 0);
     }
 
     public CopyNode(Rect bound, String content, int flags, int treeOrder) {
+        this(bound, content, flags, treeOrder, 0);
+    }
+
+    public CopyNode(Rect bound, String content, int flags, int treeOrder, int inkFillPermille) {
         this.bound = bound;
         this.content = content;
         this.flags = flags;
         this.treeOrder = treeOrder;
+        this.inkFillPermille = inkFillPermille;
     }
 
     public CopyNode(Parcel in) {
@@ -49,6 +56,7 @@ public class CopyNode implements Parcelable {
         this.content = in.readString();
         this.flags = in.dataAvail() >= 4 ? in.readInt() : 0;
         this.treeOrder = in.dataAvail() >= 4 ? in.readInt() : 0;
+        this.inkFillPermille = in.dataAvail() >= 4 ? in.readInt() : 0;
     }
 
     public long caculateSize() {
@@ -69,6 +77,10 @@ public class CopyNode implements Parcelable {
 
     public int getTreeOrder() {
         return this.treeOrder;
+    }
+
+    public int getInkFillPermille() {
+        return this.inkFillPermille;
     }
 
     public boolean hasMetadata() {
@@ -107,6 +119,10 @@ public class CopyNode implements Parcelable {
         return (this.flags & FLAG_BRIGHT_FG) != 0;
     }
 
+    public boolean isEditTextNode() {
+        return (this.flags & FLAG_IS_EDIT_TEXT) != 0;
+    }
+
     @Override
     public int describeContents() {
         return 0;
@@ -121,6 +137,7 @@ public class CopyNode implements Parcelable {
         out.writeString(this.content);
         out.writeInt(this.flags);
         out.writeInt(this.treeOrder);
+        out.writeInt(this.inkFillPermille);
     }
 
     @Override

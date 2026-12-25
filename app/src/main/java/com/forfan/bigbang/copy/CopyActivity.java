@@ -656,7 +656,7 @@ public class CopyActivity extends BaseActivity {
             if (source.size() > 3 && cArea > screenArea * (ultraClean ? 0.045f : 0.08f) && normCand.length() < 18) {
                 continue;
             }
-            // 4. Metadata-driven decorative icon / non-leaf wrapper pruning in 极简框
+            // 4. Metadata & geometry-driven decorative icon / non-leaf wrapper pruning in 极简框
             if (ultraClean && preferRealText && candidate.hasMetadata()) {
                 if (candidate.isImageNode() && !candidate.isFromText()) {
                     continue;
@@ -668,6 +668,16 @@ public class CopyActivity extends BaseActivity {
                     continue;
                 }
                 if (!candidate.isFromText() && normCand.length() <= 8) {
+                    continue;
+                }
+                // Filter square/vertical floating game-icon tiles (icon + tiny <=5 char caption stretched >=46dp tall)
+                if (cr.height() >= dp(46) && cr.width() <= cr.height() * 1.32f
+                        && normCand.length() <= 5 && !candidate.isTextWidget()) {
+                    continue;
+                }
+                // Filter mostly-blank wide boxes where visible strokes fill < 22% of a multi-char non-button box
+                if (candidate.isPixelVerified() && cr.height() >= dp(38) && cr.width() >= dp(90)
+                        && candidate.getInkFillPermille() < 160) {
                     continue;
                 }
             }
@@ -714,26 +724,42 @@ public class CopyActivity extends BaseActivity {
             nonWrappers = preFiltered;
         }
 
-        // 6. Foreground-First YOLO IoU + Containment NMS!
-        //    Priority: Bright Foreground > Real Leaf Text > Higher treeOrder (painted ON TOP!) > Richer/Tighter box
+        // 6. Ink-Tightness & Foreground-First YOLO IoU + Containment NMS!
+        //    Priority:
+        //      1) Bright Foreground > Normal > Dimmed Background
+        //      2) Real getText() > contentDescription-only
+        //      3) Higher Pixel Ink-Fill Density (tightly-filled real visible text like "搜一搜你心仪的宝贝(0/5)" ~880‰
+        //         ALWAYS beats half-empty offset background boxes like "再施肥1次可领" ~420‰!)
+        //      4) Leaf / TextView > Longer meaningful text > Higher treeOrder > Tighter area
         List<CopyNode> orderedForNms = new ArrayList<>(nonWrappers);
         Collections.sort(orderedForNms, (a, b) -> {
             int fgA = a.isBrightForeground() ? 2 : (a.isDimmedBackground() ? 0 : 1);
             int fgB = b.isBrightForeground() ? 2 : (b.isDimmedBackground() ? 0 : 1);
             if (fgA != fgB) return Integer.compare(fgB, fgA);
 
-            int metaA = (a.isFromText() ? 4 : 0) + (a.isLeaf() ? 2 : 0) + (a.isTextWidget() ? 1 : 0);
-            int metaB = (b.isFromText() ? 4 : 0) + (b.isLeaf() ? 2 : 0) + (b.isTextWidget() ? 1 : 0);
-            if (metaA != metaB) return Integer.compare(metaB, metaA);
+            int txtA = a.isFromText() ? 1 : 0;
+            int txtB = b.isFromText() ? 1 : 0;
+            if (txtA != txtB) return Integer.compare(txtB, txtA);
 
-            // CRITICAL: Higher DFS treeOrder (foreground modal popup) ALWAYS wins over older background nodes!
-            if (a.getTreeOrder() != b.getTreeOrder()) {
-                return Integer.compare(b.getTreeOrder(), a.getTreeOrder());
+            if (a.isPixelVerified() && b.isPixelVerified()) {
+                int fillDiff = b.getInkFillPermille() - a.getInkFillPermille();
+                if (Math.abs(fillDiff) >= 150) {
+                    return Integer.compare(b.getInkFillPermille(), a.getInkFillPermille());
+                }
             }
+
+            int leafA = (a.isLeaf() ? 2 : 0) + (a.isTextWidget() ? 1 : 0);
+            int leafB = (b.isLeaf() ? 2 : 0) + (b.isTextWidget() ? 1 : 0);
+            if (leafA != leafB) return Integer.compare(leafB, leafA);
+
             int lenCmp = Integer.compare(
                     normalizeForOverlap(b.getContent()).length(),
                     normalizeForOverlap(a.getContent()).length());
             if (lenCmp != 0) return lenCmp;
+
+            if (a.getTreeOrder() != b.getTreeOrder()) {
+                return Integer.compare(b.getTreeOrder(), a.getTreeOrder());
+            }
             return Long.compare(a.caculateSize(), b.caculateSize());
         });
 
