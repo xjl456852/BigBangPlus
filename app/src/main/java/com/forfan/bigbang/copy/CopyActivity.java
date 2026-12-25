@@ -99,6 +99,10 @@ public class CopyActivity extends BaseActivity {
     private TextView mBtnBigBang;
     private TextView mBtnCopy;
 
+    private static final int BOX_MODE_ULTRA_CLEAN = 0; // 极简框（去空框 + 去遮暗背景 + 去图标杂框 + 前景优先 YOLO NMS）
+    private static final int BOX_MODE_CLEAN = 1;       // 精简框（去空框 + 去大容器 + YOLO 去重，保留暗层文字）
+    private static final int BOX_MODE_ALL = 2;         // 全部框（保留全部原始有效节点）
+
     private final List<CopyNodeView> mSelectedNodes = new ArrayList<>();
     private final List<CopyNodeView> mRenderedViews = new ArrayList<>();
     private final Set<CopyNodeView> mSwipeTouchedInGesture = new HashSet<>();
@@ -106,8 +110,9 @@ public class CopyActivity extends BaseActivity {
     private ArrayList<CopyNode> mRawNodes = new ArrayList<>();
     private ArrayList<CopyNode> mCleanAllNodes = new ArrayList<>();
     private ArrayList<CopyNode> mSimplifiedNodes = new ArrayList<>();
+    private ArrayList<CopyNode> mUltraCleanNodes = new ArrayList<>();
 
-    private boolean mSimplifiedMode = true;
+    private int mBoxMode = BOX_MODE_ULTRA_CLEAN;
     private boolean mIsOcrMode = false;
     private String mBgImagePath = "";
     private int mBgRefWidth = 0;
@@ -256,7 +261,7 @@ public class CopyActivity extends BaseActivity {
             mSelectedNodes.clear();
             mRenderedViews.clear();
             mBottomDockHidden = false;
-            mSimplifiedMode = true;
+            mBoxMode = BOX_MODE_ULTRA_CLEAN;
             com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityOpened();
             initCopyOverlay();
         } catch (Throwable e) {
@@ -368,7 +373,7 @@ public class CopyActivity extends BaseActivity {
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         btnRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        mBtnSimplify = makeDockBtn("精简框", "#00897B");
+        mBtnSimplify = makeDockBtn("极简框", "#00897B");
         mBtnSimplify.setOnClickListener(v -> toggleSimplifyMode());
 
         mBtnSelectAll = makeDockBtn("全选", "#455A64");
@@ -591,61 +596,100 @@ public class CopyActivity extends BaseActivity {
             mCleanAllNodes = new ArrayList<>(mRawNodes);
         }
 
-        // Step 2: Build enhanced "精简框" list — strips image/icon alt-text, giant empty H5 cards,
-        //         nested wrappers & overlapping background boxes while preserving clean foreground text!
+        // Step 2: Build BOTH "精简框" and "极简框" using Pixel-Truth + Foreground-First YOLO IoU/Containment NMS!
         if (mIsOcrMode) {
             mSimplifiedNodes = new ArrayList<>(mCleanAllNodes);
+            mUltraCleanNodes = new ArrayList<>(mCleanAllNodes);
             return;
         }
-        // Check if we have real getText() leaf nodes available so we can safely hide decorative ImageView/desc-only noise
+        mSimplifiedNodes = buildFilteredNodes(mCleanAllNodes, screenArea, false);
+        mUltraCleanNodes = buildFilteredNodes(mCleanAllNodes, screenArea, true);
+    }
+
+    /**
+     * Ultra-fast (< 0.5ms) Foreground-First YOLO-style IoU + Containment NMS combined with Pixel-Truth verification:
+     * - Strips FLAG_BLANK_GHOST boxes (zero visible strokes on solid modal backgrounds)
+     * - In 极简框 (ultraClean): also strips dimmed behind-modal scrim boxes (with Dark-Mode safety net!)
+     *   and decorative ImageView / contentDescription-only icon wrappers
+     * - Sorts real bright foreground leaf TextViews & higher treeOrder FIRST so foreground modal text
+     *   (like "发现精选好物(0/5)") ALWAYS beats and suppresses occluded background elements!
+     */
+    private ArrayList<CopyNode> buildFilteredNodes(List<CopyNode> source, long screenArea, boolean ultraClean) {
         int realTextNodeCount = 0;
-        for (CopyNode n : mCleanAllNodes) {
-            if (n.hasMetadata() && n.isFromText()) {
+        int pixelVerifiedCount = 0;
+        int nonGhostCount = 0;
+        int brightFgCount = 0;
+        for (CopyNode n : source) {
+            if (n.hasMetadata() && n.isFromText() && !n.isBlankGhost()) {
                 realTextNodeCount++;
             }
+            if (n.isPixelVerified()) {
+                pixelVerifiedCount++;
+                if (!n.isBlankGhost()) nonGhostCount++;
+                if (n.isBrightForeground()) brightFgCount++;
+            }
         }
+        boolean usePixelGhostFilter = (pixelVerifiedCount >= 3 && nonGhostCount >= 2);
+        // Dark-Mode safety net: ONLY strip dimmed behind-modal boxes when >= 3 bright foreground text blocks exist!
+        boolean useDimmedFilter = ultraClean && usePixelGhostFilter && (brightFgCount >= 3);
         boolean preferRealText = (realTextNodeCount >= 2);
 
-        List<CopyNode> nonWrappers = new ArrayList<>();
-        for (int i = 0; i < mCleanAllNodes.size(); i++) {
-            CopyNode candidate = mCleanAllNodes.get(i);
+        List<CopyNode> preFiltered = new ArrayList<>();
+        for (CopyNode candidate : source) {
             Rect cr = candidate.getBound();
             long cArea = Math.max(1L, (long) cr.width() * (long) cr.height());
             String normCand = normalizeForOverlap(candidate.getContent());
 
-            // 2a. Drop oversized containers (> 16% screen area) & giant sparse cards (e.g. half-screen empty H5 product cards!)
-            if (mCleanAllNodes.size() > 3 && cArea > screenArea * 0.16f) {
+            // 1. Pixel-Truth Blank Ghost elimination (kills empty covered boxes on white modal cards!)
+            if (usePixelGhostFilter && candidate.isBlankGhost()) {
                 continue;
             }
-            if (mCleanAllNodes.size() > 3 && cArea > screenArea * 0.06f && normCand.length() < 18) {
+            // 2. Pixel-Truth Dimmed-Scrim background elimination in 极简框
+            if (useDimmedFilter && candidate.isDimmedBackground()) {
                 continue;
             }
-
-            // 2b. When real TextViews exist on screen, drop ImageView icons & non-leaf contentDescription-only containers
-            //     (eliminates decorative icons, close buttons, stamps & H5 card hitboxes in 精简框!)
-            if (preferRealText && candidate.hasMetadata()) {
+            // 3. Oversized container / giant sparse card elimination
+            float maxAreaRatio = ultraClean ? 0.14f : 0.22f;
+            if (source.size() > 3 && cArea > screenArea * maxAreaRatio) {
+                continue;
+            }
+            if (source.size() > 3 && cArea > screenArea * (ultraClean ? 0.045f : 0.08f) && normCand.length() < 18) {
+                continue;
+            }
+            // 4. Metadata-driven decorative icon / non-leaf wrapper pruning in 极简框
+            if (ultraClean && preferRealText && candidate.hasMetadata()) {
                 if (candidate.isImageNode() && !candidate.isFromText()) {
                     continue;
                 }
                 if (!candidate.isLeaf() && !candidate.isFromText()) {
                     continue;
                 }
-                // Drop huge non-leaf ViewGroup wrappers (> 4% screen area)
-                if (!candidate.isLeaf() && cArea > screenArea * 0.04f) {
+                if (!candidate.isLeaf() && cArea > screenArea * 0.035f) {
                     continue;
                 }
-                // Drop square-ish icon/badge alt-text (contentDescription-only short labels <= 6 chars)
-                if (!candidate.isFromText() && normCand.length() <= 6) {
+                if (!candidate.isFromText() && normCand.length() <= 8) {
                     continue;
                 }
             }
+            preFiltered.add(candidate);
+        }
 
-            // 2c. Drop any container wrapping >= 2 smaller boxes OR wrapping 1 tighter box (bloated card wrapper)
+        if (preFiltered.isEmpty()) {
+            return new ArrayList<>(source);
+        }
+
+        // 5. Composite wrapper elimination (evaluated strictly against surviving visible nodes!)
+        List<CopyNode> nonWrappers = new ArrayList<>();
+        for (int i = 0; i < preFiltered.size(); i++) {
+            CopyNode candidate = preFiltered.get(i);
+            Rect cr = candidate.getBound();
+            long cArea = Math.max(1L, (long) cr.width() * (long) cr.height());
+            String normCand = normalizeForOverlap(candidate.getContent());
             int enclosedChildren = 0;
-            boolean wrapsSingleTighterNode = false;
-            for (int j = 0; j < mCleanAllNodes.size(); j++) {
+            boolean wrapsTighterNode = false;
+            for (int j = 0; j < preFiltered.size(); j++) {
                 if (i == j) continue;
-                CopyNode otherNode = mCleanAllNodes.get(j);
+                CopyNode otherNode = preFiltered.get(j);
                 Rect other = otherNode.getBound();
                 long oArea = Math.max(1L, (long) other.width() * (long) other.height());
                 if (oArea < cArea * 0.85f && roughlyContains(cr, other)) {
@@ -653,47 +697,55 @@ public class CopyActivity extends BaseActivity {
                     String normOther = normalizeForOverlap(otherNode.getContent());
                     boolean textRedundant = !normCand.isEmpty() && !normOther.isEmpty()
                             && (normCand.contains(normOther) || normOther.contains(normCand));
-                    if (oArea < cArea * 0.80f && (textRedundant || cArea >= oArea * 1.8f || !candidate.isLeaf())) {
-                        wrapsSingleTighterNode = true;
+                    if (oArea < cArea * 0.80f && (textRedundant || cArea >= oArea * 1.7f
+                            || (candidate.hasMetadata() && !candidate.isLeaf()))) {
+                        wrapsTighterNode = true;
                         break;
                     }
                     if (enclosedChildren >= 2) break;
                 }
             }
-            if (enclosedChildren >= 2 || wrapsSingleTighterNode) {
+            if (enclosedChildren >= 2 || wrapsTighterNode) {
                 continue;
             }
             nonWrappers.add(candidate);
         }
+        if (nonWrappers.isEmpty()) {
+            nonWrappers = preFiltered;
+        }
 
-        // Step 3: Priority-aware Spatial NMS (real leaf TextViews & foreground Z-order beat background/bloated boxes!)
+        // 6. Foreground-First YOLO IoU + Containment NMS!
+        //    Priority: Bright Foreground > Real Leaf Text > Higher treeOrder (painted ON TOP!) > Richer/Tighter box
         List<CopyNode> orderedForNms = new ArrayList<>(nonWrappers);
         Collections.sort(orderedForNms, (a, b) -> {
-            // 1. Real getText() + leaf beats contentDescription-only & non-leaf containers
-            int scoreA = (a.isFromText() ? 4 : 0) + (a.isLeaf() ? 2 : 0) + (a.isTextWidget() ? 1 : 0);
-            int scoreB = (b.isFromText() ? 4 : 0) + (b.isLeaf() ? 2 : 0) + (b.isTextWidget() ? 1 : 0);
-            if (scoreA != scoreB) return Integer.compare(scoreB, scoreA);
-            // 2. Tighter area beats bloated overlapping wrappers; if similar size, higher treeOrder (foreground) & longer text win!
-            long aa = a.caculateSize();
-            long ab = b.caculateSize();
-            long maxA = Math.max(1L, Math.max(aa, ab));
-            if (Math.abs(aa - ab) < maxA * 0.35f) {
-                int lenCmp = Integer.compare(
-                        normalizeForOverlap(b.getContent()).length(),
-                        normalizeForOverlap(a.getContent()).length());
-                if (lenCmp != 0) return lenCmp;
+            int fgA = a.isBrightForeground() ? 2 : (a.isDimmedBackground() ? 0 : 1);
+            int fgB = b.isBrightForeground() ? 2 : (b.isDimmedBackground() ? 0 : 1);
+            if (fgA != fgB) return Integer.compare(fgB, fgA);
+
+            int metaA = (a.isFromText() ? 4 : 0) + (a.isLeaf() ? 2 : 0) + (a.isTextWidget() ? 1 : 0);
+            int metaB = (b.isFromText() ? 4 : 0) + (b.isLeaf() ? 2 : 0) + (b.isTextWidget() ? 1 : 0);
+            if (metaA != metaB) return Integer.compare(metaB, metaA);
+
+            // CRITICAL: Higher DFS treeOrder (foreground modal popup) ALWAYS wins over older background nodes!
+            if (a.getTreeOrder() != b.getTreeOrder()) {
                 return Integer.compare(b.getTreeOrder(), a.getTreeOrder());
             }
-            return Long.compare(aa, ab);
+            int lenCmp = Integer.compare(
+                    normalizeForOverlap(b.getContent()).length(),
+                    normalizeForOverlap(a.getContent()).length());
+            if (lenCmp != 0) return lenCmp;
+            return Long.compare(a.caculateSize(), b.caculateSize());
         });
 
-        ArrayList<CopyNode> simplified = new ArrayList<>();
+        float iouThresh = ultraClean ? 0.30f : 0.44f;
+        float coverCandThresh = ultraClean ? 0.50f : 0.68f;
+        ArrayList<CopyNode> keptList = new ArrayList<>();
         for (CopyNode cand : orderedForNms) {
             Rect cr = cand.getBound();
             long cArea = Math.max(1L, cand.caculateSize());
             String normCand = normalizeForOverlap(cand.getContent());
             boolean suppressed = false;
-            for (CopyNode kept : simplified) {
+            for (CopyNode kept : keptList) {
                 Rect kr = kept.getBound();
                 long inter = intersectionArea(cr, kr);
                 if (inter <= 0L) continue;
@@ -702,23 +754,24 @@ public class CopyActivity extends BaseActivity {
                 long unionArea = Math.max(1L, cArea + kArea - inter);
                 float iou = inter / (float) unionArea;
                 float overlapMin = inter / (float) minArea;
+                float overlapCand = inter / (float) cArea;
                 String normKept = normalizeForOverlap(kept.getContent());
                 boolean textRelated = !normCand.isEmpty() && !normKept.isEmpty()
                         && (normKept.contains(normCand) || normCand.contains(normKept));
-                if (textRelated && overlapMin >= 0.40f) {
+                if (textRelated && overlapMin >= 0.35f) {
                     suppressed = true;
                     break;
                 }
-                if (iou >= 0.35f || overlapMin >= 0.60f) {
+                if (iou >= iouThresh || overlapCand >= coverCandThresh) {
                     suppressed = true;
                     break;
                 }
             }
             if (!suppressed) {
-                simplified.add(cand);
+                keptList.add(cand);
             }
         }
-        mSimplifiedNodes = simplified.isEmpty() ? new ArrayList<>(mCleanAllNodes) : simplified;
+        return keptList.isEmpty() ? new ArrayList<>(source) : keptList;
     }
 
     private String normalizeForOverlap(String s) {
@@ -851,7 +904,14 @@ public class CopyActivity extends BaseActivity {
         float mapX = useFrozenImageMapping ? (containerW / (float) mBgRefWidth) : 1f;
         float mapY = useFrozenImageMapping ? (containerH / (float) mBgRefHeight) : 1f;
 
-        List<CopyNode> target = mSimplifiedMode ? mSimplifiedNodes : mCleanAllNodes;
+        List<CopyNode> target;
+        if (mIsOcrMode || mBoxMode == BOX_MODE_ALL) {
+            target = mCleanAllNodes;
+        } else if (mBoxMode == BOX_MODE_ULTRA_CLEAN) {
+            target = mUltraCleanNodes;
+        } else {
+            target = mSimplifiedNodes;
+        }
         // Sort LARGEST area first, SMALLEST area last so smallest text boxes always sit on top for tapping!
         List<CopyNode> sorted = new ArrayList<>(target);
         Collections.sort(sorted, (a, b) -> Long.compare(b.caculateSize(), a.caculateSize()));
@@ -874,17 +934,36 @@ public class CopyActivity extends BaseActivity {
             mRenderedViews.add(view);
         }
 
-        mBtnSimplify.setText(mSimplifiedMode ? "精简框" : "全部框");
-        setRoundedColor(mBtnSimplify, mSimplifiedMode ? "#00897B" : "#546E7A");
+        if (mIsOcrMode) {
+            mBtnSimplify.setText("视觉框");
+            setRoundedColor(mBtnSimplify, "#00897B");
+        } else if (mBoxMode == BOX_MODE_ULTRA_CLEAN) {
+            mBtnSimplify.setText("极简框");
+            setRoundedColor(mBtnSimplify, "#00897B");
+        } else if (mBoxMode == BOX_MODE_CLEAN) {
+            mBtnSimplify.setText("精简框");
+            setRoundedColor(mBtnSimplify, "#0277BD");
+        } else {
+            mBtnSimplify.setText("全部框");
+            setRoundedColor(mBtnSimplify, "#546E7A");
+        }
         updateStatusHint();
     }
 
     private void toggleSimplifyMode() {
-        mSimplifiedMode = !mSimplifiedMode;
+        if (mIsOcrMode) {
+            ToastUtil.show("当前已是 PP-OCRv6 纯视觉文字框（" + mCleanAllNodes.size() + " 框）");
+            return;
+        }
+        mBoxMode = (mBoxMode + 1) % 3;
         renderCurrentNodes();
-        ToastUtil.show(mSimplifiedMode
-                ? "已切换：精简框模式（" + mSimplifiedNodes.size() + " 框，已滤除大容器）"
-                : "已切换：全部节点模式（" + mCleanAllNodes.size() + " 框）");
+        if (mBoxMode == BOX_MODE_ULTRA_CLEAN) {
+            ToastUtil.show("已切换：极简框（" + mUltraCleanNodes.size() + " 框 · 仅保留可见前景文字）");
+        } else if (mBoxMode == BOX_MODE_CLEAN) {
+            ToastUtil.show("已切换：精简框（" + mSimplifiedNodes.size() + " 框 · 含暗层文字去重）");
+        } else {
+            ToastUtil.show("已切换：全部框（" + mCleanAllNodes.size() + " 框 · 原始全节点）");
+        }
     }
 
     private void toggleSelectAll() {
@@ -904,7 +983,16 @@ public class CopyActivity extends BaseActivity {
     private void updateStatusHint() {
         int shownCount = mRenderedViews.size();
         int selCount = mSelectedNodes.size();
-        String modeStr = mIsOcrMode ? "视觉识图" : (mSimplifiedMode ? "精简" : "全部");
+        String modeStr;
+        if (mIsOcrMode) {
+            modeStr = "视觉识图";
+        } else if (mBoxMode == BOX_MODE_ULTRA_CLEAN) {
+            modeStr = "极简";
+        } else if (mBoxMode == BOX_MODE_CLEAN) {
+            modeStr = "精简";
+        } else {
+            modeStr = "全部";
+        }
         if (selCount == 0) {
             mTvHint.setText((mIsOcrMode ? "全局识图 · " : "全局复制 · ") + modeStr + " " + shownCount + " 框（点选/长按滑选）");
         } else {

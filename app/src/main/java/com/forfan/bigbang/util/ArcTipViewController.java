@@ -1065,9 +1065,9 @@ public class ArcTipViewController implements View.OnTouchListener {
             case 3: // 静默离线 PP-OCRv6_medium -> 自动保存历史 + 立即打开分词
                 triggerSilentOfflineOcr();
                 break;
-            case 4: // 增强版全局复制（延迟 180ms 等悬浮菜单彻底收起并交还焦点，确保精准抓取文字节点！）
+            case 4: // 增强版全局复制（延迟 110ms 等悬浮菜单收起并交还焦点，极速精准抓取文字节点！）
                 UrlCountUtil.onEvent(UrlCountUtil.CLICK_TIPVIEW_COPY);
-                mainHandler.postDelayed(this::triggerUniversalCopySmart, 180);
+                mainHandler.postDelayed(this::triggerUniversalCopySmart, 110);
                 break;
         }
     }

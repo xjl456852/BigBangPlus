@@ -11,6 +11,10 @@ public class CopyNode implements Parcelable {
     public static final int FLAG_IS_IMAGE = 1 << 2;
     public static final int FLAG_IS_TEXT_WIDGET = 1 << 3;
     public static final int FLAG_HAS_METADATA = 1 << 4;
+    public static final int FLAG_PIXEL_VERIFIED = 1 << 5;
+    public static final int FLAG_BLANK_GHOST = 1 << 6;
+    public static final int FLAG_DIMMED_BG = 1 << 7;
+    public static final int FLAG_BRIGHT_FG = 1 << 8;
 
     public static final Creator<CopyNode> CREATOR = new Creator<CopyNode>() {
         @Override
@@ -85,6 +89,22 @@ public class CopyNode implements Parcelable {
 
     public boolean isTextWidget() {
         return (this.flags & FLAG_IS_TEXT_WIDGET) != 0;
+    }
+
+    public boolean isPixelVerified() {
+        return (this.flags & FLAG_PIXEL_VERIFIED) != 0;
+    }
+
+    public boolean isBlankGhost() {
+        return (this.flags & FLAG_BLANK_GHOST) != 0;
+    }
+
+    public boolean isDimmedBackground() {
+        return (this.flags & FLAG_DIMMED_BG) != 0;
+    }
+
+    public boolean isBrightForeground() {
+        return (this.flags & FLAG_BRIGHT_FG) != 0;
     }
 
     @Override

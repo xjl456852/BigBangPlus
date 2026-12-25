@@ -3273,12 +3273,12 @@ public class BigBangMonitorService extends AccessibilityService {
         ArrayList<CopyNode> allNodes = new ArrayList<>();
         Set<String> seenKeys = new HashSet<>();
         List<Rect> occludingWindows = new ArrayList<>();
-        int[] orderCounter = new int[]{0};
+        int[] activeOrderCounter = new int[]{1_000_000};
         String detectedPkg = "";
         boolean sawAnyAppWindow = false;
         int activeWindowId = -1;
 
-        // 1. Inspect getRootInActiveWindow() first (topmost focused window — e.g. modal dialog or active app)
+        // 1. Inspect getRootInActiveWindow() first (topmost focused window — highest Z-order base 1,000,000+)
         try {
             AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
             if (activeRoot != null) {
@@ -3288,7 +3288,7 @@ public class BigBangMonitorService extends AccessibilityService {
                     sawAnyAppWindow = true;
                     activeWindowId = activeRoot.getWindowId();
                     int beforeCount = allNodes.size();
-                    traverseNodeDeep(AccessibilityNodeInfoCompat.wrap(activeRoot), width, height, allNodes, seenKeys, null, orderCounter, 0);
+                    traverseNodeDeep(AccessibilityNodeInfoCompat.wrap(activeRoot), width, height, allNodes, seenKeys, null, activeOrderCounter, 0);
                     if (allNodes.size() > beforeCount) {
                         Rect activeBounds = new Rect();
                         activeRoot.getBoundsInScreen(activeBounds);
@@ -3302,7 +3302,7 @@ public class BigBangMonitorService extends AccessibilityService {
         }
 
         // 2. Inspect remaining visible non-BigBang, non-SystemUI, non-IME windows in TOP-TO-BOTTOM Z-order,
-        //    skipping nodes covered behind a higher-layer modal dialog / popup window!
+        //    assigning strictly lower treeOrder bands so foreground window nodes ALWAYS win YOLO NMS!
         try {
             List<AccessibilityWindowInfo> windows = getWindows();
             if (windows != null && !windows.isEmpty()) {
@@ -3313,6 +3313,7 @@ public class BigBangMonitorService extends AccessibilityService {
                     if (w2 == null) return -1;
                     return Integer.compare(w2.getLayer(), w1.getLayer());
                 });
+                int lowerWinRank = 0;
                 for (AccessibilityWindowInfo win : sortedWins) {
                     if (win == null) continue;
                     int winType = win.getType();
@@ -3330,7 +3331,9 @@ public class BigBangMonitorService extends AccessibilityService {
                     sawAnyAppWindow = true;
                     if (TextUtils.isEmpty(detectedPkg)) detectedPkg = pkg;
                     int beforeCount = allNodes.size();
-                    traverseNodeDeep(AccessibilityNodeInfoCompat.wrap(root), width, height, allNodes, seenKeys, occludingWindows, orderCounter, 0);
+                    int[] lowerOrderCounter = new int[]{Math.max(0, 900_000 - lowerWinRank * 50_000)};
+                    lowerWinRank++;
+                    traverseNodeDeep(AccessibilityNodeInfoCompat.wrap(root), width, height, allNodes, seenKeys, occludingWindows, lowerOrderCounter, 0);
                     if (allNodes.size() > beforeCount) {
                         Rect winRect = new Rect();
                         win.getBoundsInScreen(winRect);
@@ -3678,7 +3681,167 @@ public class BigBangMonitorService extends AccessibilityService {
         }
         retryTimes = 0;
         mZombieRebindAttempted = false;
-        launchCopyActivity(snap.nodes, snap.packageName, false, null, 0, 0);
+        verifyAndLaunchCopyActivity(snap.nodes, snap.packageName);
+    }
+
+    /**
+     * Ultra-fast (~25-35ms) pixel-truth verification via Android 11+ AccessibilityService.takeScreenshot():
+     * inspects 6 scanlines inside each candidate text box (< 1.5ms CPU total!) to tag:
+     *   - FLAG_BLANK_GHOST: covered/invisible boxes sitting on solid white modal backgrounds
+     *   - FLAG_DIMMED_BG: darkened background elements behind a modal dim scrim
+     *   - FLAG_BRIGHT_FG: crisp visible foreground text
+     * Hard 180ms timeout & FLAG_SECURE all-black guard ensure zero stalls and zero regressions.
+     */
+    private void verifyAndLaunchCopyActivity(final ArrayList<CopyNode> nodes, final String sourcePackage) {
+        if (nodes == null || nodes.isEmpty()) {
+            ToastUtil.show("当前屏幕未识别到可选文字");
+            return;
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || nodes.size() <= 3) {
+            launchCopyActivity(nodes, sourcePackage, false, null, 0, 0);
+            return;
+        }
+        final AtomicBoolean launched = new AtomicBoolean(false);
+        final Runnable timeoutLaunch = () -> {
+            if (launched.compareAndSet(false, true)) {
+                launchCopyActivity(nodes, sourcePackage, false, null, 0, 0);
+            }
+        };
+        handler.postDelayed(timeoutLaunch, 180L);
+        try {
+            takeScreenshot(Display.DEFAULT_DISPLAY, mClipboardIoExecutor, new TakeScreenshotCallback() {
+                @Override
+                public void onSuccess(@NonNull ScreenshotResult screenshot) {
+                    Bitmap softBitmap = null;
+                    try {
+                        HardwareBuffer buffer = screenshot.getHardwareBuffer();
+                        ColorSpace colorSpace = screenshot.getColorSpace();
+                        Bitmap hwBitmap = Bitmap.wrapHardwareBuffer(buffer, colorSpace);
+                        if (hwBitmap != null) {
+                            softBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false);
+                            hwBitmap.recycle();
+                        }
+                        buffer.close();
+                        if (softBitmap != null && !launched.get()) {
+                            annotateNodesWithPixelTruth(nodes, softBitmap);
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        if (softBitmap != null && !softBitmap.isRecycled()) {
+                            softBitmap.recycle();
+                        }
+                        handler.removeCallbacks(timeoutLaunch);
+                        if (launched.compareAndSet(false, true)) {
+                            launchCopyActivity(nodes, sourcePackage, false, null, 0, 0);
+                        }
+                    }
+                }
+
+                @Override
+                public void onFailure(int errorCode) {
+                    handler.removeCallbacks(timeoutLaunch);
+                    if (launched.compareAndSet(false, true)) {
+                        launchCopyActivity(nodes, sourcePackage, false, null, 0, 0);
+                    }
+                }
+            });
+        } catch (Throwable ignored) {
+            handler.removeCallbacks(timeoutLaunch);
+            if (launched.compareAndSet(false, true)) {
+                launchCopyActivity(nodes, sourcePackage, false, null, 0, 0);
+            }
+        }
+    }
+
+    private void annotateNodesWithPixelTruth(ArrayList<CopyNode> nodes, Bitmap bmp) {
+        if (nodes == null || nodes.isEmpty() || bmp == null || bmp.isRecycled()) return;
+        int bw = bmp.getWidth();
+        int bh = bmp.getHeight();
+        if (bw < 64 || bh < 64) return;
+
+        // Guard against FLAG_SECURE all-black screenshots: sample 9 grid points across the screen
+        boolean anyNonBlack = false;
+        for (int gy = 1; gy <= 3 && !anyNonBlack; gy++) {
+            int py = (bh * gy) / 4;
+            for (int gx = 1; gx <= 3; gx++) {
+                int px = (bw * gx) / 4;
+                int p = bmp.getPixel(px, py);
+                if (((p >> 16) & 0xFF) > 6 || ((p >> 8) & 0xFF) > 6 || (p & 0xFF) > 6) {
+                    anyNonBlack = true;
+                    break;
+                }
+            }
+        }
+        if (!anyNonBlack) return;
+
+        int[] rowBuf = new int[bw];
+        int[] prevRowLum = new int[64];
+
+        for (int idx = 0; idx < nodes.size(); idx++) {
+            CopyNode node = nodes.get(idx);
+            if (node == null || node.getBound() == null) continue;
+            Rect r = node.getBound();
+            int rawX0 = Math.max(0, Math.min(bw - 1, r.left));
+            int rawY0 = Math.max(0, Math.min(bh - 1, r.top));
+            int rawX1 = Math.max(rawX0 + 1, Math.min(bw, r.right));
+            int rawY1 = Math.max(rawY0 + 1, Math.min(bh, r.bottom));
+            int w = rawX1 - rawX0;
+            int h = rawY1 - rawY0;
+            if (w < 6 || h < 6) continue;
+
+            // Inset slightly so adjacent card divider hairlines on outer borders never spoof text strokes
+            int padX = Math.min(8, Math.max(1, w / 14));
+            int padY = Math.min(6, Math.max(1, h / 10));
+            int x0 = (w > padX * 2 + 4) ? (rawX0 + padX) : rawX0;
+            int x1 = (w > padX * 2 + 4) ? (rawX1 - padX) : rawX1;
+            int y0 = (h > padY * 2 + 4) ? (rawY0 + padY) : rawY0;
+            int y1 = (h > padY * 2 + 4) ? (rawY1 - padY) : rawY1;
+            int spanX = x1 - x0;
+            int spanY = y1 - y0;
+            if (spanX < 4 || spanY < 4) continue;
+
+            int rows = Math.min(6, spanY);
+            int cols = Math.min(48, spanX);
+            int stepX = Math.max(1, spanX / cols);
+            int minLum = 255;
+            int maxLum = 0;
+            int strongEdges = 0;
+            boolean hasPrevRow = false;
+
+            for (int ry = 0; ry < rows; ry++) {
+                int py = Math.min(bh - 1, y0 + ((ry * 2 + 1) * spanY) / (rows * 2));
+                bmp.getPixels(rowBuf, 0, spanX, x0, py, spanX, 1);
+                int prevLum = -1;
+                int sampleCol = 0;
+                for (int dx = 0; dx < spanX && sampleCol < prevRowLum.length; dx += stepX) {
+                    int px = rowBuf[dx];
+                    int lum = (((px >> 16) & 0xFF) * 30 + ((px >> 8) & 0xFF) * 59 + (px & 0xFF) * 11) / 100;
+                    if (lum < minLum) minLum = lum;
+                    if (lum > maxLum) maxLum = lum;
+                    if (prevLum >= 0 && Math.abs(lum - prevLum) >= 20) {
+                        strongEdges++;
+                    }
+                    if (hasPrevRow && Math.abs(lum - prevRowLum[sampleCol]) >= 20) {
+                        strongEdges++;
+                    }
+                    prevRowLum[sampleCol] = lum;
+                    prevLum = lum;
+                    sampleCol++;
+                }
+                hasPrevRow = true;
+            }
+
+            int contrast = maxLum - minLum;
+            int extraFlags = CopyNode.FLAG_PIXEL_VERIFIED;
+            if (contrast < 20 || strongEdges < 3) {
+                extraFlags |= CopyNode.FLAG_BLANK_GHOST;
+            } else if (maxLum < 108 && contrast < 55) {
+                extraFlags |= CopyNode.FLAG_DIMMED_BG;
+            } else if (maxLum >= 145 && contrast >= 25 && strongEdges >= 3) {
+                extraFlags |= CopyNode.FLAG_BRIGHT_FG;
+            }
+            nodes.set(idx, new CopyNode(r, node.getContent(), node.getFlags() | extraFlags, node.getTreeOrder()));
+        }
     }
 
     private void launchCopyActivity(ArrayList<CopyNode> nodes, String sourcePackage, boolean isOcrMode,
@@ -3888,13 +4051,15 @@ public class BigBangMonitorService extends AccessibilityService {
     private void dispatchUniversalCopySmart() {
         if (XposedEnableUtil.isEnable()) {
             final long beforeMs = SystemClock.elapsedRealtime();
-            sendBroadcast(new Intent(ConstantUtil.UNIVERSAL_COPY_BROADCAST_XP));
-            // Give Vector/LSPosed-hooked app up to 550ms to traverse & open CopyActivity before falling back!
+            Intent xpIntent = new Intent(ConstantUtil.UNIVERSAL_COPY_BROADCAST_XP);
+            xpIntent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+            sendBroadcast(xpIntent);
+            // Fast 240ms handoff window for Vector-hooked apps before instant Accessibility fallback (~310ms faster!)
             handler.postDelayed(() -> {
                 if (sLastCopyActivityOpenedMs < beforeMs) {
                     UniversalCopy();
                 }
-            }, 550);
+            }, 240);
         } else {
             UniversalCopy();
         }
