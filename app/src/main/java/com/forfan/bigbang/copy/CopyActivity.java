@@ -522,7 +522,9 @@ public class CopyActivity extends BaseActivity {
             Rect r = n.getBound();
             if (r.width() < minSize || r.height() < minSize) continue;
             // Filter out system status bar and gesture bar zones accurately (catches boxes hanging over status bar!)
-            if (r.bottom <= mStatusBarInset + dp(8) || r.centerY() <= mStatusBarInset + dp(2)) continue;
+            if (r.bottom <= mStatusBarInset + dp(12)
+                    || r.centerY() <= mStatusBarInset + dp(6)
+                    || (r.top < mStatusBarInset && r.bottom < mStatusBarInset + dp(34))) continue;
             if (r.top >= refH - mNavBarInset || r.centerY() >= refH - mNavBarInset) continue;
             // Filter full-screen root / backdrop containers
             long area = (long) r.width() * (long) r.height();
@@ -589,35 +591,69 @@ public class CopyActivity extends BaseActivity {
             mCleanAllNodes = new ArrayList<>(mRawNodes);
         }
 
-        // Step 2: Build enhanced "精简框" list — eliminates nested wrappers, giant cards & heavy spatial overlaps!
+        // Step 2: Build enhanced "精简框" list — strips image/icon alt-text, giant empty H5 cards,
+        //         nested wrappers & overlapping background boxes while preserving clean foreground text!
         if (mIsOcrMode) {
             mSimplifiedNodes = new ArrayList<>(mCleanAllNodes);
             return;
         }
+        // Check if we have real getText() leaf nodes available so we can safely hide decorative ImageView/desc-only noise
+        int realTextNodeCount = 0;
+        for (CopyNode n : mCleanAllNodes) {
+            if (n.hasMetadata() && n.isFromText()) {
+                realTextNodeCount++;
+            }
+        }
+        boolean preferRealText = (realTextNodeCount >= 2);
+
         List<CopyNode> nonWrappers = new ArrayList<>();
         for (int i = 0; i < mCleanAllNodes.size(); i++) {
             CopyNode candidate = mCleanAllNodes.get(i);
             Rect cr = candidate.getBound();
-            long cArea = (long) cr.width() * (long) cr.height();
-            // Drop huge containers > 22% of screen area (or huge blank card wrappers > 15% with tiny text)
-            if (mCleanAllNodes.size() > 3 && cArea > screenArea * 0.22f) {
+            long cArea = Math.max(1L, (long) cr.width() * (long) cr.height());
+            String normCand = normalizeForOverlap(candidate.getContent());
+
+            // 2a. Drop oversized containers (> 16% screen area) & giant sparse cards (e.g. half-screen empty H5 product cards!)
+            if (mCleanAllNodes.size() > 3 && cArea > screenArea * 0.16f) {
                 continue;
             }
-            String normCand = normalizeForOverlap(candidate.getContent());
+            if (mCleanAllNodes.size() > 3 && cArea > screenArea * 0.06f && normCand.length() < 18) {
+                continue;
+            }
+
+            // 2b. When real TextViews exist on screen, drop ImageView icons & non-leaf contentDescription-only containers
+            //     (eliminates decorative icons, close buttons, stamps & H5 card hitboxes in 精简框!)
+            if (preferRealText && candidate.hasMetadata()) {
+                if (candidate.isImageNode() && !candidate.isFromText()) {
+                    continue;
+                }
+                if (!candidate.isLeaf() && !candidate.isFromText()) {
+                    continue;
+                }
+                // Drop huge non-leaf ViewGroup wrappers (> 4% screen area)
+                if (!candidate.isLeaf() && cArea > screenArea * 0.04f) {
+                    continue;
+                }
+                // Drop square-ish icon/badge alt-text (contentDescription-only short labels <= 6 chars)
+                if (!candidate.isFromText() && normCand.length() <= 6) {
+                    continue;
+                }
+            }
+
+            // 2c. Drop any container wrapping >= 2 smaller boxes OR wrapping 1 tighter box (bloated card wrapper)
             int enclosedChildren = 0;
             boolean wrapsSingleTighterNode = false;
             for (int j = 0; j < mCleanAllNodes.size(); j++) {
                 if (i == j) continue;
                 CopyNode otherNode = mCleanAllNodes.get(j);
                 Rect other = otherNode.getBound();
-                long oArea = (long) other.width() * (long) other.height();
+                long oArea = Math.max(1L, (long) other.width() * (long) other.height());
                 if (oArea < cArea * 0.85f && roughlyContains(cr, other)) {
                     enclosedChildren++;
                     String normOther = normalizeForOverlap(otherNode.getContent());
                     boolean textRedundant = !normCand.isEmpty() && !normOther.isEmpty()
                             && (normCand.contains(normOther) || normOther.contains(normCand));
-                    // Single-child giant card wrapper (e.g. blank card framing 1 line of text)
-                    if (oArea < cArea * 0.78f && (textRedundant || cArea >= oArea * 2.0f)) {
+                    if (oArea < cArea * 0.80f && (textRedundant || cArea >= oArea * 1.8f || !candidate.isLeaf())) {
                         wrapsSingleTighterNode = true;
                         break;
                     }
@@ -625,24 +661,28 @@ public class CopyActivity extends BaseActivity {
                 }
             }
             if (enclosedChildren >= 2 || wrapsSingleTighterNode) {
-                continue; // Composite or bloated card wrapper -> hide in 精简 mode!
+                continue;
             }
             nonWrappers.add(candidate);
         }
 
-        // Step 3: Spatial NMS + text-subsumption dedup so overlapping sibling/background boxes never tangle!
-        // Prioritize tighter leaf boxes first (smallest area wins over bloated containers; richer text wins ties)
+        // Step 3: Priority-aware Spatial NMS (real leaf TextViews & foreground Z-order beat background/bloated boxes!)
         List<CopyNode> orderedForNms = new ArrayList<>(nonWrappers);
         Collections.sort(orderedForNms, (a, b) -> {
+            // 1. Real getText() + leaf beats contentDescription-only & non-leaf containers
+            int scoreA = (a.isFromText() ? 4 : 0) + (a.isLeaf() ? 2 : 0) + (a.isTextWidget() ? 1 : 0);
+            int scoreB = (b.isFromText() ? 4 : 0) + (b.isLeaf() ? 2 : 0) + (b.isTextWidget() ? 1 : 0);
+            if (scoreA != scoreB) return Integer.compare(scoreB, scoreA);
+            // 2. Tighter area beats bloated overlapping wrappers; if similar size, higher treeOrder (foreground) & longer text win!
             long aa = a.caculateSize();
             long ab = b.caculateSize();
-            // If areas are close (within 25%), prefer longer meaningful text
             long maxA = Math.max(1L, Math.max(aa, ab));
-            if (Math.abs(aa - ab) < maxA * 0.25f) {
+            if (Math.abs(aa - ab) < maxA * 0.35f) {
                 int lenCmp = Integer.compare(
                         normalizeForOverlap(b.getContent()).length(),
                         normalizeForOverlap(a.getContent()).length());
                 if (lenCmp != 0) return lenCmp;
+                return Integer.compare(b.getTreeOrder(), a.getTreeOrder());
             }
             return Long.compare(aa, ab);
         });
@@ -665,11 +705,11 @@ public class CopyActivity extends BaseActivity {
                 String normKept = normalizeForOverlap(kept.getContent());
                 boolean textRelated = !normCand.isEmpty() && !normKept.isEmpty()
                         && (normKept.contains(normCand) || normCand.contains(normKept));
-                if (textRelated && overlapMin >= 0.50f) {
+                if (textRelated && overlapMin >= 0.40f) {
                     suppressed = true;
                     break;
                 }
-                if (iou >= 0.48f || (overlapMin >= 0.78f && cArea >= kArea * 1.35f)) {
+                if (iou >= 0.35f || overlapMin >= 0.60f) {
                     suppressed = true;
                     break;
                 }

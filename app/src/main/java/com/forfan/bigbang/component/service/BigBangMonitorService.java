@@ -3273,6 +3273,7 @@ public class BigBangMonitorService extends AccessibilityService {
         ArrayList<CopyNode> allNodes = new ArrayList<>();
         Set<String> seenKeys = new HashSet<>();
         List<Rect> occludingWindows = new ArrayList<>();
+        int[] orderCounter = new int[]{0};
         String detectedPkg = "";
         boolean sawAnyAppWindow = false;
         int activeWindowId = -1;
@@ -3287,7 +3288,7 @@ public class BigBangMonitorService extends AccessibilityService {
                     sawAnyAppWindow = true;
                     activeWindowId = activeRoot.getWindowId();
                     int beforeCount = allNodes.size();
-                    traverseNodeDeep(AccessibilityNodeInfoCompat.wrap(activeRoot), width, height, allNodes, seenKeys, null, 0);
+                    traverseNodeDeep(AccessibilityNodeInfoCompat.wrap(activeRoot), width, height, allNodes, seenKeys, null, orderCounter, 0);
                     if (allNodes.size() > beforeCount) {
                         Rect activeBounds = new Rect();
                         activeRoot.getBoundsInScreen(activeBounds);
@@ -3329,7 +3330,7 @@ public class BigBangMonitorService extends AccessibilityService {
                     sawAnyAppWindow = true;
                     if (TextUtils.isEmpty(detectedPkg)) detectedPkg = pkg;
                     int beforeCount = allNodes.size();
-                    traverseNodeDeep(AccessibilityNodeInfoCompat.wrap(root), width, height, allNodes, seenKeys, occludingWindows, 0);
+                    traverseNodeDeep(AccessibilityNodeInfoCompat.wrap(root), width, height, allNodes, seenKeys, occludingWindows, orderCounter, 0);
                     if (allNodes.size() > beforeCount) {
                         Rect winRect = new Rect();
                         win.getBoundsInScreen(winRect);
@@ -3375,12 +3376,14 @@ public class BigBangMonitorService extends AccessibilityService {
             List<CopyNode> outNodes,
             Set<String> seenKeys,
             List<Rect> occludingWindows,
+            int[] orderCounter,
             int depth) {
         if (nodeInfo == null || nodeInfo.unwrap() == null || depth > 64 || outNodes.size() >= 1500) return;
 
         try {
             // Note: Do NOT call nodeInfo.refresh() recursively — on Android 15-17 custom
             // views return false or clear text on refresh().
+            int childCount = nodeInfo.getChildCount();
             boolean visibleToUser = true;
             try {
                 visibleToUser = nodeInfo.isVisibleToUser();
@@ -3389,10 +3392,12 @@ public class BigBangMonitorService extends AccessibilityService {
 
             if (visibleToUser) {
                 String content = null;
+                boolean fromText = false;
                 CharSequence t = nodeInfo.getText();
                 CharSequence d = nodeInfo.getContentDescription();
                 if (t != null && !TextUtils.isEmpty(t.toString().trim())) {
                     content = t.toString().trim();
+                    fromText = true;
                 } else if (d != null && !TextUtils.isEmpty(d.toString().trim())) {
                     content = d.toString().trim();
                 }
@@ -3404,17 +3409,29 @@ public class BigBangMonitorService extends AccessibilityService {
                             && !isOccludedByHigherWindow(outBounds, occludingWindows)) {
                         String key = outBounds.left + "," + outBounds.top + "," + outBounds.right + "," + outBounds.bottom + "|" + content;
                         if (seenKeys.add(key)) {
-                            outNodes.add(new CopyNode(outBounds, content));
+                            int flags = CopyNode.FLAG_HAS_METADATA;
+                            if (fromText) flags |= CopyNode.FLAG_FROM_TEXT;
+                            if (childCount == 0) flags |= CopyNode.FLAG_IS_LEAF;
+                            CharSequence cls = nodeInfo.getClassName();
+                            if (cls != null) {
+                                String cn = cls.toString();
+                                if (cn.contains("Image")) {
+                                    flags |= CopyNode.FLAG_IS_IMAGE;
+                                }
+                                if (cn.contains("TextView") || cn.contains("EditText") || cn.contains("Button")) {
+                                    flags |= CopyNode.FLAG_IS_TEXT_WIDGET;
+                                }
+                            }
+                            outNodes.add(new CopyNode(outBounds, content, flags, orderCounter[0]++));
                         }
                     }
                 }
             }
 
-            int childCount = nodeInfo.getChildCount();
             for (int i = 0; i < childCount; ++i) {
                 AccessibilityNodeInfoCompat child = nodeInfo.getChild(i);
                 if (child != null) {
-                    traverseNodeDeep(child, width, height, outNodes, seenKeys, occludingWindows, depth + 1);
+                    traverseNodeDeep(child, width, height, outNodes, seenKeys, occludingWindows, orderCounter, depth + 1);
                 }
             }
         } catch (Throwable ignored) {

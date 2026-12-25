@@ -1,4 +1,3 @@
-
 package com.forfan.bigbang.copy;
 
 import android.graphics.Rect;
@@ -6,8 +5,14 @@ import android.os.Parcel;
 import android.os.Parcelable;
 
 public class CopyNode implements Parcelable {
-    public static Creator<CopyNode> CREATOR = new Creator<CopyNode>() {
 
+    public static final int FLAG_FROM_TEXT = 1;
+    public static final int FLAG_IS_LEAF = 1 << 1;
+    public static final int FLAG_IS_IMAGE = 1 << 2;
+    public static final int FLAG_IS_TEXT_WIDGET = 1 << 3;
+    public static final int FLAG_HAS_METADATA = 1 << 4;
+
+    public static final Creator<CopyNode> CREATOR = new Creator<CopyNode>() {
         @Override
         public CopyNode createFromParcel(Parcel source) {
             return new CopyNode(source);
@@ -19,21 +24,31 @@ public class CopyNode implements Parcelable {
         }
     };
 
-    private Rect bound;
-    private String content;
+    private final Rect bound;
+    private final String content;
+    private final int flags;
+    private final int treeOrder;
 
-    public CopyNode(Rect var1, String var2) {
-        this.bound = var1;
-        this.content = var2;
+    public CopyNode(Rect bound, String content) {
+        this(bound, content, 0, 0);
     }
 
-    public CopyNode(Parcel var1) {
-        this.bound = new Rect(var1.readInt(), var1.readInt(), var1.readInt(), var1.readInt());
-        this.content = var1.readString();
+    public CopyNode(Rect bound, String content, int flags, int treeOrder) {
+        this.bound = bound;
+        this.content = content;
+        this.flags = flags;
+        this.treeOrder = treeOrder;
+    }
+
+    public CopyNode(Parcel in) {
+        this.bound = new Rect(in.readInt(), in.readInt(), in.readInt(), in.readInt());
+        this.content = in.readString();
+        this.flags = in.dataAvail() >= 4 ? in.readInt() : 0;
+        this.treeOrder = in.dataAvail() >= 4 ? in.readInt() : 0;
     }
 
     public long caculateSize() {
-        return (long)(this.bound.width() * this.bound.height());
+        return (long) this.bound.width() * (long) this.bound.height();
     }
 
     public Rect getBound() {
@@ -44,16 +59,48 @@ public class CopyNode implements Parcelable {
         return this.content;
     }
 
+    public int getFlags() {
+        return this.flags;
+    }
+
+    public int getTreeOrder() {
+        return this.treeOrder;
+    }
+
+    public boolean hasMetadata() {
+        return (this.flags & FLAG_HAS_METADATA) != 0;
+    }
+
+    public boolean isFromText() {
+        return (this.flags & FLAG_FROM_TEXT) != 0;
+    }
+
+    public boolean isLeaf() {
+        return (this.flags & FLAG_IS_LEAF) != 0;
+    }
+
+    public boolean isImageNode() {
+        return (this.flags & FLAG_IS_IMAGE) != 0;
+    }
+
+    public boolean isTextWidget() {
+        return (this.flags & FLAG_IS_TEXT_WIDGET) != 0;
+    }
+
+    @Override
     public int describeContents() {
         return 0;
     }
 
-    public void writeToParcel(Parcel var1, int var2) {
-        var1.writeInt(this.bound.left);
-        var1.writeInt(this.bound.top);
-        var1.writeInt(this.bound.right);
-        var1.writeInt(this.bound.bottom);
-        var1.writeString(this.content);
+    @Override
+    public void writeToParcel(Parcel out, int parcelFlags) {
+        out.writeInt(this.bound.left);
+        out.writeInt(this.bound.top);
+        out.writeInt(this.bound.right);
+        out.writeInt(this.bound.bottom);
+        out.writeString(this.content);
+        out.writeInt(this.flags);
+        out.writeInt(this.treeOrder);
     }
 
     @Override
@@ -61,41 +108,8 @@ public class CopyNode implements Parcelable {
         return "CopyNode{" +
                 "bound=" + bound +
                 ", content='" + content + '\'' +
+                ", flags=" + flags +
+                ", order=" + treeOrder +
                 '}';
     }
-
-//    public static byte[] parseArrayListToByte(ArrayList<CopyNode> nodes) throws IOException {
-//
-//        ByteArrayOutputStream byteArray=new ByteArrayOutputStream();
-//        ObjectOutputStream byteArrayOutputStream=new ObjectOutputStream(byteArray);
-//        byteArrayOutputStream.writeInt(nodes.size());
-//        for (int i=0;i<nodes.size();i++){
-//            Parcel parcel=Parcel.obtain();
-//            nodes.get(i).writeToParcel(parcel, 0);
-//            byteArrayOutputStream.writeInt(parcel.dataSize());
-//            parcel.setDataPosition(0);
-//            byteArrayOutputStream.write(parcel.marshall());
-//        }
-//        byteArrayOutputStream.flush();
-//        return byteArray.toByteArray();
-//    }
-//
-//
-//    public static ArrayList<CopyNode> parseByteToArrayList(byte[] byteStream) throws IOException {
-//
-//        ByteArrayInputStream byteArray=new ByteArrayInputStream(byteStream);
-//        ObjectInputStream byteArrayOutputStream=new ObjectInputStream(byteArray);
-//        int length = byteArrayOutputStream.readInt();
-//        ArrayList<CopyNode> result=new ArrayList<>();
-//        for (int i=0;i<length;i++){
-//            int parcelLength = byteArrayOutputStream.readInt();
-//            byte[] buffer=new byte[parcelLength];
-//            byteArrayOutputStream.read(buffer);
-//            Parcel parcel = Parcel.obtain();
-//            parcel.unmarshall(buffer, 0, buffer.length);
-//            parcel.setDataPosition(0);
-//            result.add(CopyNode.CREATOR.createFromParcel(parcel));
-//        }
-//        return result;
-//    }
 }

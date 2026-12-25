@@ -51,7 +51,7 @@ import io.github.hzkitty.entity.RecResult;
  */
 public final class OfflineOcrEngine {
     private static final String TAG = "OfflineOcrEngine";
-    private static final int MAX_DIMENSION_PX = 1600;
+    private static final int MAX_DIMENSION_PX = 1920;
 
     private static final String ASSET_V6_DET = "ppocrv6/PP-OCRv6_det.onnx";
     private static final String ASSET_V6_REC = "ppocrv6/PP-OCRv6_rec.onnx";
@@ -75,7 +75,7 @@ public final class OfflineOcrEngine {
         public volatile long lastDetMs = 0L;
         public volatile long lastRecMs = 0L;
         public volatile int lastCharCount = 0;
-        public volatile String engineName = "PP-OCRv6_medium（流畅 768px · 50语言离线）";
+        public volatile String engineName = "PP-OCRv6_medium（超清 1280px · 50语言离线）";
     }
 
     public static final OcrStats STATS = new OcrStats();
@@ -95,9 +95,9 @@ public final class OfflineOcrEngine {
 
     public static int getSelectedMode() {
         try {
-            return SPHelper.getInt(ConstantUtil.OCR_ENGINE_PREF, MODE_FAST_640);
+            return SPHelper.getInt(ConstantUtil.OCR_ENGINE_PREF, MODE_BALANCED_960);
         } catch (Throwable ignored) {
-            return MODE_FAST_640;
+            return MODE_BALANCED_960;
         }
     }
 
@@ -118,8 +118,8 @@ public final class OfflineOcrEngine {
 
     public static String getModeDisplayName(int mode) {
         return (mode == MODE_FAST_640)
-                ? "PP-OCRv6_medium（流畅 768px · 50语言离线）"
-                : "PP-OCRv6_medium（超清 1088px · 50语言离线）";
+                ? "PP-OCRv6_medium（流畅 960px · 50语言离线）"
+                : "PP-OCRv6_medium（超清 1280px · 50语言离线）";
     }
 
     private static File ensureAssetExtracted(Context context, String assetPath, String outName, long minBytes) throws IOException {
@@ -163,7 +163,7 @@ public final class OfflineOcrEngine {
                     File keysFile = ensureAssetExtracted(appCtx, ASSET_V6_KEYS,
                             "ppocrv6_keys.txt", 80_000L);
 
-                    int limitSide = (desiredMode == MODE_FAST_640) ? 768 : 1088;
+                    int limitSide = (desiredMode == MODE_FAST_640) ? 960 : 1280;
                     int threads = Math.max(4, Math.min(6, Runtime.getRuntime().availableProcessors() - 2));
 
                     OcrConfig config = new OcrConfig();
@@ -172,21 +172,21 @@ public final class OfflineOcrEngine {
                     g.setUseCls(false); // Upright screenshots -> ~2x faster
                     g.setUseRec(true);
                     g.setPrintVerbose(false);
-                    g.setTextScore(0.48f);
+                    g.setTextScore(0.38f);
                     g.setMaxSideLen(MAX_DIMENSION_PX);
                     g.setIntraOpNumThreads(threads);
                     g.setInterOpNumThreads(1);
 
-                    // PP-OCRv6_medium_det balanced for crisp phone UI lines while rejecting faint background watermarks
+                    // PP-OCRv6_medium_det tuned for high recall on pale grey subtitles & crisp phone UI lines
                     OcrConfig.DetConfig det = config.getDet();
                     det.setModelPath(detFile.getAbsolutePath());
                     det.setIntraOpNumThreads(threads);
                     det.setInterOpNumThreads(1);
                     det.setLimitType("max");
                     det.setLimitSideLen(limitSide);
-                    det.setThresh(0.24f);
-                    det.setBoxThresh(0.46f);
-                    det.setUnclipRatio(1.55f);
+                    det.setThresh(0.20f);
+                    det.setBoxThresh(0.38f);
+                    det.setUnclipRatio(1.60f);
                     det.setMaxCandidates(3000);
 
                     // Official PP-OCRv6_medium_rec inference.yml parameters
@@ -447,15 +447,16 @@ public final class OfflineOcrEngine {
                 bestDy = dy;
             }
         }
-        if (bestLenSq > 225.0) { // Only check tilt on boxes > 15px long
+        if (bestLenSq > 400.0) { // Only check tilt on boxes > 20px long
             double angle = Math.abs(Math.toDegrees(Math.atan2(bestDy, bestDx)));
             if (angle > 90.0) angle = 180.0 - angle;
-            if (angle > 9.5 && angle < 80.5) {
+            if (angle > 11.0 && angle < 79.0) {
                 return true;
             }
         }
-        // 2. Check pixel luminance contrast inside box — faint watermarks have < 36 contrast,
-        //    whereas real chat bubbles & WeChat grey subtitles have >= 55..240 contrast.
+        // 2. Dense min/max luminance contrast scan: rejects ONLY truly ghost-faint horizontal watermarks
+        //    (maxLum - minLum < 18), while 100% preserving thin dark strokes & pale grey WeChat subtitles
+        //    (#B2B2B2 on #FFFFFF has contrast ~77; thin black titles have contrast ~230!).
         if (prepared != null && !prepared.isRecycled()) {
             int bw = prepared.getWidth();
             int bh = prepared.getHeight();
@@ -466,22 +467,19 @@ public final class OfflineOcrEngine {
             int spanX = x1 - x0;
             int spanY = y1 - y0;
             if (spanX >= 6 && spanY >= 6) {
-                int cols = 10;
-                int rows = 4;
-                int[] lums = new int[cols * rows];
-                int idx = 0;
-                for (int r = 0; r < rows; r++) {
-                    int py = Math.min(bh - 1, y0 + ((r * 2 + 1) * spanY) / (rows * 2));
-                    for (int c = 0; c < cols; c++) {
-                        int px = Math.min(bw - 1, x0 + ((c * 2 + 1) * spanX) / (cols * 2));
+                int stepX = Math.max(1, spanX / 48);
+                int stepY = Math.max(1, spanY / 12);
+                int minLum = 255;
+                int maxLum = 0;
+                for (int py = y0; py < y1; py += stepY) {
+                    for (int px = x0; px < x1; px += stepX) {
                         int pixel = prepared.getPixel(px, py);
-                        lums[idx++] = (((pixel >> 16) & 0xFF) * 30 + ((pixel >> 8) & 0xFF) * 59 + (pixel & 0xFF) * 11) / 100;
+                        int lum = (((pixel >> 16) & 0xFF) * 30 + ((pixel >> 8) & 0xFF) * 59 + (pixel & 0xFF) * 11) / 100;
+                        if (lum < minLum) minLum = lum;
+                        if (lum > maxLum) maxLum = lum;
                     }
                 }
-                Arrays.sort(lums);
-                // Robust P90 - P10 contrast (immune to single-pixel border noise)
-                int contrast = lums[lums.length - 4] - lums[3];
-                if (contrast < 36) {
+                if ((maxLum - minLum) < 18) {
                     return true;
                 }
             }
@@ -494,7 +492,7 @@ public final class OfflineOcrEngine {
         if (result == null || result.getRecRes() == null) return raw;
         for (RecResult item : result.getRecRes()) {
             if (item == null || TextUtils.isEmpty(item.getText())) continue;
-            if (item.getConfidence() < 0.48f) continue;
+            if (item.getConfidence() < 0.38f) continue;
             String text = item.getText().trim();
             if (text.isEmpty()) continue;
             Point[] pts = item.getDtBoxes();
@@ -573,7 +571,7 @@ public final class OfflineOcrEngine {
         List<RecResult> sorted = new ArrayList<>();
         for (RecResult item : items) {
             if (item == null || TextUtils.isEmpty(item.getText())) continue;
-            if (item.getConfidence() < 0.48f) continue;
+            if (item.getConfidence() < 0.38f) continue;
             if (isWatermarkBox(prepared, item.getDtBoxes())) continue;
             sorted.add(item);
         }

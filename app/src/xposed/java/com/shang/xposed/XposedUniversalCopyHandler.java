@@ -206,7 +206,7 @@ public class XposedUniversalCopyHandler {
         int screenHeight = displayMetrics.heightPixels > 0 ? displayMetrics.heightPixels : 2400;
         int screenWidth = displayMetrics.widthPixels > 0 ? displayMetrics.widthPixels : 1080;
 
-        ArrayList<CopyNode> nodeList = traverseNode(decorView, screenWidth, screenHeight);
+        ArrayList<CopyNode> nodeList = traverseNode(decorView, screenWidth, screenHeight, new int[]{0});
         // Count real visible body nodes in the middle content zone (excluding status/bottom tab chrome & wrappers)
         long screenArea = (long) screenWidth * (long) screenHeight;
         int topZone = (int) (screenHeight * 0.08f);
@@ -265,31 +265,44 @@ public class XposedUniversalCopyHandler {
         // BigBangMonitorService's 550ms fallback automatically upgrades to PP-OCRv6 visual bounding boxes!
     }
 
-    private ArrayList<CopyNode> traverseNode(View nodeInfo, int screenWidth, int screenHeight) {
+    private ArrayList<CopyNode> traverseNode(View nodeInfo, int screenWidth, int screenHeight, int[] orderCounter) {
         ArrayList<CopyNode> nodeList = new ArrayList<>();
         if (nodeInfo == null || !nodeInfo.isShown() || nodeInfo.getAlpha() < 0.05f) {
             return nodeList;
         }
         String content = null;
-        if (nodeInfo.getContentDescription() != null && !TextUtils.isEmpty(nodeInfo.getContentDescription().toString().trim())) {
-            content = nodeInfo.getContentDescription().toString().trim();
-        }
+        boolean fromText = false;
         String text = getTextInFilters(nodeInfo, mFilters);
         if (!TextUtils.isEmpty(text)) {
             content = text.trim();
+            fromText = true;
+        } else if (nodeInfo.getContentDescription() != null
+                && !TextUtils.isEmpty(nodeInfo.getContentDescription().toString().trim())) {
+            content = nodeInfo.getContentDescription().toString().trim();
         }
+        boolean isGroupWithChildren = (nodeInfo instanceof ViewGroup) && ((ViewGroup) nodeInfo).getChildCount() > 0;
         if (!TextUtils.isEmpty(content)) {
             Rect rect = new Rect();
             if (nodeInfo.getGlobalVisibleRect(rect)
                     && checkBound(rect, screenWidth, screenHeight)
                     && rect.width() > 8 && rect.height() > 8) {
-                nodeList.add(new CopyNode(rect, content));
+                int flags = CopyNode.FLAG_HAS_METADATA;
+                if (fromText) flags |= CopyNode.FLAG_FROM_TEXT;
+                if (!isGroupWithChildren) flags |= CopyNode.FLAG_IS_LEAF;
+                String cn = nodeInfo.getClass().getName();
+                if (nodeInfo instanceof android.widget.ImageView || cn.contains("Image")) {
+                    flags |= CopyNode.FLAG_IS_IMAGE;
+                }
+                if (nodeInfo instanceof android.widget.TextView || cn.contains("TextView")) {
+                    flags |= CopyNode.FLAG_IS_TEXT_WIDGET;
+                }
+                nodeList.add(new CopyNode(rect, content, flags, orderCounter[0]++));
             }
         }
         if (nodeInfo instanceof ViewGroup) {
             ViewGroup viewGroup = (ViewGroup) nodeInfo;
             for (int i = 0; i < viewGroup.getChildCount(); ++i) {
-                nodeList.addAll(this.traverseNode(viewGroup.getChildAt(i), screenWidth, screenHeight));
+                nodeList.addAll(this.traverseNode(viewGroup.getChildAt(i), screenWidth, screenHeight, orderCounter));
             }
         }
         return nodeList;
