@@ -504,6 +504,8 @@ public class BigBangMonitorService extends AccessibilityService {
         intentFilter.addAction(ConstantUtil.VAULT_OPEN_QUICK_OVERLAY_BROADCAST);
         intentFilter.addAction(Intent.ACTION_USER_UNLOCKED);
         intentFilter.addAction(Intent.ACTION_BOOT_COMPLETED);
+        intentFilter.addAction(Intent.ACTION_SCREEN_ON);
+        intentFilter.addAction(Intent.ACTION_USER_PRESENT);
         NotificationHelper.registerReceiverCompat(this, bigBangBroadcastReceiver, intentFilter, true);
 
         try {
@@ -803,6 +805,10 @@ public class BigBangMonitorService extends AccessibilityService {
                 recordForegroundPackage(getPackageName(), newPkg);
                 Integer selectType = selections != null ? selections.get(mCurrentPackage) : null;
                 mCurrentType = selectType == null ? TYPE_VIEW_NONE : (selectType + 1);
+                // Event-driven 0%-idle-CPU liveness check for privileged IClipboard daemon (auto-revives if Doze/ColorOS killed it!)
+                if (!PrivilegedClipboardMonitor.getInstance().isActive()) {
+                    PrivilegedClipboardMonitor.getInstance().ensureStarted(BigBangMonitorService.this);
+                }
                 // Passive zero-focus clipboard sync on app switch (NEVER steals window focus -> never kills selection menus!)
                 if (!TextUtils.isEmpty(newPkg)
                         && !getPackageName().equals(newPkg)
@@ -877,10 +883,13 @@ public class BigBangMonitorService extends AccessibilityService {
             }
         }
 
-        // Silent realtime clipboard capture ONLY on explicit Copy/Cut clicks (NEVER on selection/handle drag!)
+        // Silent realtime clipboard capture ONLY on explicit compact Copy/Cut buttons (NEVER on WebView/selection handle drag!)
         if (type == TYPE_VIEW_CLICKED) {
             String clickPkg = event.getPackageName() == null ? "" : event.getPackageName().toString();
             if (!getPackageName().equals(clickPkg) && isCopyOrCutClickEvent(event)) {
+                if (!PrivilegedClipboardMonitor.getInstance().isActive()) {
+                    PrivilegedClipboardMonitor.getInstance().ensureStarted(BigBangMonitorService.this);
+                }
                 String src = "com.android.systemui".equals(clickPkg) ? sLastForegroundPackage : clickPkg;
                 scheduleSilentClipboardCapture(src, 240, true, true);
             }
@@ -1142,14 +1151,23 @@ public class BigBangMonitorService extends AccessibilityService {
 
     private boolean isCopyOrCutClickEvent(AccessibilityEvent event) {
         try {
-            // Tapping inside an EditText / Notes editor (even if its content contains "复制") is NEVER a Copy button click!
+            // Tapping inside an EditText / Notes editor / WebView article (even if text contains "复制") is NEVER a Copy button click!
             CharSequence cls = event.getClassName();
-            if (cls != null && isInputClassName(cls.toString(), false)) {
+            if (cls != null && (isInputClassName(cls.toString(), false) || isWebViewClassName(cls.toString()))) {
                 return false;
             }
             AccessibilityNodeInfo src = event.getSource();
-            if (src != null && isEditableNode(src, false)) {
-                return false;
+            if (src != null) {
+                if (isEditableNode(src, false) || isWebViewNode(src)) {
+                    return false;
+                }
+                // A real Copy/Cut button is always compact (never a wide paragraph or full-screen article container!)
+                Rect sr = new Rect();
+                src.getBoundsInScreen(sr);
+                DisplayMetrics dm = getResources().getDisplayMetrics();
+                if (!sr.isEmpty() && (sr.width() > dm.widthPixels * 0.50f || sr.height() > dm.heightPixels * 0.16f)) {
+                    return false;
+                }
             }
             List<CharSequence> texts = event.getText();
             if (texts != null) {
@@ -1262,10 +1280,22 @@ public class BigBangMonitorService extends AccessibilityService {
                 : (rawCls != null ? rawCls.toString() : "unknown");
         sLastInputEventDebug = "HIT: " + evPkg + " | " + clsStr + " | ev=" + type + " | len=" + curTextLen;
 
-        // Detect typing, deleting, text-selection, and cursor-handle dragging so Notes / editors NEVER false-trigger!
+        // Detect typing, deleting, text-selection, and cursor-handle dragging so Notes / WebView articles NEVER false-trigger!
         if (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
             int fromIdx = event.getFromIndex();
             int toIdx = event.getToIndex();
+            // WebView / XWeb / Chromium read-only article selection handle drags emit synthetic (-1, -1) selection events!
+            if (fromIdx < 0 || toIdx < 0) {
+                mLastLongClickOrSelectMs = now;
+                mLastInputTapMs = 0L;
+                return false;
+            }
+            // In a WebView window with soft keyboard CLOSED (reading an Official Account / webpage), NEVER trigger!
+            if (!isSoftKeyboardVisible() && isCurrentWindowWebView()) {
+                mLastLongClickOrSelectMs = now;
+                mLastInputTapMs = 0L;
+                return false;
+            }
             if (mLastInputTextLen >= 0 && curTextLen >= 0 && curTextLen != mLastInputTextLen) {
                 mLastInputTextLen = curTextLen;
                 mLastTextChangedMs = now;
@@ -1537,28 +1567,59 @@ public class BigBangMonitorService extends AccessibilityService {
         }
     }
 
+    private boolean isWebViewClassName(String name) {
+        if (TextUtils.isEmpty(name)) return false;
+        String lower = name.toLowerCase(java.util.Locale.US);
+        return lower.contains("webview") || lower.contains("xweb")
+                || lower.contains("tencent.smtt") || lower.contains("tbs")
+                || lower.contains("chromium") || lower.contains("tmplweb");
+    }
+
+    private boolean isWebViewNode(AccessibilityNodeInfo node) {
+        if (node == null) return false;
+        try {
+            CharSequence cls = node.getClassName();
+            return cls != null && isWebViewClassName(cls.toString());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private boolean isCurrentWindowWebView() {
+        return mWindowClassName != null && isWebViewClassName(mWindowClassName.toString());
+    }
+
     private AccessibilityNodeInfo resolveEditableInputNode(AccessibilityEvent event, int type, String evPkg) {
         boolean isWeChat = isWeChatLikeContext(evPkg, event != null ? event.getClassName() : null);
+        boolean inWebViewWindow = isCurrentWindowWebView();
         try {
+            CharSequence evCls = event != null ? event.getClassName() : null;
             AccessibilityNodeInfo src = event.getSource();
             if (src != null) {
+                // Strictly reject read-only WebView / XWeb article containers (prevents WeChat Official Account handle-drag false popups!)
+                if (isWebViewNode(src) && !src.isEditable()) {
+                    return null;
+                }
                 if (isEditableNode(src, isWeChat)) {
                     return src;
                 }
-                // Deeply unwrap nested custom containers (WeChat ChatFooter / enterprise apps / WebView wrappers)
+                // Never dig into a read-only WebView article looking for hidden comment boxes!
+                if (inWebViewWindow && !isSoftKeyboardVisible()) {
+                    return null;
+                }
+                // Deeply unwrap nested custom containers (WeChat ChatFooter / enterprise apps)
                 AccessibilityNodeInfo nested = findEditableDescendant(src, isWeChat, 0);
                 if (nested != null) {
                     return nested;
                 }
                 // Check parent 1 level up
                 AccessibilityNodeInfo parent = src.getParent();
-                if (parent != null && isEditableNode(parent, isWeChat)) {
+                if (parent != null && !isWebViewNode(parent) && isEditableNode(parent, isWeChat)) {
                     return parent;
                 }
-                // Check focused input node overlapping tapped source
+                // Check focused input node overlapping tapped source (MUST genuinely be editable!)
                 AccessibilityNodeInfo focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-                if (focused != null && (isEditableNode(focused, isWeChat)
-                        || type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED)) {
+                if (focused != null && isEditableNode(focused, isWeChat) && !isWebViewNode(focused)) {
                     Rect sr = new Rect();
                     Rect fr = new Rect();
                     src.getBoundsInScreen(sr);
@@ -1567,29 +1628,30 @@ public class BigBangMonitorService extends AccessibilityService {
                         return focused;
                     }
                 }
-                // Special / WeChat bottom input strip fallback (works on BOTH Tap 1 before IME AND Tap 2!)
-                if (isWeChat || isSoftKeyboardVisible()) {
+                // Special / WeChat bottom chat input strip fallback (NEVER active inside read-only WebView articles!)
+                if (!inWebViewWindow && !isWebViewNode(src) && (isWeChat || isSoftKeyboardVisible())) {
                     Rect sr = new Rect();
                     src.getBoundsInScreen(sr);
                     DisplayMetrics dm = getResources().getDisplayMetrics();
                     boolean looksLikeBottomInput = !sr.isEmpty()
-                            && sr.height() >= 30 && sr.height() < dm.heightPixels * 0.25f
+                            && sr.height() >= 30 && sr.height() < dm.heightPixels * 0.16f
                             && sr.width() > dm.widthPixels * 0.28f
-                            && sr.centerY() > dm.heightPixels * 0.35f;
-                    if (looksLikeBottomInput && (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
-                            || src.isFocusable() || src.isFocused())) {
+                            && (isSoftKeyboardVisible()
+                                    ? sr.centerY() > dm.heightPixels * 0.35f
+                                    : sr.centerY() > dm.heightPixels * 0.78f);
+                    if (looksLikeBottomInput && (src.isFocusable() || src.isFocused())) {
                         return src;
                     }
                 }
             } else {
                 // Null-source fallback (WeChat CustomTextView & custom offline editors sometimes omit source)
-                CharSequence cls = event.getClassName();
-                String clsName = cls == null ? "" : cls.toString();
-                if (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
-                        || isInputClassName(clsName, isWeChat)
-                        || (isWeChat && isSoftKeyboardVisible())) {
+                String clsName = evCls == null ? "" : evCls.toString();
+                if (isWebViewClassName(clsName) || (inWebViewWindow && !isSoftKeyboardVisible())) {
+                    return null;
+                }
+                if (isInputClassName(clsName, isWeChat) || (isWeChat && isSoftKeyboardVisible())) {
                     AccessibilityNodeInfo focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-                    if (focused != null) {
+                    if (focused != null && isEditableNode(focused, isWeChat) && !isWebViewNode(focused)) {
                         return focused;
                     }
                 }
@@ -4193,10 +4255,16 @@ public class BigBangMonitorService extends AccessibilityService {
                 String pkg = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_PKG);
                 String method = intent.getStringExtra(ConstantUtil.EXTRA_VAULT_METHOD);
                 if (!TextUtils.isEmpty(text)) {
-                    TextVaultManager.getInstance(BigBangMonitorService.this)
-                            .addEntry(pkg, "Vector 进程直取", text,
-                                    TextUtils.isEmpty(method) ? "Vector直取" : method);
-                    // Archive silently! Showing a Toast here obstructs the screen if Global Copy upgrades to OCR!
+                    if ("Vector剪贴板直取".equals(method)) {
+                        // Route through deduplicated privileged clipboard archiver so Xposed + IClipboard daemon
+                        // give 100% dual-redundant zero-miss capture with ZERO duplicates!
+                        TextVaultManager.getInstance(BigBangMonitorService.this)
+                                .capturePrivilegedText(BigBangMonitorService.this, text, pkg);
+                    } else {
+                        TextVaultManager.getInstance(BigBangMonitorService.this)
+                                .addEntry(pkg, "Vector 进程直取", text,
+                                        TextUtils.isEmpty(method) ? "Vector直取" : method);
+                    }
                 }
             } else if (action.equals(ConstantUtil.EFFECT_AFTER_REBOOT_BROADCAST)) {
                 Process.killProcess(Process.myPid());
@@ -4212,6 +4280,11 @@ public class BigBangMonitorService extends AccessibilityService {
                         ? (isAccessibilitySettingsOn(context) ? R.string.monitor_click_open : R.string.error_in_permission)
                         : R.string.monitor_click_close);
                 sendBroadcast(new Intent(ConstantUtil.BROADCAST_CLIPBOARD_LISTEN_SERVICE_MODIFIED));
+            } else if (Intent.ACTION_SCREEN_ON.equals(action) || Intent.ACTION_USER_PRESENT.equals(action)) {
+                // Zero-idle-cost post-sleep revival: ensures privileged IClipboard daemon stays live after ColorOS Doze!
+                if (!PrivilegedClipboardMonitor.getInstance().isActive()) {
+                    PrivilegedClipboardMonitor.getInstance().ensureStarted(BigBangMonitorService.this);
+                }
             } else if (Intent.ACTION_USER_UNLOCKED.equals(action) || Intent.ACTION_BOOT_COMPLETED.equals(action)) {
                 readSettingFromSp();
                 if (SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {

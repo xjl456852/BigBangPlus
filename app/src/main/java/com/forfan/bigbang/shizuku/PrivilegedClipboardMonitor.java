@@ -67,7 +67,21 @@ public final class PrivilegedClipboardMonitor {
     }
 
     public boolean isActive() {
-        return mActive && mProcess != null;
+        Process p = mProcess;
+        if (!mActive || p == null) {
+            return false;
+        }
+        try {
+            if (!p.isAlive()) {
+                mActive = false;
+                synchronized (mLock) {
+                    if (mProcess == p) mProcess = null;
+                }
+                return false;
+            }
+        } catch (Throwable ignored) {
+        }
+        return true;
     }
 
     public int getCapturedCount() {
@@ -105,8 +119,13 @@ public final class PrivilegedClipboardMonitor {
             return;
         }
         long now = SystemClock.elapsedRealtime();
-        if ((now - mLastStartAttemptMs) < 3000L) {
+        long cooldown = mConsecutiveFailures.get() >= 5 ? 35_000L : 3_000L;
+        if ((now - mLastStartAttemptMs) < cooldown) {
             return;
+        }
+        if (mConsecutiveFailures.get() >= 5) {
+            // Reset stale failure cap after cooldown so daemon ALWAYS auto-revives after Doze / ColorOS sleep!
+            mConsecutiveFailures.set(0);
         }
         startAsync(mAppContext, false);
     }

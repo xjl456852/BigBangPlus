@@ -276,62 +276,150 @@ public class XposedBigBang implements IXposedHookLoadPackage {
         } catch (Throwable ignored) {
         }
 
-        // 2. Defeat anti-copy clipboard wiping AND background decoy-text replacement!
+        // 2. Smart Clipboard Mirror + Anti-Decoy Protection:
+        //    - Mainstream multi-process apps (WeChat/QQ/Alipay/Browsers/Notes): NEVER block setPrimaryClip or clearPrimaryClip!
+        //      (WeChat Official Account WebViews run in :tools/:toolsmp and proxy clipboard writes while main process mAppInForeground=false!)
+        //    - HTML / Uri / Image clips: ALWAYS pass through untouched!
+        //    - Real anti-copy apps: ONLY block background decoy overwrites when OS confirms process is genuinely backgrounded!
+        //    - Passively mirror every copied text (plain or HTML-stripped) straight into WanNengFenCi History in afterHookedMethod!
+        final boolean isMainstreamApp = isMainstreamNormalApp(pkg);
         try {
             findAndHookMethod(ClipboardManager.class, "setPrimaryClip", ClipData.class, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
+                    if (isMainstreamApp) {
+                        return; // NEVER block WeChat / QQ / Alipay / Browsers / Notes!
+                    }
                     ClipData clip = (ClipData) param.args[0];
                     if (clip == null || clip.getItemCount() == 0) {
-                        param.setResult(null);
-                        return;
-                    }
-                    CharSequence text = clip.getItemAt(0).getText();
-                    if (text == null || text.toString().trim().isEmpty()) {
-                        // Block target app's attempt to wipe clipboard when leaving the app
-                        param.setResult(null);
-                        return;
-                    }
-                    // Block anti-copy apps replacing clipboard with fake decoy text after going background!
-                    if (!mAppInForeground) {
-                        param.setResult(null);
-                        return;
-                    }
-                    String copied = text.toString().trim();
-                    long now = System.currentTimeMillis();
-                    // Defeat instantaneous programmatic decoy overwrite (< 220ms after real copy),
-                    // while ALWAYS preserving rapid consecutive user copies!
-                    if (!TextUtils.isEmpty(mLastMirroredClip)
-                            && !copied.equals(mLastMirroredClip)
-                            && (now - mLastLegitCopyMs) < 220L) {
-                        param.setResult(null);
-                        return;
-                    }
-                    boolean isDuplicateBurst = copied.equals(mLastMirroredClip) && (now - mLastLegitCopyMs) < 2000L;
-                    mLastLegitCopyMs = now;
-                    if (!isDuplicateBurst) {
-                        mLastMirroredClip = copied;
-                        Activity top = mUniversalCopyHandler.getCurrentActivity();
-                        Context sendCtx = XposedUniversalCopyHandler.getRealHostContext(top);
-                        if (sendCtx != null) {
-                            sendToBigBangVault(sendCtx, pkg, copied, "Vector剪贴板直取");
+                        if (isProcessTrulyBackground()) {
+                            param.setResult(null);
                         }
+                        return;
+                    }
+                    ClipData.Item item = clip.getItemAt(0);
+                    if (item == null || item.getUri() != null || item.getIntent() != null) {
+                        return; // NEVER block image/file/URI/Intent clips!
+                    }
+                    CharSequence rawText = item.getText();
+                    String htmlText = item.getHtmlText();
+                    boolean isEmptyText = (rawText == null || rawText.toString().trim().isEmpty())
+                            && (htmlText == null || htmlText.trim().isEmpty());
+                    if (isEmptyText) {
+                        // Block anti-copy app wiping clipboard with empty string
+                        param.setResult(null);
+                        return;
+                    }
+                    // Block anti-copy app replacing clipboard with fake decoy text AFTER truly going to background
+                    if (isProcessTrulyBackground() && !TextUtils.isEmpty(mLastMirroredClip)) {
+                        param.setResult(null);
+                        return;
+                    }
+                    String copied = extractPlainTextFromClipItem(item);
+                    long now = System.currentTimeMillis();
+                    // Defeat instantaneous programmatic decoy overwrite (< 180ms after real copy) ONLY in non-mainstream anti-copy apps
+                    if (!TextUtils.isEmpty(copied)
+                            && !TextUtils.isEmpty(mLastMirroredClip)
+                            && !copied.equals(mLastMirroredClip)
+                            && (now - mLastLegitCopyMs) < 180L) {
+                        param.setResult(null);
+                    }
+                }
+
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        if (param.getThrowable() != null) return;
+                        ClipData clip = (ClipData) param.args[0];
+                        if (clip == null || clip.getItemCount() == 0) return;
+                        String copied = extractPlainTextFromClipItem(clip.getItemAt(0));
+                        if (TextUtils.isEmpty(copied)) return;
+
+                        long now = System.currentTimeMillis();
+                        boolean isDuplicateBurst = copied.equals(mLastMirroredClip) && (now - mLastLegitCopyMs) < 600L;
+                        mLastLegitCopyMs = now;
+                        if (!isDuplicateBurst) {
+                            mLastMirroredClip = copied;
+                            Activity top = mUniversalCopyHandler.getCurrentActivity();
+                            Context sendCtx = XposedUniversalCopyHandler.getRealHostContext(top);
+                            if (sendCtx != null) {
+                                sendToBigBangVault(sendCtx, pkg, copied, "Vector剪贴板直取");
+                            }
+                        }
+                    } catch (Throwable ignored) {
                     }
                 }
             });
         } catch (Throwable ignored) {
         }
 
-        try {
-            findAndHookMethod(ClipboardManager.class, "clearPrimaryClip", new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    // Prevent target app from clearing clipboard on background
-                    param.setResult(null);
-                }
-            });
-        } catch (Throwable ignored) {
+        if (!isMainstreamApp) {
+            try {
+                findAndHookMethod(ClipboardManager.class, "clearPrimaryClip", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        // Prevent anti-copy apps from wiping clipboard on background
+                        if (isProcessTrulyBackground() || !TextUtils.isEmpty(mLastMirroredClip)) {
+                            param.setResult(null);
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
         }
+    }
+
+    private boolean isMainstreamNormalApp(String pkg) {
+        if (TextUtils.isEmpty(pkg)) return false;
+        if ("com.tencent.mm".equals(pkg) || pkg.startsWith("dkplugin.")
+                || "com.tencent.mobileqq".equals(pkg)
+                || "com.tencent.tim".equals(pkg)
+                || "com.eg.android.AlipayGphone".equals(pkg)
+                || "com.android.chrome".equals(pkg)
+                || "com.microsoft.emmx".equals(pkg)
+                || "com.quark.browser".equals(pkg)
+                || "com.UCMobile".equals(pkg)
+                || "com.heytap.browser".equals(pkg)
+                || "com.coloros.note".equals(pkg)
+                || "com.oneplus.note".equals(pkg)) {
+            return true;
+        }
+        String lower = pkg.toLowerCase(java.util.Locale.US);
+        return lower.contains("browser") || lower.contains("note") || lower.contains("editor");
+    }
+
+    private boolean isProcessTrulyBackground() {
+        try {
+            android.app.ActivityManager.RunningAppProcessInfo info =
+                    new android.app.ActivityManager.RunningAppProcessInfo();
+            android.app.ActivityManager.getMyMemoryState(info);
+            return info.importance > android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE;
+        } catch (Throwable ignored) {
+            return !mAppInForeground;
+        }
+    }
+
+    private String extractPlainTextFromClipItem(ClipData.Item item) {
+        if (item == null) return "";
+        CharSequence t = item.getText();
+        if (t != null) {
+            String s = t.toString().trim();
+            if (!s.isEmpty()) return s;
+        }
+        String html = item.getHtmlText();
+        if (!TextUtils.isEmpty(html)) {
+            try {
+                CharSequence plain = android.os.Build.VERSION.SDK_INT >= 24
+                        ? android.text.Html.fromHtml(html, android.text.Html.FROM_HTML_MODE_LEGACY)
+                        : android.text.Html.fromHtml(html);
+                if (plain != null) {
+                    String s = plain.toString().trim();
+                    if (!s.isEmpty()) return s;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return "";
     }
 
     /**
@@ -612,8 +700,10 @@ public class XposedBigBang implements IXposedHookLoadPackage {
         }
         String cls = v.getClass().getName();
         String lower = cls.toLowerCase(java.util.Locale.US);
-        // Never treat a full-screen WebView / Surface / Compose root as an input box
-        if (lower.contains("webview") || lower.contains("flutterview") || lower.contains("surfaceview")) {
+        // Never treat a WebView / XWeb / TBS / Surface / Compose root as an input box (prevents WeChat Official Account handle-drag false popups!)
+        if (lower.contains("webview") || lower.contains("xweb") || lower.contains("tencent.smtt")
+                || lower.contains("tbs") || lower.contains("chromium") || lower.contains("contentview")
+                || lower.contains("flutterview") || lower.contains("surfaceview")) {
             return false;
         }
         if (cls.contains("CustomTextView") || cls.contains("MMFlexEdit") || cls.contains("PasterEdit")

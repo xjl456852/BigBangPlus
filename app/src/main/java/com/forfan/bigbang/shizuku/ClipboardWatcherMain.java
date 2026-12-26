@@ -195,7 +195,17 @@ public final class ClipboardWatcherMain {
             if (text == null || text.length() == 0) {
                 String html = item.getHtmlText();
                 if (html != null && !html.isEmpty()) {
-                    text = html;
+                    // Strip HTML markup cleanly when WebView/XWeb writes HTML-only ClipData
+                    String stripped = html.replaceAll("(?i)<br\\s*/?>", "\n")
+                            .replaceAll("(?i)</p>", "\n")
+                            .replaceAll("<[^>]+>", "")
+                            .replace("&nbsp;", " ")
+                            .replace("&amp;", "&")
+                            .replace("&lt;", "<")
+                            .replace("&gt;", ">")
+                            .replace("&quot;", "\"")
+                            .trim();
+                    text = stripped.isEmpty() ? html : stripped;
                 }
             }
 
