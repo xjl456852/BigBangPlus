@@ -53,6 +53,7 @@ import com.forfan.bigbang.ocr.OfflineOcrEngine;
 import com.forfan.bigbang.shizuku.PrivilegedClipboardMonitor;
 import com.forfan.bigbang.shizuku.ShizukuBridge;
 import com.forfan.bigbang.util.ArcTipViewController;
+import com.forfan.bigbang.util.BootStartGate;
 import com.forfan.bigbang.util.ConstantUtil;
 import com.forfan.bigbang.util.KeyPressedTipViewController;
 import com.forfan.bigbang.util.NotificationHelper;
@@ -104,7 +105,40 @@ public class BigBangMonitorService extends AccessibilityService {
     private static volatile BigBangMonitorService sInstance;
 
     public static boolean isServiceRunning() {
-        return sInstance != null;
+        BigBangMonitorService s = sInstance;
+        return s != null && !s.mDormantAwaitingBootAuth;
+    }
+
+    public static boolean isDormantAwaitingBootAuth() {
+        BigBangMonitorService s = sInstance;
+        return s != null && s.mDormantAwaitingBootAuth;
+    }
+
+    /**
+     * Immediately wakes a dormant AccessibilityService once the current boot session is authorized
+     * (either by System Auto-Start ON delivering BOOT_COMPLETED to `:boot`, or by manual app launch).
+     * Runs synchronously when invoked on the main thread so isServiceRunning() is immediately true.
+     */
+    public static void wakeFromDormantIfNeeded() {
+        final BigBangMonitorService s = sInstance;
+        if (s == null || !s.mDormantAwaitingBootAuth) {
+            return;
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            s.wakeFromDormantOnMain();
+        } else if (s.handler != null) {
+            s.handler.post(s::wakeFromDormantOnMain);
+        }
+    }
+
+    private void wakeFromDormantOnMain() {
+        if (sInstance != this || !mDormantAwaitingBootAuth) {
+            return;
+        }
+        Log.i(TAG, "Waking BigBangMonitorService from boot-dormant state");
+        mDormantAwaitingBootAuth = false;
+        initializeActiveComponents();
+        onActiveServiceConnected();
     }
 
     private static volatile long sLastCopyActivityOpenedMs = 0L;
@@ -449,6 +483,9 @@ public class BigBangMonitorService extends AccessibilityService {
     private int mLastSelectionIndex = -1;
     private long mLastSidebarHealCheckMs = 0L;
 
+    private volatile boolean mDormantAwaitingBootAuth = false;
+    private volatile boolean mActiveComponentsInitialized = false;
+
     String back;
     String home;
     String recent;
@@ -470,6 +507,25 @@ public class BigBangMonitorService extends AccessibilityService {
             configureServiceInfo(false);
             return;
         }
+
+        // Respect System Settings "Auto-Start (自启动)" OFF on reboot:
+        // Android's AccessibilityManagerService binds enabled AccessibilityServices even when OEM Auto-Start is OFF.
+        // Stay 100% dormant (zero UI, zero daemon, zero Root prompt, 0% CPU) until authorized by BOOT_COMPLETED or user launch!
+        if (!BootStartGate.isCurrentBootAuthorized(this)) {
+            Log.i(TAG, "Boot session not yet authorized; entering zero-CPU dormant mode");
+            mDormantAwaitingBootAuth = true;
+            configureDormantServiceInfo();
+            return;
+        }
+
+        initializeActiveComponents();
+    }
+
+    private void initializeActiveComponents() {
+        if (mActiveComponentsInitialized) {
+            return;
+        }
+        mActiveComponentsInitialized = true;
 
         back = getVitualNavigationKey(this, "accessibility_back", "com.android.systemui", "");
         home = getVitualNavigationKey(this, "accessibility_home", "com.android.systemui", "");
@@ -502,8 +558,6 @@ public class BigBangMonitorService extends AccessibilityService {
         intentFilter.addAction(ConstantUtil.VAULT_DIRECT_PASTE_ACK_BROADCAST);
         intentFilter.addAction(ConstantUtil.VAULT_SYNC_CLIPBOARD_BROADCAST);
         intentFilter.addAction(ConstantUtil.VAULT_OPEN_QUICK_OVERLAY_BROADCAST);
-        intentFilter.addAction(Intent.ACTION_USER_UNLOCKED);
-        intentFilter.addAction(Intent.ACTION_BOOT_COMPLETED);
         intentFilter.addAction(Intent.ACTION_SCREEN_ON);
         intentFilter.addAction(Intent.ACTION_USER_PRESENT);
         NotificationHelper.registerReceiverCompat(this, bigBangBroadcastReceiver, intentFilter, true);
@@ -530,6 +584,25 @@ public class BigBangMonitorService extends AccessibilityService {
         readWhiteList();
         readFloatWhiteList();
         PrivilegedClipboardMonitor.getInstance().ensureStarted(this);
+    }
+
+    /**
+     * Ultra-low-power dormant configuration used only on reboot while awaiting OS Auto-Start or manual launch.
+     * Subscribes to zero accessibility events and zero key filters (0% CPU / zero wakeups).
+     */
+    private void configureDormantServiceInfo() {
+        try {
+            AccessibilityServiceInfo info = getServiceInfo();
+            if (info == null) {
+                info = new AccessibilityServiceInfo();
+                info.feedbackType = FEEDBACK_GENERIC;
+            }
+            info.flags = 0;
+            info.eventTypes = 0;
+            info.notificationTimeout = 1000;
+            setServiceInfo(info);
+        } catch (Throwable ignored) {
+        }
     }
 
     /**
@@ -608,7 +681,7 @@ public class BigBangMonitorService extends AccessibilityService {
         mManualOcrCollecting = false;
         mManualOcrStopRequested = true;
         mScrollSessionSeq.incrementAndGet();
-        if (!isSecondaryUser()) {
+        if (!isSecondaryUser() && mActiveComponentsInitialized) {
             ArcTipViewController.getInstance().removeActionListener(actionListener);
             // Do NOT remove the floating sidebar in onDestroy() if user has floating ball enabled —
             // synchronously migrate from TYPE_ACCESSIBILITY_OVERLAY back to TYPE_APPLICATION_OVERLAY
@@ -620,9 +693,11 @@ public class BigBangMonitorService extends AccessibilityService {
             }
             OfflineOcrEngine.release();
         }
-        try {
-            unregisterReceiver(bigBangBroadcastReceiver);
-        } catch (Throwable ignored) {
+        if (isSecondaryUser() || mActiveComponentsInitialized) {
+            try {
+                unregisterReceiver(bigBangBroadcastReceiver);
+            } catch (Throwable ignored) {
+            }
         }
         if (mClipboardManager != null) {
             try {
@@ -664,10 +739,28 @@ public class BigBangMonitorService extends AccessibilityService {
     protected void onServiceConnected() {
         super.onServiceConnected();
         sInstance = this;
-        configureServiceInfo(false);
         if (isSecondaryUser()) {
+            configureServiceInfo(false);
             // Secondary user (USER 999) stays strictly relay-only: never touch sidebar or overlay permissions!
             return;
+        }
+        if (mDormantAwaitingBootAuth) {
+            if (!BootStartGate.isCurrentBootAuthorized(this)) {
+                configureDormantServiceInfo();
+                return;
+            }
+            mDormantAwaitingBootAuth = false;
+            initializeActiveComponents();
+        } else if (!mActiveComponentsInitialized) {
+            initializeActiveComponents();
+        }
+        onActiveServiceConnected();
+    }
+
+    private void onActiveServiceConnected() {
+        configureServiceInfo(false);
+        if (SPHelper.getBoolean(ConstantUtil.IS_SHOW_NOTIFY, false)) {
+            ListenClipboardService.start(this);
         }
         // Upgrade floating sidebar immediately to TYPE_ACCESSIBILITY_OVERLAY (penetrates Alipay/Banking!)
         // Also re-verify after 1.5s in case AccessibilityService bound right during cold boot before launcher settled.
@@ -677,6 +770,7 @@ public class BigBangMonitorService extends AccessibilityService {
             if (handler != null) {
                 handler.postDelayed(() -> {
                     if (sInstance == BigBangMonitorService.this
+                            && !mDormantAwaitingBootAuth
                             && SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
                         ArcTipViewController.getInstance().ensureAttachedAndVisible();
                         ArcTipViewController.getInstance().refreshOverlayWindowType();
@@ -684,7 +778,7 @@ public class BigBangMonitorService extends AccessibilityService {
                 }, 1500L);
             }
         }
-        // One-shot root probe + grant READ_CLIPBOARD/boot-keepalive + launch zero-focus privileged IClipboard daemon!
+        // One-shot root probe + grant READ_CLIPBOARD + launch zero-focus privileged IClipboard daemon!
         mClipboardIoExecutor.execute(() -> {
             try {
                 // Probe root synchronously first so cold-boot sRootState=-1 never skips privileged setup!
@@ -716,7 +810,7 @@ public class BigBangMonitorService extends AccessibilityService {
     @Override
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        if (isSecondaryUser()) return;
+        if (isSecondaryUser() || mDormantAwaitingBootAuth) return;
         try {
             ArcTipViewController.getInstance().onScreenOrientationChanged();
         } catch (Throwable ignored) {
@@ -725,7 +819,7 @@ public class BigBangMonitorService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (event == null) return;
+        if (event == null || mDormantAwaitingBootAuth) return;
         try {
             handleAccessibilityEventSafe(event);
         } catch (Throwable t) {
@@ -3269,6 +3363,9 @@ public class BigBangMonitorService extends AccessibilityService {
 
     @Override
     protected boolean onKeyEvent(KeyEvent paramKeyEvent) {
+        if (mDormantAwaitingBootAuth) {
+            return false;
+        }
         KeyPressedTipViewController.getInstance().onKeyEvent(paramKeyEvent);
         if (paramKeyEvent != null && paramKeyEvent.getAction() == KeyEvent.ACTION_UP) {
             int kc = paramKeyEvent.getKeyCode();
@@ -4285,22 +4382,6 @@ public class BigBangMonitorService extends AccessibilityService {
                 if (!PrivilegedClipboardMonitor.getInstance().isActive()) {
                     PrivilegedClipboardMonitor.getInstance().ensureStarted(BigBangMonitorService.this);
                 }
-            } else if (Intent.ACTION_USER_UNLOCKED.equals(action) || Intent.ACTION_BOOT_COMPLETED.equals(action)) {
-                readSettingFromSp();
-                if (SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
-                    ArcTipViewController.getInstance().ensureAttachedAndVisible();
-                    ArcTipViewController.getInstance().refreshOverlayWindowType();
-                }
-                mClipboardIoExecutor.execute(() -> {
-                    try {
-                        ShizukuBridge.checkRootSync();
-                        if (ShizukuBridge.isPermissionGranted()) {
-                            ShizukuBridge.grantOverlayViaShizuku(BigBangMonitorService.this);
-                        }
-                        PrivilegedClipboardMonitor.getInstance().ensureStarted(BigBangMonitorService.this);
-                    } catch (Throwable ignored) {
-                    }
-                });
             } else {
                 readSettingFromSp();
             }

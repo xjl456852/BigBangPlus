@@ -5,6 +5,7 @@ import android.os.Looper;
 import android.os.MessageQueue;
 
 import com.forfan.bigbang.onestep.AppManager;
+import com.forfan.bigbang.util.BootStartGate;
 import com.forfan.bigbang.util.NotificationHelper;
 import com.shang.commonjar.contentProvider.Global;
 
@@ -34,16 +35,35 @@ public class BigBangApp extends Application {
         super.onCreate();
         instance = this;
         installCrashRecorder();
+        // Isolated `:boot` canary process: stay ultra-lightweight (zero Root probe, zero UI/AppManager init)
+        if (isBootCanaryProcess()) {
+            return;
+        }
         Global.init(this);
         NotificationHelper.ensureChannels(this);
-        new Thread(com.forfan.bigbang.shizuku.ShizukuBridge::checkRootSync, "BigBang-RootInit").start();
-        Looper.myQueue().addIdleHandler(new MessageQueue.IdleHandler() {
-            @Override
-            public boolean queueIdle() {
-                AppManager.getInstance(BigBangApp.this);
-                return false;
+        // Only probe Root & preload AppManager when this boot session is authorized!
+        // Prevents SukiSU Root toasts & eager background work on reboot when System Auto-Start is OFF.
+        if (BootStartGate.isCurrentBootAuthorized(this)) {
+            new Thread(com.forfan.bigbang.shizuku.ShizukuBridge::checkRootSync, "BigBang-RootInit").start();
+            Looper.myQueue().addIdleHandler(new MessageQueue.IdleHandler() {
+                @Override
+                public boolean queueIdle() {
+                    AppManager.getInstance(BigBangApp.this);
+                    return false;
+                }
+            });
+        }
+    }
+
+    private static boolean isBootCanaryProcess() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                String proc = Application.getProcessName();
+                return proc != null && proc.endsWith(":boot");
             }
-        });
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     private void installCrashRecorder() {

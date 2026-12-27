@@ -49,6 +49,7 @@ import com.forfan.bigbang.ocr.OfflineOcrEngine;
 import com.forfan.bigbang.shizuku.PrivilegedClipboardMonitor;
 import com.forfan.bigbang.shizuku.ShizukuBridge;
 import com.forfan.bigbang.util.ArcTipViewController;
+import com.forfan.bigbang.util.BootStartGate;
 import com.forfan.bigbang.util.ConstantUtil;
 import com.forfan.bigbang.util.ToastUtil;
 import com.forfan.bigbang.util.XposedEnableUtil;
@@ -114,6 +115,7 @@ public class TextVaultActivity extends BaseActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        BootStartGate.authorizeCurrentBootAndWake(this);
         if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_LAUNCH_COLLECTOR_ONLY, false)) {
             finish();
             return;
@@ -164,6 +166,7 @@ public class TextVaultActivity extends BaseActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        BootStartGate.authorizeCurrentBootAndWake(this);
         PrivilegedClipboardMonitor.getInstance().ensureStarted(this);
         if (!BigBangMonitorService.isServiceRunning()
                 && ShizukuBridge.isPermissionGranted()

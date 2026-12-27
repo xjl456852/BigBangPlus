@@ -19,6 +19,7 @@ import com.forfan.bigbang.cropper.CropHandler;
 import com.forfan.bigbang.cropper.CropHelper;
 import com.forfan.bigbang.cropper.CropParams;
 import com.forfan.bigbang.cropper.handler.CropImage;
+import com.forfan.bigbang.util.BootStartGate;
 import com.forfan.bigbang.util.OcrAnalsyser;
 import com.forfan.bigbang.util.SnackBarUtil;
 import com.forfan.bigbang.util.ToastUtil;
@@ -37,6 +38,7 @@ public class OcrActivity extends BaseActivity implements View.OnClickListener, C
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        BootStartGate.authorizeCurrentBootAndWake(this);
         setContentView(R.layout.activity_orc);
         StatusBarCompat.setupStatusBarView(this, (ViewGroup) getWindow().getDecorView(), true, R.color.colorPrimary);
 

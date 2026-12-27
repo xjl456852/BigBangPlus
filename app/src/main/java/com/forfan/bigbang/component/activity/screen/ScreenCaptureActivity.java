@@ -25,6 +25,7 @@ import androidx.core.view.WindowCompat;
 import com.forfan.bigbang.R;
 import com.forfan.bigbang.component.base.BaseActivity;
 import com.forfan.bigbang.util.ArcTipViewController;
+import com.forfan.bigbang.util.BootStartGate;
 import com.forfan.bigbang.util.LogUtil;
 import com.forfan.bigbang.util.ToastUtil;
 import com.forfan.bigbang.view.MarkSizeView;
@@ -56,6 +57,7 @@ public class ScreenCaptureActivity extends BaseActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(null);
+        BootStartGate.authorizeCurrentBootAndWake(this);
         initCaptureUi(getIntent());
     }
 

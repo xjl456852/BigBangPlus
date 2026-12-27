@@ -33,6 +33,7 @@ import com.forfan.bigbang.component.base.BaseActivity;
 import com.forfan.bigbang.component.service.BigBangMonitorService;
 import com.forfan.bigbang.shizuku.ShizukuBridge;
 import com.forfan.bigbang.util.ArcTipViewController;
+import com.forfan.bigbang.util.BootStartGate;
 import com.forfan.bigbang.util.ConstantUtil;
 import com.forfan.bigbang.util.ToastUtil;
 import com.forfan.bigbang.util.UrlCountUtil;
@@ -74,6 +75,7 @@ public class SettingActivity extends BaseActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        BootStartGate.authorizeCurrentBootAndWake(this);
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         setContentView(R.layout.activity_setting);
         StatusBarCompat.setupStatusBarView(this, (ViewGroup) getWindow().getDecorView(), true, R.color.colorPrimary);
@@ -102,6 +104,7 @@ public class SettingActivity extends BaseActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        BootStartGate.authorizeCurrentBootAndWake(this);
         if (SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)
                 && (Settings.canDrawOverlays(this) || BigBangMonitorService.isServiceRunning())) {
             ArcTipViewController.getInstance().ensureAttachedAndVisible();

@@ -8,6 +8,7 @@ import android.service.quicksettings.TileService;
 
 import com.forfan.bigbang.component.activity.vault.TextVaultActivity;
 import com.forfan.bigbang.util.ArcTipViewController;
+import com.forfan.bigbang.util.BootStartGate;
 import com.forfan.bigbang.util.NotificationHelper;
 
 /**
@@ -30,6 +31,7 @@ public class ScrollCollectorTile extends TileService {
 
     @Override
     public void onClick() {
+        BootStartGate.authorizeCurrentBootAndWake(this);
         ArcTipViewController controller = ArcTipViewController.getInstance();
         controller.toggleFloatBall();
         Tile tile = getQsTile();

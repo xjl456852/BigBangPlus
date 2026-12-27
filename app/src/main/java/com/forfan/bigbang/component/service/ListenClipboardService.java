@@ -18,6 +18,7 @@ import com.forfan.bigbang.clipboard.ClipboardManagerCompat;
 import com.forfan.bigbang.component.activity.BigBangActivity;
 import com.forfan.bigbang.component.activity.setting.SettingActivity;
 import com.forfan.bigbang.util.ArcTipViewController;
+import com.forfan.bigbang.util.BootStartGate;
 import com.forfan.bigbang.util.ConstantUtil;
 import com.forfan.bigbang.util.LogUtil;
 import com.forfan.bigbang.util.NotificationHelper;
@@ -45,6 +46,7 @@ public final class ListenClipboardService extends Service {
     private boolean monitorClipborad = true;
     private boolean showFloatView = true;
     private boolean isForegroundShow = false;
+    private boolean mInitialized = false;
     private final ExecutorService mClipSyncExecutor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "BigBang-ListenClip-IO");
         t.setPriority(Thread.MIN_PRIORITY);
@@ -113,10 +115,11 @@ public final class ListenClipboardService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        if (BigBangMonitorService.isSecondaryUser()) {
+        if (BigBangMonitorService.isSecondaryUser() || !BootStartGate.isCurrentBootAuthorized(this)) {
             stopSelf();
             return;
         }
+        mInitialized = true;
         NotificationHelper.ensureChannels(this);
         mClipboardWatcher = ClipboardManagerCompat.create(this);
         Global.init(this);
@@ -137,14 +140,16 @@ public final class ListenClipboardService extends Service {
 
     @Override
     public void onDestroy() {
-        try {
-            unregisterReceiver(clipboardBroadcastReceiver);
-        } catch (Throwable ignored) {
+        if (mInitialized) {
+            try {
+                unregisterReceiver(clipboardBroadcastReceiver);
+            } catch (Throwable ignored) {
+            }
+            if (mClipboardWatcher != null) {
+                mClipboardWatcher.removePrimaryClipChangedListener(mOnPrimaryClipChangedListener);
+            }
+            ArcTipViewController.getInstance().removeActionListener(actionListener);
         }
-        if (mClipboardWatcher != null) {
-            mClipboardWatcher.removePrimaryClipChangedListener(mOnPrimaryClipChangedListener);
-        }
-        ArcTipViewController.getInstance().removeActionListener(actionListener);
         // NEVER remove the user's floating sidebar when Android stops an idle background service!
         // Sidebar lifecycle is owned by ArcTipViewController + BigBangMonitorService.
         if (handler != null) {
@@ -159,7 +164,7 @@ public final class ListenClipboardService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (BigBangMonitorService.isSecondaryUser()) {
+        if (BigBangMonitorService.isSecondaryUser() || !BootStartGate.isCurrentBootAuthorized(this) || !mInitialized) {
             stopSelf();
             return START_NOT_STICKY;
         }

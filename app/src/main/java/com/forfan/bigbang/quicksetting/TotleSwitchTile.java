@@ -12,6 +12,7 @@ import android.service.quicksettings.TileService;
 
 import com.forfan.bigbang.R;
 import com.forfan.bigbang.component.activity.TotalSwitchActivity;
+import com.forfan.bigbang.util.BootStartGate;
 import com.forfan.bigbang.util.ConstantUtil;
 import com.forfan.bigbang.util.NotificationHelper;
 import com.shang.commonjar.contentProvider.SPHelper;
@@ -43,6 +44,7 @@ public class TotleSwitchTile extends TileService {
 
     @Override
     public void onClick() {
+        BootStartGate.authorizeCurrentBootAndWake(this);
         Tile tile = getQsTile();
         if (tile != null) {
             Icon icon;

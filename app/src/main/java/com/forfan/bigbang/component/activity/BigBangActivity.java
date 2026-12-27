@@ -34,6 +34,7 @@ import com.forfan.bigbang.onestep.ResolveInfoWrap;
 import com.forfan.bigbang.translate.OfflineChineseDictionary;
 import com.forfan.bigbang.translate.PronunciationPlayer;
 import com.forfan.bigbang.translate.SmartTranslator;
+import com.forfan.bigbang.util.BootStartGate;
 import com.forfan.bigbang.util.ClipboardUtils;
 import com.forfan.bigbang.util.ColorUtil;
 import com.forfan.bigbang.util.ConstantUtil;
@@ -116,6 +117,7 @@ public class BigBangActivity extends BaseActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        BootStartGate.authorizeCurrentBootAndWake(this);
         try {
             init();
         } catch (Throwable e) {

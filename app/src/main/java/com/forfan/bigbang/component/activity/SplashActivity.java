@@ -9,6 +9,7 @@ import android.os.Bundle;
 
 import com.forfan.bigbang.BigBangApp;
 import com.forfan.bigbang.component.activity.setting.SettingActivity;
+import com.forfan.bigbang.util.BootStartGate;
 import com.forfan.bigbang.util.ConstantUtil;
 import com.forfan.bigbang.util.UrlCountUtil;
 
@@ -36,6 +37,7 @@ public class SplashActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        BootStartGate.authorizeCurrentBootAndWake(this);
         try {
             Intent intent = getIntent();
             String action = intent != null ? intent.getAction() : null;
