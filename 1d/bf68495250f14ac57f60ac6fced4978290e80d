@@ -1,0 +1,54 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/AndroidManifest.xml
+  h_7377e0f7ae09dc 272-273,288-292
+app/src/main/java/com/forfan/bigbang/BigBangApp.java
+  h_7377e0f7ae09dc 8,38-41,44-62,64-66
+app/src/main/java/com/forfan/bigbang/component/BootMainRelayReceiver.java
+  h_7377e0f7ae09dc 1-193
+app/src/main/java/com/forfan/bigbang/component/WakeUpBroadcastReceiver.java
+  h_7377e0f7ae09dc 11,14,16-25,28,37,39,44,52-53,55-57,61-62,64-71
+app/src/main/java/com/forfan/bigbang/component/activity/BigBangActivity.java
+  h_7377e0f7ae09dc 37,120
+app/src/main/java/com/forfan/bigbang/component/activity/OcrActivity.java
+  h_7377e0f7ae09dc 22,41
+app/src/main/java/com/forfan/bigbang/component/activity/SplashActivity.java
+  h_7377e0f7ae09dc 12,40
+app/src/main/java/com/forfan/bigbang/component/activity/TotalSwitchActivity.java
+  h_7377e0f7ae09dc 7,15
+app/src/main/java/com/forfan/bigbang/component/activity/UniversalCopyActivity.java
+  h_7377e0f7ae09dc 8,17
+app/src/main/java/com/forfan/bigbang/component/activity/screen/ScreenCaptureActivity.java
+  h_7377e0f7ae09dc 28,60
+app/src/main/java/com/forfan/bigbang/component/activity/setting/SettingActivity.java
+  h_7377e0f7ae09dc 36,78,107
+app/src/main/java/com/forfan/bigbang/component/activity/vault/TextVaultActivity.java
+  h_7377e0f7ae09dc 52,118,169
+app/src/main/java/com/forfan/bigbang/component/service/BigBangMonitorService.java
+  h_7377e0f7ae09dc 56,108-141,486-488,511-529,589-607,684,696-700,743,747-764,773,781,813,822,3366-3368
+app/src/main/java/com/forfan/bigbang/component/service/ListenClipboardService.java
+  h_7377e0f7ae09dc 21,49,118,122,143-151,167
+app/src/main/java/com/forfan/bigbang/quicksetting/GlobalCopyTile.java
+  h_7377e0f7ae09dc 9,16
+app/src/main/java/com/forfan/bigbang/quicksetting/ScreenCaptureTile.java
+  h_7377e0f7ae09dc 9,16
+app/src/main/java/com/forfan/bigbang/quicksetting/ScrollCollectorTile.java
+  h_7377e0f7ae09dc 11,34
+app/src/main/java/com/forfan/bigbang/quicksetting/TotleSwitchTile.java
+  h_7377e0f7ae09dc 15,47
+app/src/main/java/com/forfan/bigbang/shizuku/ShizukuBridge.java
+  h_7377e0f7ae09dc 396-397,474-494
+app/src/main/java/com/forfan/bigbang/util/BootStartGate.java
+  h_7377e0f7ae09dc 1-221
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1dbf68495250f14ac57f60ac6fced4978290e80d",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
