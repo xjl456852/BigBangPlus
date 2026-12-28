@@ -1,0 +1,20 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/component/WakeUpBroadcastReceiver.java
+  h_7377e0f7ae09dc 13-14,16,19-25,29-31,57,59-63,67-88,90-114
+app/src/main/java/com/forfan/bigbang/shizuku/ShizukuBridge.java
+  h_7377e0f7ae09dc 396-398,407,465,473-475,489-491
+app/src/main/java/com/forfan/bigbang/util/BootStartGate.java
+  h_7377e0f7ae09dc 5,16-17,21-22,24-28,31,37-44,50-62,67-82,87,100-103,105-118,122-123,137,158,171-201,222-376,457-471
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "05ddb1c17bead3210825c1391fe710c315f8aa4a",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
