@@ -10,22 +10,25 @@ import android.util.Log;
 import com.forfan.bigbang.component.service.BigBangMonitorService;
 import com.forfan.bigbang.util.BootStartGate;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 /**
- * Isolated `:boot` Process Canary Receiver (v2.10.19).
+ * Isolated `:boot` Process Canary Receiver (v2.10.20).
  *
  * Declared with `android:process=":boot"` in AndroidManifest.xml so it NEVER shares a process with
- * BigBangMonitorService (AccessibilityService). Because `:boot` is strictly cold/dead on reboot:
- * - When System Settings "Auto-Start (自启动)" is OFF:
- *   ColorOS (OplusAppStartupManager#validStartProcessFromBroadcast), MIUI/HyperOS, OriginOS, and
- *   AOSP block cold-starting `:boot` -> this receiver NEVER executes -> BigBangMonitorService in
- *   the main process stays 100% dormant (zero sidebar, zero daemon, zero Root toasts, 0% CPU).
- * - When System Settings "Auto-Start (自启动)" is ON:
- *   OS launches `:boot` and delivers BOOT_COMPLETED -> this receiver verifies AOSP AppOps,
- *   writes the current BOOT_COUNT atomically via BootStartGate, and relays to BootMainRelayReceiver
- *   in the main process to wake BigBangMonitorService & attach the sidebar.
+ * BigBangMonitorService (AccessibilityService):
+ * - On non-exempt ROMs / non-root devices, `:boot` stays cold so OS Auto-Start blocks BOOT_COMPLETED natively.
+ * - On ColorOS / Realme UI / OxygenOS (where enabled AccessibilityService, Recents lock, or battery whitelist
+ *   causes OplusAppStartupManager to still deliver BOOT_COMPLETED even when "自启动" is OFF), runs an async
+ *   read-only verification of `/data/oplus/os/startup/startup_dynamic_list.xml` (type="1", switch="0"|"1"):
+ *   * switch="0" (Auto-Start OFF) -> DENY: aborts immediately, leaves BigBangMonitorService 100% dormant!
+ *   * switch="1" (Auto-Start ON)  -> ALLOW: persists BOOT_COUNT token and relays to BootMainRelayReceiver!
  */
 public class WakeUpBroadcastReceiver extends BroadcastReceiver {
     private static final String TAG = "WakeUpBootCanary";
+    private static final AtomicBoolean sChecking = new AtomicBoolean(false);
+    private static volatile long sDeniedBootToken = -2L;
+    private static volatile long sAllowedBootToken = -2L;
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -51,17 +54,64 @@ public class WakeUpBroadcastReceiver extends BroadcastReceiver {
         final Context appCtx = context.getApplicationContext();
         final boolean isPackageReplacedOrManualWake = Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
                 || "com.xjl.bigbangplus.wake".equals(action);
+        final long curBootToken = BootStartGate.getCurrentBootToken(appCtx);
 
-        // Standard AOSP zero-root check: abort cleanly if android:boot_completed AppOp is explicitly denied
-        if (!isPackageReplacedOrManualWake && BootStartGate.isBootCompletedAppOpDenied(appCtx)) {
-            Log.i(TAG, "BOOT_COMPLETED AppOp denied; staying dormant");
+        // Package update or explicit manual wake always authorizes the current already-running session
+        if (isPackageReplacedOrManualWake) {
+            BootStartGate.appendDiagnosticLog(appCtx,
+                    "boot=" + curBootToken + " action=" + action + " decision=ALLOW(pkg_replaced_or_wake)");
+            authorizeAndRelayToMain(appCtx, action);
             return;
         }
 
-        // Persist cross-process boot authorization token before waking main process
-        BootStartGate.markCurrentBootAuthorizedOnly(appCtx);
+        // Fast per-boot dedup across back-to-back BOOT_COMPLETED / QUICKBOOT_POWERON / OPLUS broadcasts
+        if (sDeniedBootToken == curBootToken) {
+            Log.i(TAG, "Boot " + curBootToken + " already denied; ignoring duplicate " + action);
+            return;
+        }
+        if (sAllowedBootToken == curBootToken) {
+            Log.i(TAG, "Boot " + curBootToken + " already allowed; ignoring duplicate " + action);
+            return;
+        }
+        if (!sChecking.compareAndSet(false, true)) {
+            return;
+        }
 
-        // Hand off startup work to internal main-process BootMainRelayReceiver
+        final PendingResult pendingResult = goAsync();
+        Thread worker = new Thread(() -> {
+            try {
+                BootStartGate.PolicyDecision decision = BootStartGate.checkSystemAutoStartPolicy(appCtx);
+                Log.i(TAG, "Boot policy check: boot=" + curBootToken + " action=" + action
+                        + " policy=" + decision.policy + " reason=" + decision.reason);
+                BootStartGate.appendDiagnosticLog(appCtx,
+                        "boot=" + curBootToken + " action=" + action
+                                + " decision=" + decision.policy + "(" + decision.reason + ")");
+
+                if (decision.policy == BootStartGate.Policy.DENY) {
+                    sDeniedBootToken = curBootToken;
+                    return;
+                }
+
+                sAllowedBootToken = curBootToken;
+                authorizeAndRelayToMain(appCtx, action);
+            } catch (Throwable t) {
+                Log.e(TAG, "Canary boot check error", t);
+            } finally {
+                sChecking.set(false);
+                if (pendingResult != null) {
+                    try {
+                        pendingResult.finish();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }, "BigBang-BootCanary");
+        worker.setPriority(Thread.NORM_PRIORITY);
+        worker.start();
+    }
+
+    private static void authorizeAndRelayToMain(Context appCtx, String action) {
+        BootStartGate.markCurrentBootAuthorizedOnly(appCtx);
         try {
             Intent relay = new Intent(appCtx, BootMainRelayReceiver.class);
             relay.putExtra(BootMainRelayReceiver.EXTRA_ORIGIN_ACTION, action);

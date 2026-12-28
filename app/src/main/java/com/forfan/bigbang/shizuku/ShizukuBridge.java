@@ -393,8 +393,9 @@ public final class ShizukuBridge {
         }
         try {
             String pkg = context.getPackageName();
-            // 1. Unlock Android 13-17 "Restricted Settings", Overlay, Background Clipboard Read & Doze Whitelist
-            //    NOTE: NEVER touch BOOT_COMPLETED appop so System Settings "Auto-Start (自启动)" OFF/ON is 100% respected!
+            // 1. Unlock Android 13-17 "Restricted Settings", Overlay & Background Clipboard Read
+            //    NOTE: NEVER override BOOT_COMPLETED, RUN_ANY_IN_BACKGROUND, or deviceidle whitelist so
+            //    ColorOS / Android System Auto-Start & Battery settings are 100% respected!
             try {
                 runShellForText(
                         "appops set " + pkg + " ACCESS_RESTRICTED_SETTINGS allow >/dev/null 2>&1 || true; "
@@ -403,9 +404,7 @@ public final class ShizukuBridge {
                                 + "appops set --uid " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true; "
                                 + "appops set " + pkg + " READ_CLIPBOARD allow >/dev/null 2>&1 || true; "
                                 + "appops set --uid " + pkg + " READ_CLIPBOARD allow >/dev/null 2>&1 || true; "
-                                + "appops set " + pkg + " RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 || true; "
-                                + "appops set " + pkg + " AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore >/dev/null 2>&1 || true; "
-                                + "dumpsys deviceidle whitelist +" + pkg + " >/dev/null 2>&1 || true");
+                                + "appops set " + pkg + " AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore >/dev/null 2>&1 || true");
             } catch (Throwable ignored) {
             }
             // 2. Enable (or force-rebind if already listed but unbound) AccessibilityService cleanly
@@ -463,9 +462,7 @@ public final class ShizukuBridge {
                             + "appops set " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true; "
                             + "appops set --uid " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true; "
                             + "appops set " + pkg + " READ_CLIPBOARD allow >/dev/null 2>&1 || true; "
-                            + "appops set --uid " + pkg + " READ_CLIPBOARD allow >/dev/null 2>&1 || true; "
-                            + "appops set " + pkg + " RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 || true; "
-                            + "dumpsys deviceidle whitelist +" + pkg + " >/dev/null 2>&1 || true");
+                            + "appops set --uid " + pkg + " READ_CLIPBOARD allow >/dev/null 2>&1 || true");
             return true;
         } catch (Throwable e) {
             return false;
@@ -473,8 +470,9 @@ public final class ShizukuBridge {
     }
 
     /**
-     * One-time cleanup on upgrade to v2.10.19: restores BOOT_COMPLETED, START_FOREGROUND &
-     * RUN_IN_BACKGROUND appops back to system default so ColorOS / Android System Auto-Start OFF/ON works faithfully.
+     * One-time cleanup on upgrade to v2.10.20: restores BOOT_COMPLETED, START_FOREGROUND,
+     * RUN_IN_BACKGROUND & RUN_ANY_IN_BACKGROUND appops back to system default so ColorOS / Android
+     * System Auto-Start OFF/ON works faithfully.
      */
     public static void resetLegacyBootAppOpToDefault(Context context) {
         if (!isPermissionGranted() || context == null) {
@@ -488,7 +486,9 @@ public final class ShizukuBridge {
                             + "appops set " + pkg + " START_FOREGROUND default >/dev/null 2>&1 || true; "
                             + "appops set --uid " + pkg + " START_FOREGROUND default >/dev/null 2>&1 || true; "
                             + "appops set " + pkg + " RUN_IN_BACKGROUND default >/dev/null 2>&1 || true; "
-                            + "appops set --uid " + pkg + " RUN_IN_BACKGROUND default >/dev/null 2>&1 || true");
+                            + "appops set --uid " + pkg + " RUN_IN_BACKGROUND default >/dev/null 2>&1 || true; "
+                            + "appops set " + pkg + " RUN_ANY_IN_BACKGROUND default >/dev/null 2>&1 || true; "
+                            + "appops set --uid " + pkg + " RUN_ANY_IN_BACKGROUND default >/dev/null 2>&1 || true");
         } catch (Throwable ignored) {
         }
     }
