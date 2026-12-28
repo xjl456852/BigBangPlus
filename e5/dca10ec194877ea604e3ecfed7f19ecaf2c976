@@ -1,0 +1,26 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/component/activity/vault/ClipboardSettingsDialog.java
+  h_7377e0f7ae09dc 116,148
+app/src/main/java/com/forfan/bigbang/component/activity/vault/TextVaultActivity.java
+  h_7377e0f7ae09dc 92-95,646,687-691,693-696,699-724,727,729,731-733,737-760,811,813,819,825-850,856,858,860-862,893-897,899,908,913,915-918,985-987,991,998,1006,1020,1033,1035-1036,1119-1124,1126-1138,1293-1294,1297,1376,1510-1518,1520
+app/src/main/java/com/forfan/bigbang/shizuku/ClipboardWatcherMain.java
+  h_7377e0f7ae09dc 202,206
+app/src/main/java/com/forfan/bigbang/vault/QuickVaultOverlayController.java
+  h_7377e0f7ae09dc 114-117,200-203,1036-1040,1044-1063,1066,1068,1070-1072,1077-1099,1105,1143-1147,1149,1157,1162-1163,1232-1233,1239-1245,1250-1253,1432,1434,1436
+app/src/main/java/com/forfan/bigbang/vault/TextVaultManager.java
+  h_7377e0f7ae09dc 75,116,123-124,138-143,292,308-311,315,355,413-420,425,427,445-447,453-490,513,517-540,545-548,557-558,623-631,637-667,675-676,678,680,684,686,689,707-708,712-715,719,730,880-881,884,934-935,938,1149-1164,1192-1194,1201,1214-1217,1219-1232,1284,1397-1434,1506,1519
+app/src/xposed/java/com/shang/xposed/XposedBigBang.java
+  h_7377e0f7ae09dc 405-410,418-420
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e5dca10ec194877ea604e3ecfed7f19ecaf2c976",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
