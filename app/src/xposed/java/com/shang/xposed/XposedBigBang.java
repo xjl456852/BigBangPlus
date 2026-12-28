@@ -402,9 +402,12 @@ public class XposedBigBang implements IXposedHookLoadPackage {
     private String extractPlainTextFromClipItem(ClipData.Item item) {
         if (item == null) return "";
         CharSequence t = item.getText();
-        if (t != null) {
-            String s = t.toString().trim();
-            if (!s.isEmpty()) return s;
+        if (t != null && t.length() > 0) {
+            String raw = t.toString();
+            if (!raw.trim().isEmpty()) return raw;
+            for (int i = 0; i < raw.length(); i++) {
+                if (raw.charAt(i) > '\u0020') return raw;
+            }
         }
         String html = item.getHtmlText();
         if (!TextUtils.isEmpty(html)) {
@@ -412,9 +415,9 @@ public class XposedBigBang implements IXposedHookLoadPackage {
                 CharSequence plain = android.os.Build.VERSION.SDK_INT >= 24
                         ? android.text.Html.fromHtml(html, android.text.Html.FROM_HTML_MODE_LEGACY)
                         : android.text.Html.fromHtml(html);
-                if (plain != null) {
-                    String s = plain.toString().trim();
-                    if (!s.isEmpty()) return s;
+                if (plain != null && plain.length() > 0) {
+                    String raw = plain.toString();
+                    if (!raw.trim().isEmpty()) return raw;
                 }
             } catch (Throwable ignored) {
             }

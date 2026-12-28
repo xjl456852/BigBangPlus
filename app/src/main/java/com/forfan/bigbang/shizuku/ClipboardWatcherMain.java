@@ -199,12 +199,11 @@ public final class ClipboardWatcherMain {
                     String stripped = html.replaceAll("(?i)<br\\s*/?>", "\n")
                             .replaceAll("(?i)</p>", "\n")
                             .replaceAll("<[^>]+>", "")
-                            .replace("&nbsp;", " ")
+                            .replace("&nbsp;", "\u00A0")
                             .replace("&amp;", "&")
                             .replace("&lt;", "<")
                             .replace("&gt;", ">")
-                            .replace("&quot;", "\"")
-                            .trim();
+                            .replace("&quot;", "\"");
                     text = stripped.isEmpty() ? html : stripped;
                 }
             }

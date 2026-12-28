@@ -111,7 +111,10 @@ public class QuickVaultOverlayController {
     private final List<String> mBangLeadingSpaces = new ArrayList<>();
     private final List<Boolean> mBangSelected = new ArrayList<>();
 
-    private String mCurrentCategory = TextVaultManager.CAT_ALL;
+    private String mFilterContentType = TextVaultManager.CAT_ALL;
+    private boolean mFilterFavorite = false;
+    private boolean mFilterPinned = false;
+    private boolean mFilterLink = false;
     private String mCurrentQuery = "";
     private String mSourcePackage = "";
     private int mSourceUserId = 0;
@@ -194,7 +197,10 @@ public class QuickVaultOverlayController {
         dismissInternal();
         mSourcePackage = sourcePackage == null ? "" : sourcePackage;
         mSourceUserId = sourceUserId;
-        mCurrentCategory = TextVaultManager.CAT_ALL;
+        mFilterContentType = TextVaultManager.CAT_ALL;
+        mFilterFavorite = false;
+        mFilterPinned = false;
+        mFilterLink = false;
         mCurrentQuery = "";
 
         DisplayMetrics dm = new DisplayMetrics();
@@ -1027,46 +1033,76 @@ public class QuickVaultOverlayController {
         mShowing = false;
     }
 
+    private boolean hasAnyActiveFilter() {
+        return mFilterFavorite || mFilterPinned || mFilterLink
+                || !TextVaultManager.CAT_ALL.equals(mFilterContentType);
+    }
+
     private void rebuildCategoryPills() {
         if (mCatRow == null) return;
         mCatRow.removeAllViews();
-        String[][] cats = new String[][]{
-                {TextVaultManager.CAT_ALL, "全部"},
-                {TextVaultManager.CAT_PINNED, "📌 置顶"},
+
+        addOverlayFilterChip("全部", !hasAnyActiveFilter(), "#00BFA5", v -> {
+            mFilterFavorite = false;
+            mFilterPinned = false;
+            mFilterLink = false;
+            mFilterContentType = TextVaultManager.CAT_ALL;
+            rebuildCategoryPills();
+            refreshList();
+        });
+        addOverlayFilterChip("⭐ 收藏", mFilterFavorite, "#D81B60", v -> {
+            mFilterFavorite = !mFilterFavorite;
+            rebuildCategoryPills();
+            refreshList();
+        });
+        addOverlayFilterChip("📌 置顶", mFilterPinned, "#D97706", v -> {
+            mFilterPinned = !mFilterPinned;
+            rebuildCategoryPills();
+            refreshList();
+        });
+        String[][] types = new String[][]{
                 {TextVaultManager.CAT_TEXT, "文字"},
                 {TextVaultManager.CAT_IMAGE, "🖼️ 图片"},
-                {TextVaultManager.CAT_FILE, "📎 文件"},
-                {TextVaultManager.CAT_LINK, "🔗 链接"}
+                {TextVaultManager.CAT_FILE, "📎 文件"}
         };
-        for (String[] pair : cats) {
+        for (String[] pair : types) {
             final String key = pair[0];
-            boolean active = key.equals(mCurrentCategory);
-            TextView chip = new TextView(mUiContext);
-            chip.setText(pair[1]);
-            chip.setTextColor(active ? Color.WHITE : Color.parseColor("#CBD5E1"));
-            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-            chip.getPaint().setFakeBoldText(active);
-            chip.setPadding(dp(12), dp(5), dp(12), dp(5));
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(active ? Color.parseColor("#00BFA5") : Color.parseColor("#22FFFFFF"));
-            bg.setCornerRadius(dp(14));
-            chip.setBackground(bg);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.rightMargin = dp(6);
-            chip.setOnClickListener(v -> {
-                mCurrentCategory = key;
+            boolean active = key.equals(mFilterContentType);
+            addOverlayFilterChip(pair[1], active, "#00BFA5", v -> {
+                mFilterContentType = active ? TextVaultManager.CAT_ALL : key;
                 rebuildCategoryPills();
                 refreshList();
             });
-            mCatRow.addView(chip, lp);
         }
+        addOverlayFilterChip("🔗 链接", mFilterLink, "#0284C7", v -> {
+            mFilterLink = !mFilterLink;
+            rebuildCategoryPills();
+            refreshList();
+        });
+    }
+
+    private void addOverlayFilterChip(String label, boolean active, String activeColorHex, View.OnClickListener listener) {
+        TextView chip = new TextView(mUiContext);
+        chip.setText(label);
+        chip.setTextColor(active ? Color.WHITE : Color.parseColor("#CBD5E1"));
+        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        chip.getPaint().setFakeBoldText(active);
+        chip.setPadding(dp(11), dp(5), dp(11), dp(5));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(active ? Color.parseColor(activeColorHex) : Color.parseColor("#22FFFFFF"));
+        bg.setCornerRadius(dp(14));
+        chip.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = dp(6);
+        chip.setOnClickListener(listener);
+        mCatRow.addView(chip, lp);
     }
 
     private void refreshList() {
         if (mListContainer == null) return;
         List<TextVaultManager.VaultEntry> list = TextVaultManager.getInstance(mAppContext)
-                .searchEntries(mCurrentQuery, mCurrentCategory);
+                .searchEntries(mCurrentQuery, mFilterContentType, mFilterFavorite, mFilterPinned, mFilterLink);
         if (mTvCount != null) {
             mTvCount.setText(list.size() + " 条");
         }
@@ -1104,9 +1140,13 @@ public class QuickVaultOverlayController {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(10), dp(9), dp(10), dp(9));
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(entry.pinned ? Color.parseColor("#2A3949AB") : Color.parseColor("#18FFFFFF"));
+        int cardFill = entry.pinned ? Color.parseColor("#2A3949AB")
+                : (entry.favorite ? Color.parseColor("#2AD81B60") : Color.parseColor("#18FFFFFF"));
+        int cardStroke = entry.pinned ? Color.parseColor("#88F59E0B")
+                : (entry.favorite ? Color.parseColor("#88F472B6") : Color.parseColor("#24FFFFFF"));
+        bg.setColor(cardFill);
         bg.setCornerRadius(dp(12));
-        bg.setStroke(dp(1), entry.pinned ? Color.parseColor("#88F59E0B") : Color.parseColor("#24FFFFFF"));
+        bg.setStroke(dp(1), cardStroke);
         card.setBackground(bg);
         LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1114,12 +1154,13 @@ public class QuickVaultOverlayController {
         card.setLayoutParams(cardLp);
 
         TextView meta = new TextView(mUiContext);
-        String prefix = entry.pinned ? "📌 置顶 · " : "";
+        String prefix = (entry.pinned ? "📌 置顶 · " : "") + (entry.favorite ? "⭐ 已收藏 · " : "");
         String sizeInfo = entry.isText()
                 ? ((entry.text == null ? 0 : entry.text.length()) + "字")
                 : TextVaultManager.formatFileSize(entry.fileSize);
         meta.setText(prefix + fmt.format(new Date(entry.timestamp)) + " · " + entry.method + " · " + sizeInfo);
-        meta.setTextColor(entry.pinned ? Color.parseColor("#FCD34D") : Color.parseColor("#5EEAD4"));
+        meta.setTextColor(entry.pinned ? Color.parseColor("#FCD34D")
+                : (entry.favorite ? Color.parseColor("#F9A8D4") : Color.parseColor("#5EEAD4")));
         meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         card.addView(meta);
 
@@ -1188,18 +1229,28 @@ public class QuickVaultOverlayController {
             actions.addView(makeSmallBtn("直接粘贴", "#00BFA5", v -> triggerPasteText(entry.text)));
             actions.addView(makeSmallBtn("分词粘贴", "#3949AB", v -> openInlineBigBang(entry.text)));
         } else if (entry.isImage()) {
-            actions.addView(makeSmallBtn("粘贴/复制图", "#00BFA5", v -> triggerPasteEntry(entry)));
-            actions.addView(makeSmallBtn("OCR分词贴", "#8E24AA", v -> runImageOcrInline(entry)));
+            actions.addView(makeSmallBtn("粘贴图", "#00BFA5", v -> triggerPasteEntry(entry)));
+            actions.addView(makeSmallBtn("OCR分词", "#8E24AA", v -> runImageOcrInline(entry)));
         } else {
             actions.addView(makeSmallBtn("复制文件", "#00BFA5", v -> triggerPasteEntry(entry)));
             actions.addView(makeSmallBtn("分享", "#3949AB", v -> shareMediaFile(entry)));
         }
 
-        actions.addView(makeSmallBtn(entry.pinned ? "取消顶" : "置顶", "#D97706", v -> {
+        actions.addView(makeSmallBtn(entry.favorite ? "已收藏" : "收藏",
+                entry.favorite ? "#D81B60" : "#7E57C2", v -> {
+                    boolean fav = TextVaultManager.getInstance(mAppContext).toggleFavorite(entry.id);
+                    ToastUtil.show(fav ? "⭐ 已收藏（永久存储）" : "已取消收藏");
+                    refreshList();
+                }));
+        actions.addView(makeSmallBtn(entry.pinned ? "取顶" : "置顶", "#D97706", v -> {
             TextVaultManager.getInstance(mAppContext).togglePin(entry.id);
             refreshList();
         }));
         actions.addView(makeSmallBtn("删", "#DC2626", v -> {
+            if (entry.favorite) {
+                ToastUtil.show("已收藏内容受永久保护，请取消收藏或在历史中心确认删除");
+                return;
+            }
             TextVaultManager.getInstance(mAppContext).deleteEntry(entry.id);
             refreshList();
         }));
@@ -1378,10 +1429,11 @@ public class QuickVaultOverlayController {
         d.setColor(Color.parseColor(colorHex));
         d.setCornerRadius(dp(8));
         tv.setBackground(d);
+        boolean compact = label.length() <= 3;
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                label.length() <= 2 ? ViewGroup.LayoutParams.WRAP_CONTENT : 0,
+                compact ? ViewGroup.LayoutParams.WRAP_CONTENT : 0,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                label.length() <= 2 ? 0f : 1f);
+                compact ? 0f : 1f);
         lp.rightMargin = dp(4);
         tv.setLayoutParams(lp);
         tv.setOnClickListener(listener);

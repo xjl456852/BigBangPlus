@@ -113,7 +113,7 @@ public final class ClipboardSettingsDialog {
         // 5. Max history count presets + custom entry
         int curMax = TextVaultManager.getMaxHistoryCount();
         TextView tvMax = new TextView(context);
-        tvMax.setText("最大历史保存条数：" + (curMax == 0 ? "无限制" : (curMax + " 条")) + "（置顶项永不清理）");
+        tvMax.setText("最大历史保存条数：" + (curMax == 0 ? "无限制" : (curMax + " 条")) + "（⭐ 收藏与 📌 置顶永不清理）");
         tvMax.setTextColor(Color.parseColor("#0F172A"));
         tvMax.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         tvMax.getPaint().setFakeBoldText(true);
@@ -145,7 +145,7 @@ public final class ClipboardSettingsDialog {
         }
         Runnable refreshChips = () -> {
             int activeMax = TextVaultManager.getMaxHistoryCount();
-            tvMax.setText("最大历史保存条数：" + (activeMax == 0 ? "无限制" : (activeMax + " 条")) + "（置顶项永不清理）");
+            tvMax.setText("最大历史保存条数：" + (activeMax == 0 ? "无限制" : (activeMax + " 条")) + "（⭐ 收藏与 📌 置顶永不清理）");
             for (int i = 0; i < presets.length; i++) {
                 boolean selected = (presets[i] == activeMax);
                 chipViews[i].setTextColor(selected ? Color.WHITE : Color.parseColor("#334155"));

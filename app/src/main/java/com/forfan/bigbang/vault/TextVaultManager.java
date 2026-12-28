@@ -72,6 +72,7 @@ public class TextVaultManager {
     public static final String TYPE_FILE = "file";
 
     public static final String CAT_ALL = "all";
+    public static final String CAT_FAVORITE = "favorite";
     public static final String CAT_PINNED = "pinned";
     public static final String CAT_TEXT = "text";
     public static final String CAT_IMAGE = "image";
@@ -112,13 +113,15 @@ public class TextVaultManager {
         public String method;
         public long timestamp;
 
-        // v2.0 Pro Multimedia & Pin fields (backwards compatible with v1.x JSON!)
+        // v2.0+ Pro Multimedia, Pin & Permanent Favorite fields (backwards compatible with legacy JSON!)
         public String entryType;
         public String mediaPath;
         public String mimeType;
         public String fileName;
         public long fileSize;
         public boolean pinned;
+        public boolean favorite;
+        public long favoritedAt;
 
         public VaultEntry() {
         }
@@ -132,6 +135,12 @@ public class TextVaultManager {
             this.timestamp = System.currentTimeMillis();
             this.entryType = TYPE_TEXT;
             this.pinned = false;
+            this.favorite = false;
+            this.favoritedAt = 0L;
+        }
+
+        public boolean isProtected() {
+            return pinned || favorite;
         }
 
         public String getEffectiveType() {
@@ -280,7 +289,7 @@ public class TextVaultManager {
     }
 
     public void markSelfClipboardWrite(String content) {
-        String fp = TextUtils.isEmpty(content) ? "__MEDIA__" : fingerprint(content);
+        String fp = TextUtils.isEmpty(content) ? "__MEDIA__" : exactTextKey(content);
         mLastSelfWriteFp = fp;
         mLastSelfWriteElapsedMs = SystemClock.elapsedRealtime();
         if (!"__MEDIA__".equals(fp)) {
@@ -296,14 +305,14 @@ public class TextVaultManager {
      */
     public void armClipboardGuard(String realText, String sourcePackage) {
         if (TextUtils.isEmpty(realText)) return;
-        String trimmed = realText.trim();
-        if (trimmed.isEmpty()) return;
-        mGuardedRealText = trimmed;
-        mGuardedRealFp = fingerprint(trimmed);
+        String cleaned = cleanStoredText(realText);
+        if (cleaned.isEmpty()) return;
+        mGuardedRealText = cleaned;
+        mGuardedRealFp = exactTextKey(cleaned);
         mGuardedSourcePkg = sourcePackage == null ? "" : sourcePackage;
         mGuardedArmedElapsedMs = SystemClock.elapsedRealtime();
         mGuardedHijackDetected = false;
-        markSelfClipboardWrite(trimmed);
+        markSelfClipboardWrite(cleaned);
     }
 
     public boolean isClipboardGuardSuppressing() {
@@ -343,7 +352,7 @@ public class TextVaultManager {
                     ClipData clip = cm.getPrimaryClip();
                     if (clip != null && clip.getItemCount() > 0 && clip.getItemAt(0) != null) {
                         CharSequence cur = clip.getItemAt(0).getText();
-                        if (cur == null || !mGuardedRealFp.equals(fingerprint(cur.toString().trim()))) {
+                        if (cur == null || !mGuardedRealFp.equals(exactTextKey(cleanStoredText(cur.toString())))) {
                             needsRestore = true;
                         }
                     } else {
@@ -401,12 +410,21 @@ public class TextVaultManager {
         return new File(getVaultDir(), "vault.json");
     }
 
+    /**
+     * Dedicated redundant backup file for permanently stored Favorites.
+     * Guarantees favorited items survive even unexpected process kills or main JSON corruption.
+     */
+    private File getFavoritesBackupFile() {
+        return new File(getVaultDir(), "vault_favorites_backup.json");
+    }
+
     public synchronized List<VaultEntry> loadEntries() {
         File file = getVaultFile();
         if (!file.exists()) {
             mCachedEntries = new ArrayList<>();
+            recoverMissingFavoritesFromBackupLocked();
             mLastLoadedModified = 0L;
-            return new ArrayList<>(mCachedEntries);
+            return buildOrderedCopyLocked();
         }
         long mod = file.lastModified();
         if (mCachedEntries != null && mod == mLastLoadedModified) {
@@ -424,12 +442,52 @@ public class TextVaultManager {
                 List<VaultEntry> list = mGson.fromJson(json, listType);
                 mCachedEntries = list != null ? list : new ArrayList<>();
             }
+            if (recoverMissingFavoritesFromBackupLocked()) {
+                scheduleSave();
+            }
             mLastLoadedModified = mod;
             return buildOrderedCopyLocked();
         } catch (Throwable e) {
             e.printStackTrace();
             mCachedEntries = new ArrayList<>();
-            return new ArrayList<>();
+            if (recoverMissingFavoritesFromBackupLocked()) {
+                scheduleSave();
+            }
+            return buildOrderedCopyLocked();
+        }
+    }
+
+    private boolean recoverMissingFavoritesFromBackupLocked() {
+        File backup = getFavoritesBackupFile();
+        if (!backup.exists() || backup.length() <= 0) {
+            return false;
+        }
+        try (FileInputStream fis = new FileInputStream(backup)) {
+            byte[] bytes = new byte[(int) backup.length()];
+            int read = fis.read(bytes);
+            if (read <= 0) return false;
+            String json = new String(bytes, 0, read, StandardCharsets.UTF_8);
+            Type listType = new TypeToken<ArrayList<VaultEntry>>() {
+            }.getType();
+            List<VaultEntry> favs = mGson.fromJson(json, listType);
+            if (favs == null || favs.isEmpty()) return false;
+            Set<String> existingIds = new HashSet<>();
+            for (VaultEntry e : mCachedEntries) {
+                if (e != null && !TextUtils.isEmpty(e.id)) {
+                    existingIds.add(e.id);
+                }
+            }
+            boolean recovered = false;
+            for (VaultEntry fav : favs) {
+                if (fav != null && fav.favorite && !TextUtils.isEmpty(fav.id) && !existingIds.contains(fav.id)) {
+                    mCachedEntries.add(fav);
+                    existingIds.add(fav.id);
+                    recovered = true;
+                }
+            }
+            return recovered;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -452,18 +510,42 @@ public class TextVaultManager {
     }
 
     /**
-     * Multi-keyword instant search + category filter across text, title, fileName, method, and sourcePackage.
+     * Multi-keyword instant search + single category filter (backwards-compatible wrapper).
      */
     public synchronized List<VaultEntry> searchEntries(String query, String category) {
-        List<VaultEntry> all = loadEntries();
         String cat = TextUtils.isEmpty(category) ? CAT_ALL : category;
-        String q = query == null ? "" : query.trim().toLowerCase(Locale.getDefault());
-        String[] tokens = q.isEmpty() ? new String[0] : q.split("\\s+");
+        boolean onlyFav = CAT_FAVORITE.equals(cat);
+        boolean onlyPin = CAT_PINNED.equals(cat);
+        boolean onlyLink = CAT_LINK.equals(cat);
+        String contentType = (CAT_TEXT.equals(cat) || CAT_IMAGE.equals(cat) || CAT_FILE.equals(cat))
+                ? cat : CAT_ALL;
+        return searchEntries(query, contentType, onlyFav, onlyPin, onlyLink);
+    }
+
+    /**
+     * Combinable multi-state instant search across text, title, fileName, method, and sourcePackage.
+     * Supports combining any subset of: Favorite (收藏), Pinned (置顶), Contains-Link (含链接),
+     * Content-Type (文字/图片/文件), and multi-keyword search simultaneously!
+     */
+    public synchronized List<VaultEntry> searchEntries(
+            String query, String contentType, boolean onlyFavorite, boolean onlyPinned, boolean onlyWithLink) {
+        List<VaultEntry> all = loadEntries();
+        String ct = TextUtils.isEmpty(contentType) ? CAT_ALL : contentType;
+        // Split search terms strictly on ASCII space/tab so Unicode NBSP (\u00A0) searches remain exact!
+        String q = query == null ? "" : query.toLowerCase(Locale.getDefault());
+        String[] tokens = q.trim().isEmpty() && !hasNonAsciiWhitespace(q)
+                ? new String[0]
+                : (q.indexOf('\u00A0') >= 0 || q.indexOf('\u3000') >= 0
+                        ? new String[]{q}
+                        : q.trim().split("[ \\t]+"));
 
         List<VaultEntry> out = new ArrayList<>();
         for (VaultEntry e : all) {
             if (e == null) continue;
-            if (!matchesCategory(e, cat)) continue;
+            if (onlyFavorite && !e.favorite) continue;
+            if (onlyPinned && !e.pinned) continue;
+            if (onlyWithLink && !e.containsLink()) continue;
+            if (!matchesCategory(e, ct)) continue;
             if (tokens.length > 0 && !matchesTokens(e, tokens)) continue;
             out.add(e);
         }
@@ -472,6 +554,8 @@ public class TextVaultManager {
 
     private boolean matchesCategory(VaultEntry e, String cat) {
         switch (cat) {
+            case CAT_FAVORITE:
+                return e.favorite;
             case CAT_PINNED:
                 return e.pinned;
             case CAT_TEXT:
@@ -536,13 +620,50 @@ public class TextVaultManager {
              OutputStreamWriter writer = new OutputStreamWriter(fos, StandardCharsets.UTF_8)) {
             mGson.toJson(snapshot, writer);
             writer.flush();
-            if (file.exists()) {
-                file.delete();
+            try {
+                fos.getFD().sync();
+            } catch (Throwable ignored) {
             }
-            tmp.renameTo(file);
+            if (!tmp.renameTo(file)) {
+                if (file.exists()) {
+                    file.delete();
+                }
+                tmp.renameTo(file);
+            }
             mLastLoadedModified = file.lastModified();
         } catch (Throwable e) {
             e.printStackTrace();
+        }
+        // Mirror permanently favorited entries into dedicated atomic backup vault
+        flushFavoritesBackupLocked(snapshot);
+    }
+
+    private void flushFavoritesBackupLocked(List<VaultEntry> snapshot) {
+        try {
+            List<VaultEntry> favs = new ArrayList<>();
+            for (VaultEntry e : snapshot) {
+                if (e != null && e.favorite) {
+                    favs.add(e);
+                }
+            }
+            File backup = getFavoritesBackupFile();
+            File tmp = new File(backup.getParentFile(), "vault_favorites_backup.json.tmp");
+            try (FileOutputStream fos = new FileOutputStream(tmp);
+                 OutputStreamWriter writer = new OutputStreamWriter(fos, StandardCharsets.UTF_8)) {
+                mGson.toJson(favs, writer);
+                writer.flush();
+                try {
+                    fos.getFD().sync();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (!tmp.renameTo(backup)) {
+                if (backup.exists()) {
+                    backup.delete();
+                }
+                tmp.renameTo(backup);
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -551,21 +672,21 @@ public class TextVaultManager {
         if (maxCount <= 0 || mCachedEntries == null) {
             return false;
         }
-        // Count unpinned entries; pinned favorites are NEVER evicted automatically!
-        int unpinnedCount = 0;
+        // Count unprotected normal entries; BOTH Favorited and Pinned items are permanently stored & NEVER evicted!
+        int normalCount = 0;
         for (VaultEntry e : mCachedEntries) {
-            if (e != null && !e.pinned) unpinnedCount++;
+            if (e != null && !e.isProtected()) normalCount++;
         }
-        if (unpinnedCount <= maxCount) {
+        if (normalCount <= maxCount) {
             return false;
         }
         boolean removedAny = false;
-        for (int i = mCachedEntries.size() - 1; i >= 0 && unpinnedCount > maxCount; i--) {
+        for (int i = mCachedEntries.size() - 1; i >= 0 && normalCount > maxCount; i--) {
             VaultEntry e = mCachedEntries.get(i);
-            if (e != null && !e.pinned) {
+            if (e != null && !e.isProtected()) {
                 deleteEntryMediaFile(e);
                 mCachedEntries.remove(i);
-                unpinnedCount--;
+                normalCount--;
                 removedAny = true;
             }
         }
@@ -583,18 +704,19 @@ public class TextVaultManager {
     }
 
     public synchronized VaultEntry addEntry(String sourcePackage, String title, String text, String method) {
-        if (TextUtils.isEmpty(text) || text.trim().isEmpty()) {
+        String cleaned = cleanStoredText(text);
+        if (cleaned.isEmpty()) {
             return null;
         }
-        String trimmed = text.trim();
         loadEntries();
-        String newFp = fingerprint(trimmed);
-        // Smart dedup & bump-to-top: if identical text already exists anywhere in history,
-        // move it to the top and refresh timestamp (preserving its pinned status!).
+        String newKey = exactTextKey(cleaned);
+        // Exact character-level dedup & bump-to-top: distinguishes spaces, NBSP (\u00A0),
+        // zero-width characters, newlines, and full/half-width punctuation (e.g. `ᥬᩤ` vs `ᥬ   ᩤ`),
+        // while preserving pinned & favorite status when identical content is re-copied!
         for (int i = 0; i < mCachedEntries.size(); i++) {
             VaultEntry existing = mCachedEntries.get(i);
             if (existing != null && existing.isText() && !TextUtils.isEmpty(existing.text)
-                    && fingerprint(existing.text).equals(newFp)) {
+                    && exactTextKey(existing.text).equals(newKey)) {
                 existing.timestamp = System.currentTimeMillis();
                 if (!TextUtils.isEmpty(method)) existing.method = method;
                 if (!TextUtils.isEmpty(sourcePackage)) existing.sourcePackage = sourcePackage;
@@ -605,7 +727,7 @@ public class TextVaultManager {
                 return existing;
             }
         }
-        VaultEntry entry = new VaultEntry(sourcePackage, title, trimmed, method);
+        VaultEntry entry = new VaultEntry(sourcePackage, title, cleaned, method);
         mCachedEntries.add(0, entry);
         enforceMaxCountLocked();
         flushNow();
@@ -755,11 +877,11 @@ public class TextVaultManager {
             if (TextUtils.isEmpty(rawText)) {
                 return null;
             }
-            String text = rawText.toString().trim();
-            if (text.isEmpty() || isNoiseLine(text)) {
+            String text = cleanStoredText(rawText.toString());
+            if (text.isEmpty() || isNoiseLine(text.trim())) {
                 return null;
             }
-            String incomingFp = fingerprint(text);
+            String incomingFp = exactTextKey(text);
             long nowElapsed = SystemClock.elapsedRealtime();
             // Ignore self-writes performed during Quick Paste / Global Copy within 2.0s
             if (incomingFp.equals(mLastSelfWriteFp) && (nowElapsed - mLastSelfWriteElapsedMs) < 2000L) {
@@ -809,11 +931,11 @@ public class TextVaultManager {
             return null;
         }
         try {
-            String text = rawText.trim();
-            if (text.isEmpty() || isNoiseLine(text)) {
+            String text = cleanStoredText(rawText);
+            if (text.isEmpty() || isNoiseLine(text.trim())) {
                 return null;
             }
-            String incomingFp = fingerprint(text);
+            String incomingFp = exactTextKey(text);
             long nowElapsed = SystemClock.elapsedRealtime();
             // Ignore self-writes performed during Quick Paste / Global Copy within 2.0s
             if (incomingFp.equals(mLastSelfWriteFp) && (nowElapsed - mLastSelfWriteElapsedMs) < 2000L) {
@@ -1024,6 +1146,22 @@ public class TextVaultManager {
         return newState;
     }
 
+    public synchronized boolean toggleFavorite(String id) {
+        if (TextUtils.isEmpty(id)) return false;
+        loadEntries();
+        boolean newState = false;
+        for (VaultEntry entry : mCachedEntries) {
+            if (entry != null && id.equals(entry.id)) {
+                entry.favorite = !entry.favorite;
+                entry.favoritedAt = entry.favorite ? System.currentTimeMillis() : 0L;
+                newState = entry.favorite;
+                break;
+            }
+        }
+        flushNow();
+        return newState;
+    }
+
     public synchronized void updateEntryText(String id, String newText) {
         loadEntries();
         for (VaultEntry entry : mCachedEntries) {
@@ -1051,13 +1189,16 @@ public class TextVaultManager {
         flushNow();
     }
 
+    /**
+     * Clears normal unprotected history while permanently preserving BOTH Favorited (收藏) and Pinned (置顶) entries.
+     */
     public synchronized int clearUnpinned() {
         loadEntries();
         int removed = 0;
         Iterator<VaultEntry> it = mCachedEntries.iterator();
         while (it.hasNext()) {
             VaultEntry e = it.next();
-            if (e != null && !e.pinned) {
+            if (e != null && !e.isProtected()) {
                 deleteEntryMediaFile(e);
                 it.remove();
                 removed++;
@@ -1070,11 +1211,26 @@ public class TextVaultManager {
     }
 
     public synchronized void clearAll() {
+        clearAll(true);
+    }
+
+    public synchronized void clearAll(boolean includeFavorites) {
         loadEntries();
-        for (VaultEntry e : mCachedEntries) {
-            deleteEntryMediaFile(e);
+        if (includeFavorites) {
+            for (VaultEntry e : mCachedEntries) {
+                deleteEntryMediaFile(e);
+            }
+            mCachedEntries = new ArrayList<>();
+        } else {
+            Iterator<VaultEntry> it = mCachedEntries.iterator();
+            while (it.hasNext()) {
+                VaultEntry e = it.next();
+                if (e != null && !e.favorite) {
+                    deleteEntryMediaFile(e);
+                    it.remove();
+                }
+            }
         }
-        mCachedEntries = new ArrayList<>();
         mLastCapturedClipFp = "";
         mLastCapturedUriStr = "";
         flushNow();
@@ -1125,7 +1281,7 @@ public class TextVaultManager {
             if (TextUtils.isEmpty(block)) continue;
             String normalized = normalizeBlock(block);
             if (normalized.isEmpty() || isNoiseLine(normalized)) continue;
-            String fp = fingerprint(normalized);
+            String fp = scrollFuzzyFingerprint(normalized);
             if (fp.isEmpty() || mSessionFingerprints.contains(fp)) continue;
 
             // Smart scroll-overlap boundary dedup:
@@ -1238,7 +1394,44 @@ public class TextVaultManager {
         return s.length() <= 1 ? "" : s;
     }
 
-    private String fingerprint(String s) {
+    /**
+     * Exact character-level identity for History / Clipboard dedup:
+     * Preserves every ASCII space, NBSP (\u00A0), ideographic space (\u3000), zero-width char,
+     * newline, and punctuation difference so strings like `ᥬᩤ` and `ᥬ   ᩤ` NEVER collide!
+     */
+    private static String exactTextKey(String s) {
+        if (s == null) return "";
+        return s.replace("\r\n", "\n").replace('\r', '\n');
+    }
+
+    /**
+     * Preserves intentional internal/Unicode whitespace (including NBSP \u00A0, \u3000, \u200B, \u3164)
+     * while rejecting truly empty or pure ASCII blank strings.
+     */
+    private static String cleanStoredText(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String unified = raw.replace("\r\n", "\n");
+        if (unified.trim().isEmpty() && !hasNonAsciiWhitespace(unified)) {
+            return "";
+        }
+        return unified;
+    }
+
+    private static boolean hasNonAsciiWhitespace(String s) {
+        if (s == null) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c > '\u0020') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Fuzzy OCR fingerprint used ONLY inside continuous scroll-OCR boundary overlap deduplication.
+     */
+    private String scrollFuzzyFingerprint(String s) {
         return s.replaceAll("\\s+", "")
                 .replace('：', ':')
                 .replace('，', ',')
@@ -1310,7 +1503,7 @@ public class TextVaultManager {
             VaultEntry e = entries.get(i);
             String timeStr = fmt.format(new Date(e.timestamp));
             if (asMarkdown) {
-                sb.append("## ").append(e.pinned ? "📌 " : "")
+                sb.append("## ").append(e.pinned ? "📌 " : "").append(e.favorite ? "⭐ " : "")
                         .append(TextUtils.isEmpty(e.title) ? "采集记录" : e.title).append("\n\n");
                 sb.append("- **时间**：").append(timeStr);
                 if (!TextUtils.isEmpty(e.method)) {
@@ -1323,6 +1516,7 @@ public class TextVaultManager {
             } else {
                 sb.append("[").append(timeStr).append("] ");
                 if (e.pinned) sb.append("[置顶] ");
+                if (e.favorite) sb.append("[收藏] ");
                 if (!TextUtils.isEmpty(e.title)) {
                     sb.append(e.title).append(" ");
                 }

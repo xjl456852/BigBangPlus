@@ -89,7 +89,10 @@ public class TextVaultActivity extends BaseActivity {
     private BottomSheetDialog mToolsSheet;
     private File mLastExportedFile;
 
-    private String mCurrentCategory = TextVaultManager.CAT_ALL;
+    private String mFilterContentType = TextVaultManager.CAT_ALL;
+    private boolean mFilterFavorite = false;
+    private boolean mFilterPinned = false;
+    private boolean mFilterLink = false;
     private String mCurrentQuery = "";
     private String mReturnTargetPkg = "";
 
@@ -640,7 +643,7 @@ public class TextVaultActivity extends BaseActivity {
         panel.addView(row4);
 
         LinearLayout row5 = makeButtonRow();
-        Button btnClearUnpinned = makeActionButton("清理非置顶", "#EF6C00", false);
+        Button btnClearUnpinned = makeActionButton("清理普通历史", "#EF6C00", false);
         btnClearUnpinned.setOnClickListener(v -> {
             sheet.dismiss();
             confirmClearUnpinned();
@@ -681,41 +684,80 @@ public class TextVaultActivity extends BaseActivity {
         return tv;
     }
 
+    private boolean hasAnyActiveFilter() {
+        return mFilterFavorite || mFilterPinned || mFilterLink
+                || !TextVaultManager.CAT_ALL.equals(mFilterContentType);
+    }
+
     private void rebuildCategoryPills() {
+        rebuildCategoryPills(-1, -1);
+    }
+
+    private void rebuildCategoryPills(int favCount, int pinCount) {
         if (mCatRow == null) return;
         mCatRow.removeAllViews();
-        String[][] cats = new String[][]{
-                {TextVaultManager.CAT_ALL, "全部"},
-                {TextVaultManager.CAT_PINNED, "📌 置顶"},
+
+        // 1. Reset-all chip ("全部")
+        boolean isAll = !hasAnyActiveFilter();
+        addFilterChip("全部", isAll, "#00897B", v -> {
+            mFilterFavorite = false;
+            mFilterPinned = false;
+            mFilterLink = false;
+            mFilterContentType = TextVaultManager.CAT_ALL;
+            renderFilteredList();
+        });
+
+        // 2. Combinable multi-state chips: ⭐ 收藏, 📌 置顶, 🔗 链接 (can be toggled together with search & types!)
+        String favLabel = favCount > 0 ? ("⭐ 收藏 " + favCount) : "⭐ 收藏";
+        addFilterChip(favLabel, mFilterFavorite, "#D81B60", v -> {
+            mFilterFavorite = !mFilterFavorite;
+            renderFilteredList();
+        });
+
+        String pinLabel = pinCount > 0 ? ("📌 置顶 " + pinCount) : "📌 置顶";
+        addFilterChip(pinLabel, mFilterPinned, "#D97706", v -> {
+            mFilterPinned = !mFilterPinned;
+            renderFilteredList();
+        });
+
+        // 3. Content-type filters (can combine freely with ⭐ 收藏 / 📌 置顶 / 🔗 链接 / search keywords!)
+        String[][] types = new String[][]{
                 {TextVaultManager.CAT_TEXT, "文字"},
                 {TextVaultManager.CAT_IMAGE, "🖼️ 图片"},
-                {TextVaultManager.CAT_FILE, "📎 文件"},
-                {TextVaultManager.CAT_LINK, "🔗 链接"}
+                {TextVaultManager.CAT_FILE, "📎 文件"}
         };
-        for (String[] pair : cats) {
+        for (String[] pair : types) {
             final String key = pair[0];
-            boolean active = key.equals(mCurrentCategory);
-            TextView chip = new TextView(this);
-            chip.setText(pair[1]);
-            chip.setTextColor(active ? Color.WHITE : Color.parseColor("#334155"));
-            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
-            chip.getPaint().setFakeBoldText(active);
-            chip.setPadding(dp(13), dp(6), dp(13), dp(6));
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(active ? Color.parseColor("#00897B") : Color.WHITE);
-            bg.setCornerRadius(dp(16));
-            bg.setStroke(dp(1), active ? Color.parseColor("#00897B") : Color.parseColor("#CBD5E1"));
-            chip.setBackground(bg);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.rightMargin = dp(6);
-            chip.setOnClickListener(v -> {
-                mCurrentCategory = key;
-                rebuildCategoryPills();
+            boolean active = key.equals(mFilterContentType);
+            addFilterChip(pair[1], active, "#00897B", v -> {
+                mFilterContentType = active ? TextVaultManager.CAT_ALL : key;
                 renderFilteredList();
             });
-            mCatRow.addView(chip, lp);
         }
+
+        addFilterChip("🔗 链接", mFilterLink, "#0284C7", v -> {
+            mFilterLink = !mFilterLink;
+            renderFilteredList();
+        });
+    }
+
+    private void addFilterChip(String label, boolean active, String activeColorHex, View.OnClickListener listener) {
+        TextView chip = new TextView(this);
+        chip.setText(label);
+        chip.setTextColor(active ? Color.WHITE : Color.parseColor("#334155"));
+        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
+        chip.getPaint().setFakeBoldText(active);
+        chip.setPadding(dp(12), dp(6), dp(12), dp(6));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(active ? Color.parseColor(activeColorHex) : Color.WHITE);
+        bg.setCornerRadius(dp(16));
+        bg.setStroke(dp(1), active ? Color.parseColor(activeColorHex) : Color.parseColor("#CBD5E1"));
+        chip.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = dp(6);
+        chip.setOnClickListener(listener);
+        mCatRow.addView(chip, lp);
     }
 
     private LinearLayout makeButtonRow() {
@@ -766,34 +808,58 @@ public class TextVaultActivity extends BaseActivity {
     private void renderFilteredList() {
         List<TextVaultManager.VaultEntry> allEntries = TextVaultManager.getInstance(this).loadEntries();
         List<TextVaultManager.VaultEntry> filtered = TextVaultManager.getInstance(this)
-                .searchEntries(mCurrentQuery, mCurrentCategory);
+                .searchEntries(mCurrentQuery, mFilterContentType, mFilterFavorite, mFilterPinned, mFilterLink);
 
+        int favCount = 0;
         int pinCount = 0;
         int imgCount = 0;
         int fileCount = 0;
         int totalChars = 0;
         for (TextVaultManager.VaultEntry e : allEntries) {
+            if (e.favorite) favCount++;
             if (e.pinned) pinCount++;
             if (e.isImage()) imgCount++;
             else if (e.isFile()) fileCount++;
             else if (e.text != null) totalChars += e.text.length();
         }
-        String filterHint = (!TextUtils.isEmpty(mCurrentQuery) || !TextVaultManager.CAT_ALL.equals(mCurrentCategory))
-                ? ("筛选命中 " + filtered.size() + " / 共 " + allEntries.size() + " 条")
-                : ("共保存 " + allEntries.size() + " 条历史（置顶 " + pinCount + " · 图 " + imgCount + " · 文件 " + fileCount + " · " + totalChars + " 字）");
-        mTvSummary.setText(filterHint + " · 输入框快速双击可随时秒弹粘贴");
+        rebuildCategoryPills(favCount, pinCount);
+
+        String filterHint;
+        if (!TextUtils.isEmpty(mCurrentQuery) || hasAnyActiveFilter()) {
+            StringBuilder activeDesc = new StringBuilder();
+            if (mFilterFavorite) activeDesc.append("⭐收藏");
+            if (mFilterPinned) {
+                if (activeDesc.length() > 0) activeDesc.append("+");
+                activeDesc.append("📌置顶");
+            }
+            if (mFilterLink) {
+                if (activeDesc.length() > 0) activeDesc.append("+");
+                activeDesc.append("🔗链接");
+            }
+            if (!TextVaultManager.CAT_ALL.equals(mFilterContentType)) {
+                if (activeDesc.length() > 0) activeDesc.append("+");
+                activeDesc.append(TextVaultManager.CAT_IMAGE.equals(mFilterContentType) ? "图片"
+                        : (TextVaultManager.CAT_FILE.equals(mFilterContentType) ? "文件" : "文字"));
+            }
+            String cond = activeDesc.length() > 0 ? (" [" + activeDesc + "]") : "";
+            filterHint = "筛选命中 " + filtered.size() + " / 共 " + allEntries.size() + " 条" + cond + "（可多选标签叠加过滤）";
+        } else {
+            filterHint = "共 " + allEntries.size() + " 条（⭐ 收藏 " + favCount + " 永久存储 · 📌 置顶 " + pinCount
+                    + " · 图 " + imgCount + " · 文件 " + fileCount + " · " + totalChars + " 字）";
+        }
+        mTvSummary.setText(filterHint);
 
         mListContainer.removeAllViews();
         if (filtered.isEmpty()) {
             TextView empty = new TextView(this);
             if (!allEntries.isEmpty()) {
-                empty.setText("当前搜索条件或分类下没有匹配记录。\n清空搜索框或切换回「全部」即可查看全部 " + allEntries.size() + " 条历史。");
+                empty.setText("当前组合筛选条件或关键词下没有匹配记录。\n点「全部」或清空搜索框即可查看全部 " + allEntries.size() + " 条历史。");
             } else {
-                empty.setText("暂无历史记录。\n\n万能分词 v2.0 超级历史指南：\n"
+                empty.setText("暂无历史记录。\n\n万能分词超级历史与永久收藏指南：\n"
                         + "• 全系统自动收纳：在任意 App 复制文字/图片/文件，或在分词中点击复制，全部自动归档！\n"
-                        + "• 任意输入框快速双击：在微信/浏览器/备忘录输入框连点两下，秒弹悬浮历史窗口，支持搜历史、直接粘贴，或先「分词粘贴」精准选词后自动回填！\n"
-                        + "• 长按悬浮球「历史」：随时在任意界面唤出极速悬浮历史窗口！\n"
-                        + "• 「滚动 / OCR / 全局 / 截屏」：内置 " + BuildConfig.OCR_MODEL_TIER + " + Jieba 35万词全离线引擎，采集即自动保存！");
+                        + "• ⭐ 永久收藏：点击条目上的「收藏」即可永久保存，永不被数量上限或一键清理删除。\n"
+                        + "• 多状态组合搜索：支持同时勾选「⭐ 收藏」「📌 置顶」「🔗 链接」与内容类型叠加筛选。\n"
+                        + "• 任意输入框快速双击：连点两下秒弹悬浮历史，支持直接粘贴或原位「分词粘贴」。");
             }
             empty.setTextColor(Color.parseColor("#64748B"));
             empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
@@ -824,9 +890,13 @@ public class TextVaultActivity extends BaseActivity {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(12), dp(10), dp(12), dp(10));
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(entry.pinned ? Color.parseColor("#FFFBEB") : Color.WHITE);
+        int cardFill = entry.pinned ? Color.parseColor("#FFFBEB")
+                : (entry.favorite ? Color.parseColor("#FFF5F8") : Color.WHITE);
+        int cardStroke = entry.pinned ? Color.parseColor("#F59E0B")
+                : (entry.favorite ? Color.parseColor("#F472B6") : Color.parseColor("#E2E8F0"));
+        bg.setColor(cardFill);
         bg.setCornerRadius(dp(14));
-        bg.setStroke(dp(1), entry.pinned ? Color.parseColor("#F59E0B") : Color.parseColor("#E2E8F0"));
+        bg.setStroke(dp(1), cardStroke);
         card.setBackground(bg);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -835,14 +905,17 @@ public class TextVaultActivity extends BaseActivity {
 
         TextView header = new TextView(this);
         String pinTag = entry.pinned ? "📌 置顶 · " : "";
+        String favTag = entry.favorite ? "⭐ 已收藏 · " : "";
         String linkTag = entry.containsLink() ? " · 🔗含链接" : "";
         String sizeStr = entry.isText()
                 ? ((entry.text == null ? 0 : entry.text.length()) + " 字")
                 : TextVaultManager.formatFileSize(entry.fileSize);
-        header.setText(pinTag + fmt.format(new Date(entry.timestamp)) + "  •  " + entry.method + "  •  " + sizeStr + linkTag);
+        header.setText(pinTag + favTag + fmt.format(new Date(entry.timestamp)) + "  •  " + entry.method + "  •  " + sizeStr + linkTag);
         header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        header.setTextColor(entry.pinned ? Color.parseColor("#B45309") : Color.parseColor("#00897B"));
-        header.getPaint().setFakeBoldText(entry.pinned);
+        int hdrColor = entry.pinned ? Color.parseColor("#B45309")
+                : (entry.favorite ? Color.parseColor("#BE185D") : Color.parseColor("#00897B"));
+        header.setTextColor(hdrColor);
+        header.getPaint().setFakeBoldText(entry.pinned || entry.favorite);
         card.addView(header);
 
         if (entry.isImage()) {
@@ -909,15 +982,20 @@ public class TextVaultActivity extends BaseActivity {
         actLp.topMargin = dp(8);
         actionRow.setLayoutParams(actLp);
 
+        String favBtnText = entry.favorite ? "已收藏" : "收藏";
+        String favBtnColor = entry.favorite ? "#D81B60" : "#7E57C2";
+
         if (entry.isImage()) {
             actionRow.addView(makeCardChip("粘贴", "#00ACC1", false, v -> pasteBackToPreviousApp(entry)));
             actionRow.addView(makeCardChip("OCR", "#8E24AA", false, v -> runImageOcr(entry)));
+            actionRow.addView(makeCardChip(favBtnText, favBtnColor, false, v -> toggleFavoriteEntry(entry)));
             actionRow.addView(makeCardChip("复制", "#00897B", false, v -> copyMediaEntry(entry)));
             actionRow.addView(makeCardChip("相册", "#1E88E5", false, v -> saveImageToGallery(entry)));
             actionRow.addView(makeCardChip(entry.pinned ? "取顶" : "置顶", "#D97706", false, v -> togglePinEntry(entry)));
             actionRow.addView(makeCardChip("删", "#E53935", true, v -> deleteEntryAndRefresh(entry)));
         } else if (entry.isFile()) {
             actionRow.addView(makeCardChip("粘贴", "#00ACC1", false, v -> pasteBackToPreviousApp(entry)));
+            actionRow.addView(makeCardChip(favBtnText, favBtnColor, false, v -> toggleFavoriteEntry(entry)));
             actionRow.addView(makeCardChip("复制", "#00897B", false, v -> copyMediaEntry(entry)));
             actionRow.addView(makeCardChip("分享", "#1E88E5", false, v -> shareMediaEntry(entry)));
             actionRow.addView(makeCardChip(entry.pinned ? "取顶" : "置顶", "#D97706", false, v -> togglePinEntry(entry)));
@@ -925,6 +1003,7 @@ public class TextVaultActivity extends BaseActivity {
         } else {
             actionRow.addView(makeCardChip("粘贴", "#00ACC1", false, v -> pasteBackToPreviousApp(entry)));
             actionRow.addView(makeCardChip("分词", "#1E88E5", false, v -> openInBigBang(entry.text)));
+            actionRow.addView(makeCardChip(favBtnText, favBtnColor, false, v -> toggleFavoriteEntry(entry)));
             actionRow.addView(makeCardChip("复制", "#00897B", false, v -> copyToClipboard(entry.text)));
             actionRow.addView(makeCardChip("编辑", "#546E7A", false, v -> showEntryDetailDialog(entry)));
             actionRow.addView(makeCardChip(entry.pinned ? "取顶" : "置顶", "#D97706", false, v -> togglePinEntry(entry)));
@@ -938,7 +1017,7 @@ public class TextVaultActivity extends BaseActivity {
         Button btn = new Button(this);
         btn.setText(text);
         btn.setTextColor(Color.WHITE);
-        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f);
         btn.setAllCaps(false);
         btn.setSingleLine(true);
         btn.setPadding(dp(2), 0, dp(2), 0);
@@ -951,9 +1030,10 @@ public class TextVaultActivity extends BaseActivity {
         d.setCornerRadius(dp(7));
         btn.setBackground(d);
         boolean compact = text.length() <= 1;
+        float weight = compact ? 0f : (text.length() >= 3 ? 1.28f : 1f);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                compact ? dp(32) : 0, dp(32), compact ? 0f : 1f);
-        lp.rightMargin = isLast ? 0 : dp(4);
+                compact ? dp(28) : 0, dp(32), weight);
+        lp.rightMargin = isLast ? 0 : dp(3);
         btn.setLayoutParams(lp);
         btn.setOnClickListener(listener);
         return btn;
@@ -1036,7 +1116,26 @@ public class TextVaultActivity extends BaseActivity {
         renderFilteredList();
     }
 
+    private void toggleFavoriteEntry(TextVaultManager.VaultEntry entry) {
+        boolean fav = TextVaultManager.getInstance(this).toggleFavorite(entry.id);
+        ToastUtil.show(fav ? "⭐ 已收藏（永久存储，永不自动清理）" : "已取消收藏");
+        renderFilteredList();
+    }
+
     private void deleteEntryAndRefresh(TextVaultManager.VaultEntry entry) {
+        if (entry != null && entry.favorite) {
+            new AlertDialog.Builder(this)
+                    .setTitle("删除已收藏记录")
+                    .setMessage("该内容已标记为 ⭐ 永久收藏，确定要彻底删除吗？")
+                    .setPositiveButton("确认删除", (d, w) -> {
+                        TextVaultManager.getInstance(this).deleteEntry(entry.id);
+                        ToastUtil.show("已删除");
+                        renderFilteredList();
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
         TextVaultManager.getInstance(this).deleteEntry(entry.id);
         ToastUtil.show("已删除");
         renderFilteredList();
@@ -1191,11 +1290,11 @@ public class TextVaultActivity extends BaseActivity {
 
     private void confirmClearUnpinned() {
         new AlertDialog.Builder(this)
-                .setTitle("清理非置顶历史")
-                .setMessage("将清空所有未置顶的普通记录，您 📌 置顶收藏的重要文字、图片和文件将完整保留。")
+                .setTitle("清理普通历史")
+                .setMessage("将清空所有未收藏且未置顶的普通记录，您 ⭐ 收藏与 📌 置顶的重要文字、图片和文件将永久保留。")
                 .setPositiveButton("确认清理", (d, w) -> {
                     int removed = TextVaultManager.getInstance(this).clearUnpinned();
-                    ToastUtil.show("已清理 " + removed + " 条非置顶记录，置顶项已保留");
+                    ToastUtil.show("已清理 " + removed + " 条普通记录，收藏与置顶项已保留");
                     renderFilteredList();
                 })
                 .setNegativeButton("取消", null)
@@ -1274,11 +1373,7 @@ public class TextVaultActivity extends BaseActivity {
                                 }
                             }).show();
                 })
-                .setNegativeButton("删除", (d, w) -> {
-                    TextVaultManager.getInstance(this).deleteEntry(entry.id);
-                    ToastUtil.show("已删除");
-                    renderFilteredList();
-                })
+                .setNegativeButton("删除", (d, w) -> deleteEntryAndRefresh(entry))
                 .show();
     }
 
@@ -1412,12 +1507,17 @@ public class TextVaultActivity extends BaseActivity {
 
     private void confirmClearAll() {
         new AlertDialog.Builder(this)
-                .setTitle("清空全部历史")
-                .setMessage("确定要清空所有历史记录（包含置顶与图片/文件备份）吗？建议先导出备份，或使用「清理非置顶」。")
-                .setPositiveButton("确认清空", (d, w) -> {
-                    TextVaultManager.getInstance(this).clearAll();
+                .setTitle("清空历史记录")
+                .setMessage("⭐ 收藏记录默认永久存储。您可以选择「仅保留收藏并清空其余」，或「彻底清空全部（含收藏）」。")
+                .setPositiveButton("保留收藏并清空其余", (d, w) -> {
+                    TextVaultManager.getInstance(this).clearAll(false);
                     renderFilteredList();
-                    ToastUtil.show("已清空全部历史");
+                    ToastUtil.show("已清空其余历史，⭐ 收藏内容已完整保留");
+                })
+                .setNeutralButton("连收藏一起清空", (d, w) -> {
+                    TextVaultManager.getInstance(this).clearAll(true);
+                    renderFilteredList();
+                    ToastUtil.show("已清空全部历史（含收藏）");
                 })
                 .setNegativeButton("取消", null)
                 .show();
