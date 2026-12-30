@@ -137,6 +137,7 @@ public class CopyActivity extends BaseActivity {
     private int mScreenWidth = 1080;
     private int mScreenHeight = 2400;
     private String mSourcePackage = "";
+    private int mActivityToken = 0;
 
     private OnCopyNodeViewClickCallback mOnCopyNodeViewClickCallback;
 
@@ -145,7 +146,7 @@ public class CopyActivity extends BaseActivity {
         super.onCreate(savedInstanceState);
         // Immediately dismiss any lingering status Toast so it never covers bottom text boxes!
         ToastUtil.cancelCurrent();
-        com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityOpened();
+        mActivityToken = com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityOpened();
         try {
             initCopyOverlay();
         } catch (Throwable e) {
@@ -339,6 +340,7 @@ public class CopyActivity extends BaseActivity {
             ocrSwitchBtn.setPadding(dp(6), dp(4), dp(6), dp(4));
             ocrSwitchBtn.setOnClickListener(v -> {
                 final Context appCtx = getApplicationContext();
+                com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityClosed(mActivityToken);
                 finish();
                 new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
                     Intent i = new Intent(ConstantUtil.UNIVERSAL_COPY_OCR_BOXES_BROADCAST);
@@ -602,6 +604,7 @@ public class CopyActivity extends BaseActivity {
             if (needOcrUpgrade && (System.currentTimeMillis() - sLastAutoOcrUpgradeMs) > 2500L) {
                 sLastAutoOcrUpgradeMs = System.currentTimeMillis();
                 final Context appCtx = getApplicationContext();
+                com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityClosed(mActivityToken);
                 finish();
                 overridePendingTransition(0, 0);
                 new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
@@ -621,11 +624,11 @@ public class CopyActivity extends BaseActivity {
             mUltraCleanNodes = new ArrayList<>(mCleanAllNodes);
             return;
         }
-        mUltraCleanNodes = buildUltraCleanNodes(mCleanAllNodes, screenArea);
+        mUltraCleanNodes = buildUltraCleanNodes(mCleanAllNodes, screenArea, refH);
     }
 
     /**
-     * Universal All-in-One "极简框" Engine (v2.10.14, < 0.6ms):
+     * Universal All-in-One "极简框" Engine (v2.10.24, < 0.6ms):
      * 1. Pixel-Truth Blank-Ghost & Horizontal-Typography Verification (eliminates empty covered boxes,
      *    top/bottom/left/right edge-grazing boxes, and decorative grass hills / dividers while keeping
      *    100% of real text & launcher icons like 便签 / MiX / WeChat short rows!).
@@ -634,10 +637,11 @@ public class CopyActivity extends BaseActivity {
      *    dark-scrim background boxes, and (c) >= 20% whole-screen dark scrim — so Dark-Wallpaper Home Screen,
      *    Dark-Mode apps, and Light-Mode apps with dark thumbnails are 100% protected, while H5 modal popups
      *    strip every dimmed background button (even ones partially overlapped by floating mascots/Q&A bubbles!).
-     * 3. Exclusionary Pixel-Ink Ownership NMS + YOLO IoU/Containment NMS so the fullest visible text box
-     *    always wins and eliminates partial/offset/borrowing duplicates.
+     * 3. Z-order-aware Wrapper Elimination & Tightness-weighted Exclusionary Pixel-Ink Ownership NMS so
+     *    hidden oversized background buttons behind modal sheets never steal ink from real foreground text,
+     *    while genuine 2-line/multi-line leaf chat bubbles and paragraphs are preserved cleanly.
      */
-    private ArrayList<CopyNode> buildUltraCleanNodes(List<CopyNode> source, long screenArea) {
+    private ArrayList<CopyNode> buildUltraCleanNodes(List<CopyNode> source, long screenArea, int refH) {
         int realTextNodeCount = 0;
         int pixelVerifiedCount = 0;
         int nonGhostCount = 0;
@@ -711,14 +715,27 @@ public class CopyActivity extends BaseActivity {
                             continue;
                         }
                     } else if (cArea > screenArea * 0.045f && normCand.length() < 18) {
-                        boolean keepMediumLeaf;
-                        if (candidate.isPixelVerified()) {
-                            keepMediumLeaf = candidate.getInkFillPermille() >= 95
-                                    && (normCand.length() >= 6 || candidate.getInkFillPermille() >= 130);
-                        } else {
-                            keepMediumLeaf = (candidate.isTextWidget()
-                                    && (normCand.length() >= 4 || (normCand.length() >= 2 && cArea <= screenArea * 0.08f)))
-                                    || (normCand.length() >= 8 && cArea <= screenArea * 0.10f);
+                        // Medium 4.5%-14% leaf text box with < 18 chars (e.g. 2-line chat bubble / bold headline):
+                        // Require realistic typography geometry (height <= 13.5% screen height and area proportional
+                        // to character count) so hidden giant background buttons (e.g. 47%x17.5% = 8.2% behind modal
+                        // sheets) are eliminated, while genuine 2-line chat bubbles (e.g. 61%x7.4% = 4.53%, 13-16 chars)
+                        // pass with generous headroom!
+                        float areaPct = (cArea * 100f) / Math.max(1f, (float) screenArea);
+                        int maxShortBoxH = Math.max(dp(96), Math.round(refH * 0.135f));
+                        float maxAreaForLen = Math.min(11.5f, Math.max(5.5f, normCand.length() * 0.72f));
+                        boolean realisticShortTextGeom = cr.height() <= maxShortBoxH && areaPct <= maxAreaForLen;
+                        boolean keepMediumLeaf = false;
+                        if (realisticShortTextGeom) {
+                            if (candidate.isPixelVerified()) {
+                                keepMediumLeaf = (normCand.length() >= 6 && candidate.getInkFillPermille() >= 115)
+                                        || (candidate.isTextWidget() && normCand.length() >= 4
+                                                && areaPct <= 6.5f && cr.height() <= Math.round(refH * 0.10f)
+                                                && candidate.getInkFillPermille() >= 150);
+                            } else {
+                                keepMediumLeaf = (candidate.isTextWidget()
+                                        && (normCand.length() >= 4 || (normCand.length() >= 2 && areaPct <= 6.5f)))
+                                        || (normCand.length() >= 8 && areaPct <= 9.5f);
+                            }
                         }
                         if (!keepMediumLeaf) {
                             continue;
@@ -767,9 +784,12 @@ public class CopyActivity extends BaseActivity {
             Rect cr = candidate.getBound();
             long cArea = Math.max(1L, (long) cr.width() * (long) cr.height());
             String normCand = normalizeForOverlap(candidate.getContent());
-            boolean isProtectedLeafText = candidate.hasMetadata() && candidate.isLeaf()
+            boolean isProtectedLeafLine = candidate.hasMetadata() && candidate.isLeaf()
                     && candidate.isFromText() && !candidate.isImageNode()
-                    && (cr.height() < dp(52) || candidate.isTextWidget());
+                    && cr.height() < dp(52);
+            boolean isNativeLeafTextWidget = candidate.hasMetadata() && candidate.isLeaf()
+                    && candidate.isFromText() && !candidate.isImageNode()
+                    && candidate.isTextWidget();
             int enclosedChildren = 0;
             boolean wrapsTighterNode = false;
             for (int j = 0; j < preFiltered.size(); j++) {
@@ -781,13 +801,25 @@ public class CopyActivity extends BaseActivity {
                     String normOther = normalizeForOverlap(otherNode.getContent());
                     boolean textRedundant = !normCand.isEmpty() && !normOther.isEmpty()
                             && (normCand.contains(normOther) || normOther.contains(normCand));
-                    if (isProtectedLeafText) {
-                        // Leaf text widget is ONLY dropped if a strictly tighter box has the EXACT same text!
+                    if (isProtectedLeafLine) {
+                        // Compact single-line leaf text is ONLY dropped if a strictly tighter box has exact same text!
                         if (normCand.equals(normOther) && oArea < cArea * 0.80f) {
                             wrapsTighterNode = true;
                             break;
                         }
                         continue;
+                    }
+                    if (isNativeLeafTextWidget) {
+                        // Multi-line leaf TextView/Button: protect against background elements BEHIND it
+                        // (lower treeOrder), but STILL drop oversized background buttons covered by tighter
+                        // foreground nodes ON TOP of it (higher treeOrder, e.g. modal task row over game button)!
+                        if (normCand.equals(normOther) && oArea < cArea * 0.80f) {
+                            wrapsTighterNode = true;
+                            break;
+                        }
+                        if (otherNode.getTreeOrder() <= candidate.getTreeOrder()) {
+                            continue;
+                        }
                     }
                     enclosedChildren++;
                     if (oArea < cArea * 0.80f && (textRedundant || cArea >= oArea * 1.7f
@@ -823,8 +855,9 @@ public class CopyActivity extends BaseActivity {
                 int ink = triple[0];
                 int total = Math.max(1, triple[2]);
                 double tightness = Math.min(1.0, ink / (double) total);
-                // Geometric completeness x tightness F-score: fuller visible text beats partial/offset fragments!
-                double score = ink * Math.pow(tightness, 0.60);
+                // Tightness-prioritized completeness F-score: tight full text lines beat BOTH
+                // partial/offset fragments AND bloated giant background boxes borrowing ink from foreground text!
+                double score = Math.pow(Math.max(1, ink), 0.65) * Math.pow(tightness, 1.15);
                 if (n.isLeaf()) score *= 1.15;
                 if (n.isTextWidget()) score *= 1.05;
                 inkScores.put(n, score);
@@ -1231,6 +1264,7 @@ public class CopyActivity extends BaseActivity {
 
     @Override
     protected void onDestroy() {
+        com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityClosed(mActivityToken);
         mScreenInkMap = null;
         if (mFrozenBgBitmap != null && !mFrozenBgBitmap.isRecycled()) {
             mFrozenBgBitmap.recycle();

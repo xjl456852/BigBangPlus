@@ -142,11 +142,26 @@ public class BigBangMonitorService extends AccessibilityService {
     }
 
     private static volatile long sLastCopyActivityOpenedMs = 0L;
+    private static final java.util.concurrent.atomic.AtomicInteger sCopyActivityTokenSeq = new java.util.concurrent.atomic.AtomicInteger(0);
+    private static volatile int sActiveCopyActivityToken = 0;
     private static volatile String sLastForegroundPackage = "";
     private static final java.util.LinkedList<String> sRecentForegroundPackages = new java.util.LinkedList<>();
 
-    public static void markCopyActivityOpened() {
+    public static int markCopyActivityOpened() {
         sLastCopyActivityOpenedMs = SystemClock.elapsedRealtime();
+        int token = sCopyActivityTokenSeq.incrementAndGet();
+        sActiveCopyActivityToken = token;
+        return token;
+    }
+
+    public static void markCopyActivityClosed(int token) {
+        if (token != 0 && sActiveCopyActivityToken == token) {
+            sActiveCopyActivityToken = 0;
+        }
+    }
+
+    public static boolean isCopyActivityActive() {
+        return sActiveCopyActivityToken != 0;
     }
 
     public static String getLastForegroundPackage() {
@@ -3898,6 +3913,17 @@ public class BigBangMonitorService extends AccessibilityService {
     }
 
     private void UniversalCopy() {
+        UniversalCopy(SystemClock.elapsedRealtime());
+    }
+
+    private void UniversalCopy(final long sessionStartMs) {
+        // Race guard: if Vector/Xposed (or another session) ALREADY opened CopyActivity, abort immediately
+        // so Accessibility retries never read our own overlay as "0 nodes" and hijack it with PP-OCRv6 视觉框!
+        if (isCopyActivityActive() || sLastCopyActivityOpenedMs >= sessionStartMs) {
+            retryTimes = 0;
+            mZombieRebindAttempted = false;
+            return;
+        }
         CaptureSnapshot snap = captureDeepScreenTexts();
 
         if (isLikelyShieldedOrEmpty(snap)) {
@@ -3913,7 +3939,7 @@ public class BigBangMonitorService extends AccessibilityService {
                     } catch (Throwable ignored) {
                     }
                 }
-                handler.postDelayed(this::UniversalCopy, 150);
+                handler.postDelayed(() -> UniversalCopy(sessionStartMs), 150);
                 return;
             }
             retryTimes = 0;
@@ -3927,18 +3953,24 @@ public class BigBangMonitorService extends AccessibilityService {
                     }
                 }
                 configureServiceInfo(false);
-                handler.postDelayed(this::UniversalCopy, 280);
+                handler.postDelayed(() -> UniversalCopy(sessionStartMs), 280);
                 return;
             }
             mZombieRebindAttempted = false;
+            if (isCopyActivityActive() || sLastCopyActivityOpenedMs >= sessionStartMs) {
+                return;
+            }
             // NEVER run uiautomator dump here (conflicts with AccessibilityService on Android 15-17)!
             // Go straight to visual PP-OCRv6_medium bounding boxes — immune to WeChat 8.0.52+ obfuscation!
-            runUniversalCopyOcrBoxesFallback();
+            runUniversalCopyOcrBoxesFallback(false, sessionStartMs);
             return;
         }
         retryTimes = 0;
         mZombieRebindAttempted = false;
-        verifyAndLaunchCopyActivity(snap.nodes, snap.packageName);
+        if (isCopyActivityActive() || sLastCopyActivityOpenedMs >= sessionStartMs) {
+            return;
+        }
+        verifyAndLaunchCopyActivity(snap.nodes, snap.packageName, sessionStartMs);
     }
 
     /**
@@ -3949,9 +3981,13 @@ public class BigBangMonitorService extends AccessibilityService {
      *   - FLAG_BRIGHT_FG: crisp visible foreground text
      * Hard 180ms timeout & FLAG_SECURE all-black guard ensure zero stalls and zero regressions.
      */
-    private void verifyAndLaunchCopyActivity(final ArrayList<CopyNode> nodes, final String sourcePackage) {
+    private void verifyAndLaunchCopyActivity(final ArrayList<CopyNode> nodes, final String sourcePackage,
+                                             final long sessionStartMs) {
         if (nodes == null || nodes.isEmpty()) {
             ToastUtil.show("当前屏幕未识别到可选文字");
+            return;
+        }
+        if (isCopyActivityActive() || sLastCopyActivityOpenedMs >= sessionStartMs) {
             return;
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || nodes.size() <= 3) {
@@ -3961,6 +3997,7 @@ public class BigBangMonitorService extends AccessibilityService {
         final AtomicBoolean launched = new AtomicBoolean(false);
         final Runnable timeoutLaunch = () -> {
             if (launched.compareAndSet(false, true)) {
+                if (isCopyActivityActive() || sLastCopyActivityOpenedMs >= sessionStartMs) return;
                 launchCopyActivity(nodes, sourcePackage, false, null, 0, 0, null);
             }
         };
@@ -3994,7 +4031,9 @@ public class BigBangMonitorService extends AccessibilityService {
                         handler.removeCallbacks(timeoutLaunch);
                         final ScreenInkMap finalInkMap = inkMap;
                         if (launched.compareAndSet(false, true)) {
-                            launchCopyActivity(nodes, sourcePackage, false, null, 0, 0, finalInkMap);
+                            if (!isCopyActivityActive() && sLastCopyActivityOpenedMs < sessionStartMs) {
+                                launchCopyActivity(nodes, sourcePackage, false, null, 0, 0, finalInkMap);
+                            }
                         }
                     }
                 }
@@ -4003,14 +4042,18 @@ public class BigBangMonitorService extends AccessibilityService {
                 public void onFailure(int errorCode) {
                     handler.removeCallbacks(timeoutLaunch);
                     if (launched.compareAndSet(false, true)) {
-                        launchCopyActivity(nodes, sourcePackage, false, null, 0, 0, null);
+                        if (!isCopyActivityActive() && sLastCopyActivityOpenedMs < sessionStartMs) {
+                            launchCopyActivity(nodes, sourcePackage, false, null, 0, 0, null);
+                        }
                     }
                 }
             });
         } catch (Throwable ignored) {
             handler.removeCallbacks(timeoutLaunch);
             if (launched.compareAndSet(false, true)) {
-                launchCopyActivity(nodes, sourcePackage, false, null, 0, 0, null);
+                if (!isCopyActivityActive() && sLastCopyActivityOpenedMs < sessionStartMs) {
+                    launchCopyActivity(nodes, sourcePackage, false, null, 0, 0, null);
+                }
             }
         }
     }
@@ -4074,6 +4117,13 @@ public class BigBangMonitorService extends AccessibilityService {
     }
 
     private void runUniversalCopyOcrBoxesFallback() {
+        runUniversalCopyOcrBoxesFallback(true, 0L);
+    }
+
+    private void runUniversalCopyOcrBoxesFallback(final boolean isExplicitRequest, final long sessionStartMs) {
+        if (!isExplicitRequest && (isCopyActivityActive() || sLastCopyActivityOpenedMs >= sessionStartMs)) {
+            return;
+        }
         if (!mUniversalCopyFallbackBusy.compareAndSet(false, true)) {
             return;
         }
@@ -4082,11 +4132,23 @@ public class BigBangMonitorService extends AccessibilityService {
         // so our own prompt bubbles NEVER obstruct underlying text or get frozen into the OCR image!
         ToastUtil.enterCaptureQuietWindow();
         ArcTipViewController.getInstance().setTemporarilyHidden(true);
-        handler.postDelayed(() -> captureScreenBitmapSafe(new BitmapCaptureCallback() {
+        handler.postDelayed(() -> {
+            if (!isExplicitRequest && (isCopyActivityActive() || sLastCopyActivityOpenedMs >= sessionStartMs)) {
+                ArcTipViewController.getInstance().setTemporarilyHidden(false);
+                ToastUtil.exitCaptureQuietWindow();
+                mUniversalCopyFallbackBusy.set(false);
+                return;
+            }
+            captureScreenBitmapSafe(new BitmapCaptureCallback() {
             @Override
             public void onCaptured(Bitmap softBitmap) {
                 ArcTipViewController.getInstance().setTemporarilyHidden(false);
                 ToastUtil.exitCaptureQuietWindow();
+                if (!isExplicitRequest && (isCopyActivityActive() || sLastCopyActivityOpenedMs >= sessionStartMs)) {
+                    if (softBitmap != null && !softBitmap.isRecycled()) softBitmap.recycle();
+                    mUniversalCopyFallbackBusy.set(false);
+                    return;
+                }
                 if (softBitmap == null || softBitmap.isRecycled()) {
                     mUniversalCopyFallbackBusy.set(false);
                     ToastUtil.show("截屏失败，请重试");
@@ -4122,6 +4184,9 @@ public class BigBangMonitorService extends AccessibilityService {
                                 public void onSuccess(ArrayList<CopyNode> nodes, String fullText) {
                                     if (!softBitmap.isRecycled()) softBitmap.recycle();
                                     mUniversalCopyFallbackBusy.set(false);
+                                    if (!isExplicitRequest && (isCopyActivityActive() || sLastCopyActivityOpenedMs >= sessionStartMs)) {
+                                        return;
+                                    }
                                     launchCopyActivity(nodes, mCurrentPackage, true, finalBgPath, bmpW, bmpH);
                                 }
 
@@ -4142,7 +4207,8 @@ public class BigBangMonitorService extends AccessibilityService {
                 mUniversalCopyFallbackBusy.set(false);
                 ToastUtil.show("截屏失败（" + reason + "），请尝试悬浮菜单「截屏」或「OCR」");
             }
-        }), 280);
+        });
+        }, 280);
     }
 
     private boolean isAllBlackBitmap(Bitmap bmp) {
@@ -4250,19 +4316,20 @@ public class BigBangMonitorService extends AccessibilityService {
     }
 
     private void dispatchUniversalCopySmart() {
+        final long beforeMs = SystemClock.elapsedRealtime();
         if (XposedEnableUtil.isEnable()) {
-            final long beforeMs = SystemClock.elapsedRealtime();
             Intent xpIntent = new Intent(ConstantUtil.UNIVERSAL_COPY_BROADCAST_XP);
             xpIntent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
             sendBroadcast(xpIntent);
-            // Fast 240ms handoff window for Vector-hooked apps before instant Accessibility fallback (~310ms faster!)
+            // 300ms handoff window for Vector-hooked apps before Accessibility fallback;
+            // token + timestamp guards abort the fallback immediately if CopyActivity opens slightly late!
             handler.postDelayed(() -> {
-                if (sLastCopyActivityOpenedMs < beforeMs) {
-                    UniversalCopy();
+                if (!isCopyActivityActive() && sLastCopyActivityOpenedMs < beforeMs) {
+                    UniversalCopy(beforeMs);
                 }
-            }, 240);
+            }, 300);
         } else {
-            UniversalCopy();
+            UniversalCopy(beforeMs);
         }
     }
 
