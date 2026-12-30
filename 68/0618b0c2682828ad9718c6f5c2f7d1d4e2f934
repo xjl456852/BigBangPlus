@@ -1,0 +1,18 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/copy/CopyActivity.java
+  h_7377e0f7ae09dc 677-680,694-734,770-772,784-785
+app/src/main/java/com/forfan/bigbang/copy/ScreenInkMap.java
+  h_7377e0f7ae09dc 301-305
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "680618b0c2682828ad9718c6f5c2f7d1d4e2f934",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
