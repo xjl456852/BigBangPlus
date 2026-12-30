@@ -10,6 +10,8 @@ import android.os.Looper;
 import android.os.Process;
 import android.util.Base64;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 
@@ -32,22 +34,29 @@ public final class ClipboardWatcherMain {
 
     private static volatile String sLastEmittedKey = "";
     private static volatile long sLastEmittedMs = 0L;
+    private static volatile Object sIClipboard;
+    private static volatile Method sSetClipMethod;
+    private static volatile String sWorkingPkg;
 
     private ClipboardWatcherMain() {
     }
 
     public static void main(String[] args) {
-        // 1. Self-cleanup stdin EOF guard: guarantees zero orphan processes if parent app dies
+        // 1. Bidirectional stdin command & EOF watchdog:
+        //    - Reads `SET_TEXT:<base64_utf8>` lines to write clipboard directly via IClipboard (zero focus steal!)
+        //    - Immediately exits on stdin EOF when parent app dies (0 orphans!)
         Thread stdinWatchdog = new Thread(() -> {
-            try {
-                byte[] buf = new byte[64];
-                while (System.in.read(buf) != -1) {
-                    // keep alive
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
+                String cmdLine;
+                while ((cmdLine = br.readLine()) != null) {
+                    if (cmdLine.startsWith("SET_TEXT:")) {
+                        handleSetTextCommand(cmdLine.substring("SET_TEXT:".length()));
+                    }
                 }
             } catch (Throwable ignored) {
             }
             System.exit(0);
-        }, "ClipWatcher-StdinGuard");
+        }, "ClipWatcher-StdinCmd");
         stdinWatchdog.setDaemon(true);
         stdinWatchdog.start();
 
@@ -79,6 +88,7 @@ public final class ClipboardWatcherMain {
             final Method addListenerMethod = findMethod(iClipboard.getClass(), "addPrimaryClipChangedListener", true);
             final Method removeListenerMethod = findMethod(iClipboard.getClass(), "removePrimaryClipChangedListener", true);
             final Method getClipMethod = findMethod(iClipboard.getClass(), "getPrimaryClip", false);
+            final Method setClipMethod = findSetClipMethod(iClipboard.getClass());
             if (addListenerMethod == null || getClipMethod == null) {
                 emitErr("IClipboard methods missing add=" + (addListenerMethod != null) + " get=" + (getClipMethod != null));
                 System.exit(4);
@@ -124,6 +134,9 @@ public final class ClipboardWatcherMain {
             }
 
             final String workingPkg = boundPkg;
+            sIClipboard = iClipboard;
+            sSetClipMethod = setClipMethod;
+            sWorkingPkg = workingPkg;
             // Best-effort secondary listener for ColorOS MultiApp (USER 999, e.g. WeChat clone)
             boolean multiAppBound = false;
             try {
@@ -137,6 +150,7 @@ public final class ClipboardWatcherMain {
             emitLine("READY:uid=" + myUid
                     + ":pkg=" + (workingPkg == null ? "null" : workingPkg)
                     + ":params=" + getClipMethod.getParameterTypes().length
+                    + ":set=" + (setClipMethod != null ? "1" : "0")
                     + ":u999=" + (multiAppBound ? "1" : "0"));
 
             // Park main thread at 0% CPU forever while Binder worker threads deliver OS push events
@@ -175,14 +189,17 @@ public final class ClipboardWatcherMain {
         try {
             Object raw = invokeMethod(iClipboard, getClipMethod, null, callingPkg, userId);
             if (!(raw instanceof ClipData)) {
+                emitEmptyClip(userId);
                 return;
             }
             ClipData clip = (ClipData) raw;
             if (clip.getItemCount() <= 0) {
+                emitEmptyClip(userId);
                 return;
             }
             ClipData.Item item = clip.getItemAt(0);
             if (item == null) {
+                emitEmptyClip(userId);
                 return;
             }
 
@@ -227,7 +244,17 @@ public final class ClipboardWatcherMain {
             if (text != null && text.length() > 0) {
                 String str = text.toString();
                 if (str.trim().isEmpty()) {
-                    return;
+                    boolean hasUnicode = false;
+                    for (int i = 0; i < str.length(); i++) {
+                        if (str.charAt(i) > '\u0020') {
+                            hasUnicode = true;
+                            break;
+                        }
+                    }
+                    if (!hasUnicode) {
+                        emitEmptyClip(userId);
+                        return;
+                    }
                 }
                 if (str.length() > 65536) {
                     str = str.substring(0, 65536);
@@ -241,11 +268,96 @@ public final class ClipboardWatcherMain {
                     sLastEmittedMs = now;
                     emitLine("CLIP_TEXT:" + userId + ":" + toB64(str));
                 }
+            } else {
+                emitEmptyClip(userId);
             }
         } catch (Throwable t) {
             Throwable cause = t.getCause() != null ? t.getCause() : t;
             emitErr("fetch(u" + userId + "): " + cause.getClass().getSimpleName() + ": " + cause.getMessage());
         }
+    }
+
+    private static void emitEmptyClip(int userId) {
+        String key = "E:" + userId;
+        long now = System.currentTimeMillis();
+        if (!key.equals(sLastEmittedKey) || (now - sLastEmittedMs) > 450L) {
+            sLastEmittedKey = key;
+            sLastEmittedMs = now;
+            emitLine("CLIP_EMPTY:" + userId);
+        }
+    }
+
+    private static void handleSetTextCommand(String b64) {
+        try {
+            Object ic = sIClipboard;
+            Method setM = sSetClipMethod;
+            if (ic == null || setM == null || b64 == null || b64.isEmpty()) {
+                emitLine("SET_ERR:not_ready");
+                return;
+            }
+            String text = new String(Base64.decode(b64, Base64.DEFAULT), StandardCharsets.UTF_8);
+            ClipData clip = ClipData.newPlainText("WanNengFenCiShield", text);
+            // Suppress immediate self-echo so our counter-strike restore never loops back as a hijack event
+            sLastEmittedKey = "T:" + USER_PRIMARY + ":" + text.hashCode() + ":" + text.length();
+            sLastEmittedMs = System.currentTimeMillis();
+
+            String[] pkgs = new String[]{sWorkingPkg, "com.android.shell", "android", "root", null};
+            Throwable lastErr = null;
+            for (String candidate : pkgs) {
+                try {
+                    invokeSetClip(ic, setM, clip, candidate, USER_PRIMARY);
+                    sWorkingPkg = candidate;
+                    emitLine("SET_OK:" + text.length());
+                    return;
+                } catch (Throwable t) {
+                    lastErr = t.getCause() != null ? t.getCause() : t;
+                }
+            }
+            emitLine("SET_ERR:" + (lastErr != null ? lastErr.getClass().getSimpleName() : "unknown"));
+        } catch (Throwable t) {
+            emitLine("SET_ERR:" + t.getClass().getSimpleName());
+        }
+    }
+
+    private static Method findSetClipMethod(Class<?> clazz) {
+        Method best = null;
+        for (Method m : clazz.getMethods()) {
+            if (!"setPrimaryClip".equals(m.getName())) continue;
+            Class<?>[] params = m.getParameterTypes();
+            if (params.length < 2 || params[0] != ClipData.class) continue;
+            if (best == null || params.length > best.getParameterTypes().length) {
+                best = m;
+            }
+        }
+        return best;
+    }
+
+    private static void invokeSetClip(Object target, Method method, ClipData clip,
+                                      String callingPkg, int userId) throws Exception {
+        Class<?>[] types = method.getParameterTypes();
+        Object[] args = new Object[types.length];
+        int stringIdx = 0;
+        int intIdx = 0;
+        for (int i = 0; i < types.length; i++) {
+            Class<?> t = types[i];
+            if (t == ClipData.class) {
+                args[i] = clip;
+            } else if (t == String.class) {
+                args[i] = (stringIdx == 0) ? callingPkg : null;
+                stringIdx++;
+            } else if (t == int.class || t == Integer.class) {
+                args[i] = (intIdx == 0) ? userId : DEVICE_ID_DEFAULT;
+                intIdx++;
+            } else if (t == boolean.class || t == Boolean.class) {
+                args[i] = Boolean.FALSE;
+            } else if (t == long.class || t == Long.class) {
+                args[i] = 0L;
+            } else {
+                args[i] = null;
+            }
+        }
+        method.setAccessible(true);
+        method.invoke(target, args);
     }
 
     private static Method findMethod(Class<?> clazz, String name, boolean expectsListener) {

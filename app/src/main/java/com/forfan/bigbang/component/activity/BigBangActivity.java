@@ -70,10 +70,13 @@ public class BigBangActivity extends BaseActivity {
     public static final String TO_SPLIT_STR = "to_split_str";
     public static final String EXTRA_FROM_VAULT = "extra_from_vault";
     public static final String EXTRA_SOURCE_METHOD = "extra_source_method";
+    public static final String EXTRA_SOURCE_PACKAGE = "extra_source_package";
     public static final String EXTRA_PASTE_BACK_MODE = "extra_paste_back_mode";
     public static final String EXTRA_OPEN_DICT_DIRECT = "extra_open_dict_direct";
     public static final String EXTRA_OPEN_TRANS_DIRECT = "extra_open_trans_direct";
     private static final String SP_KEY_TRANS_TARGET_MODE = "sp_trans_target_mode";
+
+    private String mSourcePackage = "";
 
     private BigBangLayout bigBangLayout;
     private BigBangLayoutWrapper bigBangLayoutWrapper;
@@ -199,6 +202,16 @@ public class BigBangActivity extends BaseActivity {
             str = "";
         }
 
+        mSourcePackage = intent != null ? intent.getStringExtra(EXTRA_SOURCE_PACKAGE) : "";
+        if (TextUtils.isEmpty(mSourcePackage) || getPackageName().equals(mSourcePackage)) {
+            String lastPkg = com.forfan.bigbang.component.service.BigBangMonitorService.getLastForegroundPackage();
+            if (!TextUtils.isEmpty(lastPkg) && !getPackageName().equals(lastPkg)) {
+                mSourcePackage = lastPkg;
+            } else {
+                mSourcePackage = "";
+            }
+        }
+
         // Auto-save every captured text into local History by default (skip if opened from History or standalone Dict)
         mPasteBackMode = intent != null && intent.getBooleanExtra(EXTRA_PASTE_BACK_MODE, false);
         boolean fromVault = intent != null && intent.getBooleanExtra(EXTRA_FROM_VAULT, false);
@@ -207,7 +220,7 @@ public class BigBangActivity extends BaseActivity {
             if (TextUtils.isEmpty(sourceMethod)) {
                 sourceMethod = "分词捕获";
             }
-            TextVaultManager.getInstance(this).addEntry("", "自动保存记录", str, sourceMethod);
+            TextVaultManager.getInstance(this).addEntry(mSourcePackage, "自动保存记录", str, sourceMethod);
         }
         if (mPasteBackMode) {
             ToastUtil.show("✨ 选词后点击复制，将自动回填粘贴到输入框");
@@ -432,37 +445,35 @@ public class BigBangActivity extends BaseActivity {
             final boolean pasteBack = mPasteBackMode;
             final android.content.Context appCtx = getApplicationContext();
 
-            // Always record every copied BigBang selection into History & arm Anti-Hijack Shield
+            // Always record every copied BigBang selection into History & arm Active Anti-Hijack Shield with real source package!
             TextVaultManager vault = TextVaultManager.getInstance(appCtx);
-            vault.addEntry("", "分词复制", finalText, "分词复制");
-            vault.armClipboardGuard(finalText, "");
+            vault.addEntry(mSourcePackage, "分词复制", finalText, "分词复制");
+            vault.armClipboardGuard(finalText, mSourcePackage);
 
             Intent intent = new Intent(ConstantUtil.BROADCAST_SET_TO_CLIPBOARD);
             intent.putExtra(ConstantUtil.BROADCAST_SET_TO_CLIPBOARD_MSG, finalText);
             intent.setPackage(appCtx.getPackageName());
             sendBroadcast(intent);
 
-            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    vault.markSelfClipboardWrite(finalText);
-                    ClipboardUtils.setText(appCtx, finalText);
-                    if (!pasteBack) {
-                        ToastUtil.show("已复制并存入历史");
-                    }
-                    if (!isFinishing() && !isDestroyed()) {
-                        finish();
-                    }
-                    if (pasteBack) {
-                        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                            Intent pasteIntent = new Intent(ConstantUtil.VAULT_PASTE_TO_INPUT_BROADCAST);
-                            pasteIntent.setPackage(appCtx.getPackageName());
-                            pasteIntent.putExtra(ConstantUtil.EXTRA_PASTE_TEXT, finalText);
-                            appCtx.sendBroadcast(pasteIntent);
-                        }, 260);
-                    }
-                }
-            }, 80);
+            // Write clipboard synchronously while BigBangActivity holds foreground window focus!
+            vault.markSelfClipboardWrite(finalText);
+            ClipboardUtils.setText(appCtx, finalText);
+            com.forfan.bigbang.shizuku.PrivilegedClipboardMonitor.getInstance().setPrimaryClipText(finalText);
+
+            if (!pasteBack) {
+                ToastUtil.show("已复制并存入历史（" + finalText.length() + " 字，防替换盾已护航）");
+            }
+            if (!isFinishing() && !isDestroyed()) {
+                finish();
+            }
+            if (pasteBack) {
+                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                    Intent pasteIntent = new Intent(ConstantUtil.VAULT_PASTE_TO_INPUT_BROADCAST);
+                    pasteIntent.setPackage(appCtx.getPackageName());
+                    pasteIntent.putExtra(ConstantUtil.EXTRA_PASTE_TEXT, finalText);
+                    appCtx.sendBroadcast(pasteIntent);
+                }, 260);
+            }
         }
 
         @Override

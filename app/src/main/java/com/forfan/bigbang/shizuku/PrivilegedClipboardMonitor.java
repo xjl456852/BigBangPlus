@@ -40,6 +40,7 @@ public final class PrivilegedClipboardMonitor {
     private static volatile PrivilegedClipboardMonitor sInstance;
 
     private final Object mLock = new Object();
+    private final Object mWriteLock = new Object();
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private volatile Process mProcess;
     private volatile boolean mActive = false;
@@ -48,6 +49,8 @@ public final class PrivilegedClipboardMonitor {
     private volatile String mActiveMode = "";
     private volatile String mLastError = "";
     private volatile long mLastStartAttemptMs = 0L;
+    private volatile String mLastLiveClipText = "";
+    private volatile long mLastLiveClipElapsedMs = 0L;
     private final AtomicInteger mCapturedCount = new AtomicInteger(0);
     private final AtomicInteger mConsecutiveFailures = new AtomicInteger(0);
     private Context mAppContext;
@@ -86,6 +89,44 @@ public final class PrivilegedClipboardMonitor {
 
     public int getCapturedCount() {
         return mCapturedCount.get();
+    }
+
+    public String getLastLiveClipText() {
+        return mLastLiveClipText;
+    }
+
+    public long getLastLiveClipElapsedMs() {
+        return mLastLiveClipElapsedMs;
+    }
+
+    /**
+     * Writes text directly to system_server's IClipboard under UID 2000/0 with 0% UI impact and
+     * ZERO window focus required — completely defeats Android 10-17 background WRITE_CLIPBOARD blocks
+     * and anti-copy apps that overwrite clipboard on app switch!
+     */
+    public boolean setPrimaryClipText(String text) {
+        if (TextUtils.isEmpty(text)) {
+            return false;
+        }
+        Process p = mProcess;
+        if (!isActive() || p == null) {
+            return false;
+        }
+        try {
+            String b64 = Base64.encodeToString(text.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+            byte[] payload = ("SET_TEXT:" + b64 + "\n").getBytes(StandardCharsets.UTF_8);
+            synchronized (mWriteLock) {
+                java.io.OutputStream os = p.getOutputStream();
+                os.write(payload);
+                os.flush();
+            }
+            mLastLiveClipText = text;
+            mLastLiveClipElapsedMs = SystemClock.elapsedRealtime();
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "Privileged setPrimaryClipText failed: " + t.getMessage());
+            return false;
+        }
     }
 
     public String getStatusSummary() {
@@ -321,6 +362,11 @@ public final class PrivilegedClipboardMonitor {
                             handleClipTextLine(appCtx, line);
                         } else if (line.startsWith("CLIP_URI:")) {
                             handleClipUriLine(appCtx, line);
+                        } else if (line.startsWith("CLIP_EMPTY:")) {
+                            mLastLiveClipText = "";
+                            mLastLiveClipElapsedMs = SystemClock.elapsedRealtime();
+                            TextVaultManager.getInstance(appCtx).onClipboardClearedExternally(
+                                    appCtx, BigBangMonitorService.getLastForegroundPackage());
                         }
                     }
                 } catch (Throwable ignored) {
@@ -386,7 +432,20 @@ public final class PrivilegedClipboardMonitor {
             String b64 = line.substring(c2 + 1);
             if (TextUtils.isEmpty(b64)) return;
             String decoded = new String(Base64.decode(b64, Base64.DEFAULT), StandardCharsets.UTF_8);
-            if (TextUtils.isEmpty(decoded) || decoded.trim().isEmpty()) return;
+            if (TextUtils.isEmpty(decoded)) return;
+            boolean allAsciiBlank = decoded.trim().isEmpty();
+            if (allAsciiBlank) {
+                boolean hasUnicode = false;
+                for (int i = 0; i < decoded.length(); i++) {
+                    if (decoded.charAt(i) > '\u0020') {
+                        hasUnicode = true;
+                        break;
+                    }
+                }
+                if (!hasUnicode) return;
+            }
+            mLastLiveClipText = decoded;
+            mLastLiveClipElapsedMs = SystemClock.elapsedRealtime();
 
             String srcPkg = BigBangMonitorService.getLastForegroundPackage();
             if ("999".equals(userPart) && !TextUtils.isEmpty(srcPkg)) {

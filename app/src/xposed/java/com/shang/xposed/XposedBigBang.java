@@ -310,8 +310,10 @@ public class XposedBigBang implements IXposedHookLoadPackage {
                         param.setResult(null);
                         return;
                     }
-                    // Block anti-copy app replacing clipboard with fake decoy text AFTER truly going to background
-                    if (isProcessTrulyBackground() && !TextUtils.isEmpty(mLastMirroredClip)) {
+                    // Block anti-copy app replacing clipboard with fake decoy text during onPause/onStop or background,
+                    // even when user copied via Global Copy / BigBang (mLastMirroredClip empty)!
+                    // (Mainstream multi-process apps like WeChat/QQ/Alipay/Browsers/Notes already returned above.)
+                    if (!mAppInForeground || isProcessTrulyBackground()) {
                         param.setResult(null);
                         return;
                     }
@@ -358,8 +360,8 @@ public class XposedBigBang implements IXposedHookLoadPackage {
                 findAndHookMethod(ClipboardManager.class, "clearPrimaryClip", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        // Prevent anti-copy apps from wiping clipboard on background
-                        if (isProcessTrulyBackground() || !TextUtils.isEmpty(mLastMirroredClip)) {
+                        // Prevent anti-copy apps from wiping clipboard on onPause/onStop/background
+                        if (!mAppInForeground || isProcessTrulyBackground() || !TextUtils.isEmpty(mLastMirroredClip)) {
                             param.setResult(null);
                         }
                     }

@@ -912,22 +912,27 @@ public class BigBangMonitorService extends AccessibilityService {
                     scheduleSilentClipboardCapture(
                             !TextUtils.isEmpty(prevPkg) ? prevPkg : sLastForegroundPackage, 260, false, false);
                 }
-                // 🛡️ Anti-Clipboard-Hijack Shield: if user just copied from an anti-copy app that
-                // secretly overwrote the clipboard with fake text, restore the REAL text on app switch!
+                // 🛡️ Active Multi-Stage Anti-Clipboard-Hijack Shield:
+                // Never disarms prematurely on Launcher/Recents; runs dual-wave verified restore (+120ms & +550ms)
+                // via privileged IClipboard.setPrimaryClip so delayed onStop() decoy overwrites are ALWAYS smashed!
                 final String switchedPkg = newPkg;
-                if (!TextUtils.isEmpty(switchedPkg)
-                        && !getPackageName().equals(switchedPkg)
-                        && !"com.android.systemui".equals(switchedPkg)) {
-                    handler.postDelayed(() -> mClipboardIoExecutor.execute(() -> {
-                        try {
-                            String restored = TextVaultManager.getInstance(BigBangMonitorService.this)
-                                    .tryRestoreGuardedClipboardOnAppSwitch(BigBangMonitorService.this, switchedPkg);
-                            if (!TextUtils.isEmpty(restored)) {
-                                handler.post(() -> ToastUtil.show("🛡️ 已击破后台替换，已自动恢复真实复制内容（" + restored.length() + " 字）"));
+                if (!TextUtils.isEmpty(switchedPkg) && !getPackageName().equals(switchedPkg)) {
+                    TextVaultManager guardVault = TextVaultManager.getInstance(BigBangMonitorService.this);
+                    if (guardVault.isClipboardGuardArmed()) {
+                        guardVault.noteForegroundPackageChanged(switchedPkg);
+                        Runnable restoreWave = () -> mClipboardIoExecutor.execute(() -> {
+                            try {
+                                String restored = guardVault.tryRestoreGuardedClipboardOnAppSwitch(
+                                        BigBangMonitorService.this, switchedPkg);
+                                if (!TextUtils.isEmpty(restored)) {
+                                    handler.post(() -> ToastUtil.show("🛡️ 已击破后台替换，已自动恢复真实复制内容（" + restored.length() + " 字）"));
+                                }
+                            } catch (Throwable ignored) {
                             }
-                        } catch (Throwable ignored) {
-                        }
-                    }), 180);
+                        });
+                        handler.postDelayed(restoreWave, 120);
+                        handler.postDelayed(restoreWave, 550);
+                    }
                 }
             }
             // Event-driven 0%-idle-battery sidebar whitelist & self-healing watchdog:
@@ -985,7 +990,30 @@ public class BigBangMonitorService extends AccessibilityService {
                     PrivilegedClipboardMonitor.getInstance().ensureStarted(BigBangMonitorService.this);
                 }
                 String src = "com.android.systemui".equals(clickPkg) ? sLastForegroundPackage : clickPkg;
+                TextVaultManager.getInstance(BigBangMonitorService.this).noteExplicitUserCopyGesture(src);
                 scheduleSilentClipboardCapture(src, 240, true, true);
+            }
+        }
+
+        // Pre-paste final shield verification: when user taps/focuses an input in a different target editor
+        // while the Anti-Hijack Shield is still armed, verify & restore real text right before Paste!
+        if (type == AccessibilityEvent.TYPE_VIEW_FOCUSED || type == TYPE_VIEW_CLICKED) {
+            String evPkg = event.getPackageName() == null ? "" : event.getPackageName().toString();
+            if (!TextUtils.isEmpty(evPkg) && !getPackageName().equals(evPkg)) {
+                TextVaultManager guardVault = TextVaultManager.getInstance(BigBangMonitorService.this);
+                if (guardVault.isClipboardGuardArmed()
+                        && !evPkg.equals(guardVault.getGuardedSourcePackage())) {
+                    mClipboardIoExecutor.execute(() -> {
+                        try {
+                            String restored = guardVault.tryRestoreGuardedClipboardOnAppSwitch(
+                                    BigBangMonitorService.this, evPkg);
+                            if (!TextUtils.isEmpty(restored)) {
+                                handler.post(() -> ToastUtil.show("🛡️ 已击破后台替换，已自动恢复真实复制内容（" + restored.length() + " 字）"));
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    });
+                }
             }
         }
 
@@ -3373,6 +3401,7 @@ public class BigBangMonitorService extends AccessibilityService {
                     || kc == KeyEvent.KEYCODE_CUT
                     || (paramKeyEvent.isCtrlPressed() && (kc == KeyEvent.KEYCODE_C || kc == KeyEvent.KEYCODE_X));
             if (isCopyShortcut) {
+                TextVaultManager.getInstance(BigBangMonitorService.this).noteExplicitUserCopyGesture(mCurrentPackage);
                 scheduleSilentClipboardCapture(mCurrentPackage, 180, true, true);
             }
         }

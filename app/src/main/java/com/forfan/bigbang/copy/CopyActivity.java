@@ -1149,6 +1149,9 @@ public class CopyActivity extends BaseActivity {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         intent.putExtra(BigBangActivity.TO_SPLIT_STR, text);
         intent.putExtra(BigBangActivity.EXTRA_FROM_VAULT, true);
+        if (!TextUtils.isEmpty(mSourcePackage)) {
+            intent.putExtra(BigBangActivity.EXTRA_SOURCE_PACKAGE, mSourcePackage);
+        }
         startActivity(intent);
         finish();
     }

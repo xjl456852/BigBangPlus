@@ -404,6 +404,8 @@ public final class ShizukuBridge {
                                 + "appops set --uid " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true; "
                                 + "appops set " + pkg + " READ_CLIPBOARD allow >/dev/null 2>&1 || true; "
                                 + "appops set --uid " + pkg + " READ_CLIPBOARD allow >/dev/null 2>&1 || true; "
+                                + "appops set " + pkg + " WRITE_CLIPBOARD allow >/dev/null 2>&1 || true; "
+                                + "appops set --uid " + pkg + " WRITE_CLIPBOARD allow >/dev/null 2>&1 || true; "
                                 + "appops set " + pkg + " AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore >/dev/null 2>&1 || true");
             } catch (Throwable ignored) {
             }
@@ -462,7 +464,9 @@ public final class ShizukuBridge {
                             + "appops set " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true; "
                             + "appops set --uid " + pkg + " SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true; "
                             + "appops set " + pkg + " READ_CLIPBOARD allow >/dev/null 2>&1 || true; "
-                            + "appops set --uid " + pkg + " READ_CLIPBOARD allow >/dev/null 2>&1 || true");
+                            + "appops set --uid " + pkg + " READ_CLIPBOARD allow >/dev/null 2>&1 || true; "
+                            + "appops set " + pkg + " WRITE_CLIPBOARD allow >/dev/null 2>&1 || true; "
+                            + "appops set --uid " + pkg + " WRITE_CLIPBOARD allow >/dev/null 2>&1 || true");
             return true;
         } catch (Throwable e) {
             return false;
