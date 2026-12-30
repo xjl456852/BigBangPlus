@@ -298,8 +298,11 @@ public final class ScreenInkMap {
         } else if (spanTx >= 6 && w >= 48 && nonRightFringeInk == 0) {
             // 100% of ink confined to rightmost 12.5% sliver (modal border graze)
             isGhost = true;
-        } else if (!isEditText && spanTx >= 6 && w >= 48 && h >= 72 && nonLeftFringeInk == 0) {
-            // Tall box with 100% of ink confined to leftmost 12.5% sliver (icon edge graze)
+        } else if (!isEditText && spanTx >= 6 && w >= 48 && h >= 72
+                && (h >= (screenHeight * 4) / 100 || w < h * 3)
+                && nonLeftFringeInk == 0) {
+            // Tall/non-slim box with 100% of ink confined to leftmost 12.5% sliver (icon edge graze);
+            // exempts slim single-line full-width TextViews holding short left-aligned text (e.g. "5K", "OK", "是")
             isGhost = true;
         } else if (!isEditText && spanTy >= 5 && h >= 56 && nonTopFringeInk == 0) {
             // 100% of ink confined to top 25% sliver (e.g. blank white box grazing green header banner!)

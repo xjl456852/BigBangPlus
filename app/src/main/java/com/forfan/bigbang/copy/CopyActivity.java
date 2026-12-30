@@ -674,6 +674,10 @@ public class CopyActivity extends BaseActivity {
             Rect cr = candidate.getBound();
             long cArea = Math.max(1L, (long) cr.width() * (long) cr.height());
             String normCand = normalizeForOverlap(candidate.getContent());
+            boolean isRealLeafText = candidate.hasMetadata()
+                    && candidate.isLeaf()
+                    && candidate.isFromText()
+                    && !candidate.isImageNode();
 
             // 1. Pixel-Truth Blank Ghost & Non-Text Graphic elimination
             if (usePixelGhostFilter && candidate.isBlankGhost()) {
@@ -687,11 +691,47 @@ public class CopyActivity extends BaseActivity {
                 continue;
             }
             // 3. Oversized container / giant sparse card elimination
-            if (source.size() > 3 && cArea > screenArea * 0.14f) {
-                continue;
-            }
-            if (source.size() > 3 && cArea > screenArea * 0.045f && normCand.length() < 18) {
-                continue;
+            //    Protect genuine leaf getText() chat bubbles (e.g. 2-line bubbles of 10-17 chars spanning
+            //    4.5%-12% of screen) and long multi-line leaf text paragraphs (14%-55% of screen with dense ink),
+            //    while keeping strict 14% / 4.5% suppression for non-leaf wrappers, contentDescription cards,
+            //    ImageViews, and low-ink sparse boxes!
+            if (source.size() > 3) {
+                if (isRealLeafText) {
+                    if (cArea > screenArea * 0.55f) {
+                        continue;
+                    }
+                    if (cArea > screenArea * 0.14f) {
+                        float areaPct = (cArea * 100f) / Math.max(1f, (float) screenArea);
+                        int minCharsForLarge = Math.max(24, Math.round(areaPct * 1.4f));
+                        boolean denseLargeText = normCand.length() >= minCharsForLarge
+                                && (candidate.isPixelVerified()
+                                        ? (candidate.getInkFillPermille() >= 105)
+                                        : (candidate.isTextWidget() || normCand.length() >= 40));
+                        if (!denseLargeText) {
+                            continue;
+                        }
+                    } else if (cArea > screenArea * 0.045f && normCand.length() < 18) {
+                        boolean keepMediumLeaf;
+                        if (candidate.isPixelVerified()) {
+                            keepMediumLeaf = candidate.getInkFillPermille() >= 95
+                                    && (normCand.length() >= 6 || candidate.getInkFillPermille() >= 130);
+                        } else {
+                            keepMediumLeaf = (candidate.isTextWidget()
+                                    && (normCand.length() >= 4 || (normCand.length() >= 2 && cArea <= screenArea * 0.08f)))
+                                    || (normCand.length() >= 8 && cArea <= screenArea * 0.10f);
+                        }
+                        if (!keepMediumLeaf) {
+                            continue;
+                        }
+                    }
+                } else {
+                    if (cArea > screenArea * 0.14f) {
+                        continue;
+                    }
+                    if (cArea > screenArea * 0.045f && normCand.length() < 18) {
+                        continue;
+                    }
+                }
             }
             // 4. Metadata-driven decorative ImageView / giant blank-strip pruning
             //    Note: NEVER blanket-drop contentDescription app icons (len<=6) or standalone non-leaf icon
@@ -727,8 +767,9 @@ public class CopyActivity extends BaseActivity {
             Rect cr = candidate.getBound();
             long cArea = Math.max(1L, (long) cr.width() * (long) cr.height());
             String normCand = normalizeForOverlap(candidate.getContent());
-            boolean isProtectedLeafLine = candidate.hasMetadata() && candidate.isLeaf()
-                    && candidate.isFromText() && cr.height() < dp(52);
+            boolean isProtectedLeafText = candidate.hasMetadata() && candidate.isLeaf()
+                    && candidate.isFromText() && !candidate.isImageNode()
+                    && (cr.height() < dp(52) || candidate.isTextWidget());
             int enclosedChildren = 0;
             boolean wrapsTighterNode = false;
             for (int j = 0; j < preFiltered.size(); j++) {
@@ -740,8 +781,8 @@ public class CopyActivity extends BaseActivity {
                     String normOther = normalizeForOverlap(otherNode.getContent());
                     boolean textRedundant = !normCand.isEmpty() && !normOther.isEmpty()
                             && (normCand.contains(normOther) || normOther.contains(normCand));
-                    if (isProtectedLeafLine) {
-                        // Leaf text line is ONLY dropped if a strictly tighter box has the EXACT same text!
+                    if (isProtectedLeafText) {
+                        // Leaf text widget is ONLY dropped if a strictly tighter box has the EXACT same text!
                         if (normCand.equals(normOther) && oArea < cArea * 0.80f) {
                             wrapsTighterNode = true;
                             break;
