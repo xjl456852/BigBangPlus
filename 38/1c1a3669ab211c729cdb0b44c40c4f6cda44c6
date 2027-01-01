@@ -1,0 +1,18 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/copy/CopyActivity.java
+  h_7377e0f7ae09dc 3389-3395
+app/src/main/java/com/forfan/bigbang/ocr/OfflineEmojiRecognizer.java
+  h_7377e0f7ae09dc 3,10,12,15-18,23,31,33-42,46-47,49,53-55,57,60-61,65-66,68,70,73,106,116,153,157,166,171,173,178-180,201,218,221-222,226-229,232,236,238,245-246,248,254-257,275-285,295,302,322,326-332,334-335,340-373,375,378-382,384-386,391-399,404-522,526-548,550-572,575-616,631,633,670,679,728,773,793-800
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "381c1a3669ab211c729cdb0b44c40c4f6cda44c6",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
