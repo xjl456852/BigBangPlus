@@ -3,6 +3,7 @@ package com.forfan.bigbang.copy;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Rect;
+import android.graphics.Typeface;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -22,8 +23,9 @@ public class TextPatch {
     public static final int ALIGN_RIGHT = 2;
 
     public static final int FONT_SYSTEM = 0;      // 系统默认 (OPPO Sans / Noto Sans)
-    public static final int FONT_DIN = 1;         // 金融DIN (Barlow — CMB/Alipay/WeChat/Brokerage numbers)
-    public static final int FONT_DIN_NARROW = 2;  // 窄体DIN (Barlow Semi Condensed)
+    public static final int FONT_DIN = 1;         // 几何体 (Plus Jakarta Sans)
+    public static final int FONT_DIN_NARROW = 2;  // 金融DIN (DINish)
+    public static final int FONT_APP_NATIVE = 3;  // 应用原字库 (从本机目标应用自身APK实时匹配)
 
     public static final class LineStyle {
         public float textSizePx;
@@ -74,6 +76,8 @@ public class TextPatch {
     public boolean isBold = false;
     public int fontWeight = 400; // Native variable weight (400..700), eliminates Typeface.BOLD + fakeBold double-bloat!
     public int fontStyle = FONT_SYSTEM;
+    public Typeface appMatchedTypeface = null;
+    public String appMatchedFontName = null;
     public boolean userEditedFontStyle = false;
     public boolean preferNativeGlyphs = true;
     // Proprietary-font pixel-glyph bank harvested from this box + same-screen sibling numeric boxes!
@@ -138,6 +142,8 @@ public class TextPatch {
         p.isBold = isBold;
         p.fontWeight = fontWeight;
         p.fontStyle = fontStyle;
+        p.appMatchedTypeface = appMatchedTypeface;
+        p.appMatchedFontName = appMatchedFontName;
         p.userEditedFontStyle = userEditedFontStyle;
         p.preferNativeGlyphs = preferNativeGlyphs;
         p.nativeGlyphBank = nativeGlyphBank;

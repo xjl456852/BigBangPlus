@@ -355,6 +355,7 @@ public class CopyActivity extends BaseActivity {
         }
         extras.setClassLoader(CopyNode.class.getClassLoader());
         mSourcePackage = extras.getString("source_package", "");
+        AppFontResolver.prewarmForPackageAsync(this, mSourcePackage);
         mIsOcrMode = extras.getBoolean(EXTRA_IS_OCR_MODE, false);
         mBgImagePath = extras.getString(EXTRA_BG_IMAGE_PATH, "");
         mBgRefWidth = extras.getInt(EXTRA_BG_WIDTH, mScreenWidth);
@@ -3740,30 +3741,37 @@ public class CopyActivity extends BaseActivity {
         patch.nativeGlyphBank = bank;
         if (bank != null) {
             patch.preferNativeGlyphs = true;
-            TextPatchStyleEstimator.refineFallbackFontFromGlyphBank(patch);
+            List<AppFontResolver.LoadedAppFont> appFonts = AppFontResolver.getFontsForPackage(this, mSourcePackage);
+            TextPatchStyleEstimator.refineFallbackFontFromGlyphBank(patch, appFonts);
         }
     }
 
     private static void cycleFontStyleForPatch(TextPatch patch) {
         if (patch == null) return;
         boolean hasBank = patch.nativeGlyphBank != null && !patch.nativeGlyphBank.glyphs.isEmpty();
+        boolean hasAppFont = patch.appMatchedTypeface != null;
         if (hasBank && patch.isUsingNativeGlyphs()) {
             patch.preferNativeGlyphs = false;
             patch.userEditedFontStyle = true;
-            patch.fontStyle = TextPatch.FONT_DIN;
+            patch.fontStyle = hasAppFont ? TextPatch.FONT_APP_NATIVE : TextPatch.FONT_DIN;
         } else if (!hasBank) {
             patch.userEditedFontStyle = true;
             patch.fontStyle = (patch.fontStyle + 1) % 3;
         } else {
-            if (patch.fontStyle == TextPatch.FONT_DIN) {
+            if (patch.fontStyle == TextPatch.FONT_APP_NATIVE) {
+                patch.fontStyle = TextPatch.FONT_DIN;
+            } else if (patch.fontStyle == TextPatch.FONT_DIN) {
                 patch.fontStyle = TextPatch.FONT_DIN_NARROW;
             } else if (patch.fontStyle == TextPatch.FONT_DIN_NARROW) {
                 patch.fontStyle = TextPatch.FONT_SYSTEM;
             } else {
-                // Cycle back to 100% Native Cloned Pixels!
+                // Cycle back to 100% Native Cloned Pixels (backed by app's own Typeface for new digits!)
                 patch.preferNativeGlyphs = true;
                 patch.userEditedFontStyle = false;
                 patch.userEditedBold = false;
+                if (hasAppFont) {
+                    patch.fontStyle = TextPatch.FONT_APP_NATIVE;
+                }
             }
         }
     }
@@ -3771,6 +3779,7 @@ public class CopyActivity extends BaseActivity {
     private static String fontStyleLabel(TextPatch patch) {
         if (patch == null) return "体:默认";
         if (patch.isUsingNativeGlyphs()) return "体:原字";
+        if (patch.fontStyle == TextPatch.FONT_APP_NATIVE && patch.appMatchedTypeface != null) return "体:应用";
         if (patch.fontStyle == TextPatch.FONT_DIN) return "体:几何";
         if (patch.fontStyle == TextPatch.FONT_DIN_NARROW) return "体:DIN";
         return "体:默认";
