@@ -1,0 +1,22 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/copy/AppFontResolver.java
+  h_7377e0f7ae09dc 1-339
+app/src/main/java/com/forfan/bigbang/copy/CopyActivity.java
+  h_7377e0f7ae09dc 358,3744-3745,3752,3756,3761-3763,3768,3772-3774,3782
+app/src/main/java/com/forfan/bigbang/copy/TextPatch.java
+  h_7377e0f7ae09dc 6,26-28,79-80,145-146
+app/src/main/java/com/forfan/bigbang/copy/TextPatchStyleEstimator.java
+  h_7377e0f7ae09dc 971-975,979-982,998-1001,1005-1007,1016,1099-1102,1197-1198,1202-1204,1215-1231,1307-1308,1327-1331,1338,1360-1361,1364-1366,1378,1891,1916,2045,2066,2109,2126,2142,2154,2166,2399-2408,2489
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c33f7682c81b350bb40ec663011bf5a08406848b",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
