@@ -63,6 +63,9 @@ public final class NativeGlyphBank {
     public float commaRightGapRatio = UNSET_GAP; // after ','
     public float decGapRatio = UNSET_GAP;        // between decimal digits
     public float suffixGapRatio = UNSET_GAP;     // before trailing '%'
+    // Exact horizontal proportion multiplier & cache for newly typed digits not present on screen
+    public float fallbackWidthScale = 1.0f;      // median(origDigitAspect / fallbackDigitAspect)
+    public final Map<String, GlyphSprite> synthesizedCache = new HashMap<>();
 
     private NativeGlyphBank() {
     }
