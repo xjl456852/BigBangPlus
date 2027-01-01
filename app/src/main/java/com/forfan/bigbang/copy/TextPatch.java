@@ -75,6 +75,9 @@ public class TextPatch {
     public int fontWeight = 400; // Native variable weight (400..700), eliminates Typeface.BOLD + fakeBold double-bloat!
     public int fontStyle = FONT_SYSTEM;
     public boolean userEditedFontStyle = false;
+    public boolean preferNativeGlyphs = true;
+    // Proprietary-font pixel-glyph bank harvested from this box + same-screen sibling numeric boxes!
+    public NativeGlyphBank nativeGlyphBank = null;
     public int alignment = ALIGN_LEFT;
     public float letterSpacingEm = 0f;
     // Matches condensed numeric/display fonts (e.g. DIN-Medium on CMB) & mixed-size currency (19,112.62 / ¥3174.01)
@@ -129,6 +132,8 @@ public class TextPatch {
         p.fontWeight = fontWeight;
         p.fontStyle = fontStyle;
         p.userEditedFontStyle = userEditedFontStyle;
+        p.preferNativeGlyphs = preferNativeGlyphs;
+        p.nativeGlyphBank = nativeGlyphBank;
         p.alignment = alignment;
         p.letterSpacingEm = letterSpacingEm;
         p.baseTextScaleX = baseTextScaleX;
@@ -151,5 +156,13 @@ public class TextPatch {
             p.inlineSprites = new HashMap<>(inlineSprites);
         }
         return p;
+    }
+
+    public boolean isUsingNativeGlyphs() {
+        return preferNativeGlyphs
+                && !userEditedFontStyle
+                && !userEditedBold
+                && nativeGlyphBank != null
+                && !nativeGlyphBank.glyphs.isEmpty();
     }
 }

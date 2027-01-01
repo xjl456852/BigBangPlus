@@ -1920,6 +1920,7 @@ public class CopyActivity extends BaseActivity {
         if (existingPatch == null) {
             TextPatchStyleEstimator.estimateFromBitmap(sampleBmp, viewRect, vw, vh,
                     nodeView.getOriginalText(), density, mIsOcrMode || nodeView.isVisualTextVerified(), workPatch);
+            attachNativeGlyphBankIfEligible(sampleBmp, viewRect, vw, vh, nodeView.getOriginalText(), workPatch);
             Map<Character, Bitmap> nodeSprites = nodeView.getInlineSprites();
             if (nodeSprites != null && !nodeSprites.isEmpty()) {
                 workPatch.inlineSprites = new HashMap<>(nodeSprites);
@@ -2039,7 +2040,7 @@ public class CopyActivity extends BaseActivity {
         quickBar.addView(btnClearTxt);
 
         final TextView btnFontStyle = new TextView(this);
-        btnFontStyle.setText(fontStyleLabel(workPatch.fontStyle));
+        btnFontStyle.setText(fontStyleLabel(workPatch));
         btnFontStyle.setTextColor(Color.parseColor("#A5D6A7"));
         btnFontStyle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         btnFontStyle.setPadding(dp(6), dp(2), dp(6), dp(2));
@@ -2156,13 +2157,15 @@ public class CopyActivity extends BaseActivity {
             workPatch.userEditedTextColor = false;
             workPatch.userEditedBold = false;
             workPatch.userEditedFontStyle = false;
+            workPatch.preferNativeGlyphs = true;
             workPatch.letterSpacingEm = 0f;
             String origPlainForEst = CopyNode.stripSpriteMarkers(verifiedOrigRich[0]);
             TextPatchStyleEstimator.estimateFromBitmap(getBestSampleBitmap(), viewRect, vw, vh,
                     origPlainForEst, density, mIsOcrMode || nodeView.isVisualTextVerified(), workPatch);
+            attachNativeGlyphBankIfEligible(getBestSampleBitmap(), viewRect, vw, vh, origPlainForEst, workPatch);
             tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
             setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
-            btnFontStyle.setText(fontStyleLabel(workPatch.fontStyle));
+            btnFontStyle.setText(fontStyleLabel(workPatch));
             btnSpacing.setText(spacingLabel(workPatch.letterSpacingEm));
             btnAlign.setText(alignLabel(workPatch.alignment));
             styleColorChip(btnTextCol, workPatch.textColor);
@@ -2181,9 +2184,8 @@ public class CopyActivity extends BaseActivity {
 
         btnFontStyle.setOnClickListener(v -> {
             userModifiedStyle[0] = true;
-            workPatch.userEditedFontStyle = true;
-            workPatch.fontStyle = (workPatch.fontStyle + 1) % 3;
-            btnFontStyle.setText(fontStyleLabel(workPatch.fontStyle));
+            cycleFontStyleForPatch(workPatch);
+            btnFontStyle.setText(fontStyleLabel(workPatch));
             refreshLivePreview.run();
         });
         btnSizeDown.setOnClickListener(v -> {
@@ -2204,6 +2206,7 @@ public class CopyActivity extends BaseActivity {
             workPatch.fontWeight = workPatch.isBold ? 700 : 400;
             workPatch.userEditedBold = true;
             setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
+            btnFontStyle.setText(fontStyleLabel(workPatch));
             refreshLivePreview.run();
         });
         btnSpacing.setOnClickListener(v -> {
@@ -2391,9 +2394,11 @@ public class CopyActivity extends BaseActivity {
                                     if (!userModifiedStyle[0]) {
                                         TextPatchStyleEstimator.estimateFromBitmap(getBestSampleBitmap(),
                                                 viewRect, vw, vh, plainClean, density, true, workPatch);
+                                        attachNativeGlyphBankIfEligible(getBestSampleBitmap(),
+                                                viewRect, vw, vh, plainClean, workPatch);
                                         tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
                                         setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
-                                        btnFontStyle.setText(fontStyleLabel(workPatch.fontStyle));
+                                        btnFontStyle.setText(fontStyleLabel(workPatch));
                                         btnAlign.setText(alignLabel(workPatch.alignment));
                                         styleColorChip(btnTextCol, workPatch.textColor);
                                         styleColorChip(btnBgCol, workPatch.transparentBg ? Color.TRANSPARENT : workPatch.bgColor);
@@ -2599,7 +2604,7 @@ public class CopyActivity extends BaseActivity {
         quickBar.addView(btnClearTxt);
 
         final TextView btnFontStyle = new TextView(this);
-        btnFontStyle.setText(fontStyleLabel(workPatch.fontStyle));
+        btnFontStyle.setText(fontStyleLabel(workPatch));
         btnFontStyle.setTextColor(Color.parseColor("#A5D6A7"));
         btnFontStyle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         btnFontStyle.setPadding(dp(6), dp(2), dp(4), dp(2));
@@ -2684,9 +2689,8 @@ public class CopyActivity extends BaseActivity {
 
         btnFontStyle.setOnClickListener(v -> {
             userModifiedStyle[0] = true;
-            workPatch.userEditedFontStyle = true;
-            workPatch.fontStyle = (workPatch.fontStyle + 1) % 3;
-            btnFontStyle.setText(fontStyleLabel(workPatch.fontStyle));
+            cycleFontStyleForPatch(workPatch);
+            btnFontStyle.setText(fontStyleLabel(workPatch));
             refreshLivePreview.run();
         });
         btnSizeDown.setOnClickListener(v -> {
@@ -2707,6 +2711,7 @@ public class CopyActivity extends BaseActivity {
             workPatch.fontWeight = workPatch.isBold ? 700 : 400;
             workPatch.userEditedBold = true;
             setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
+            btnFontStyle.setText(fontStyleLabel(workPatch));
             refreshLivePreview.run();
         });
         btnSpacing.setOnClickListener(v -> {
@@ -2882,9 +2887,11 @@ public class CopyActivity extends BaseActivity {
                                 if (!workPatch.userEditedTextColor && !workPatch.userEditedBold) {
                                     TextPatchStyleEstimator.estimateFromBitmap(getBestSampleBitmap(),
                                             workPatch.screenRect, vw, vh, plainClean, density, true, workPatch);
+                                    attachNativeGlyphBankIfEligible(getBestSampleBitmap(),
+                                            workPatch.screenRect, vw, vh, plainClean, workPatch);
                                     tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
                                     setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
-                                    btnFontStyle.setText(fontStyleLabel(workPatch.fontStyle));
+                                    btnFontStyle.setText(fontStyleLabel(workPatch));
                                     btnAlign.setText(alignLabel(workPatch.alignment));
                                     styleColorChip(btnTextCol, workPatch.textColor);
                                     styleColorChip(btnBgCol, workPatch.transparentBg ? Color.TRANSPARENT : workPatch.bgColor);
@@ -3696,9 +3703,54 @@ public class CopyActivity extends BaseActivity {
         return -0.04f;
     }
 
-    private static String fontStyleLabel(int fontStyle) {
-        if (fontStyle == TextPatch.FONT_DIN) return "体:金融";
-        if (fontStyle == TextPatch.FONT_DIN_NARROW) return "体:窄体";
+    private void attachNativeGlyphBankIfEligible(Bitmap sampleBmp, Rect viewRect, int vw, int vh,
+                                                 String plainText, TextPatch patch) {
+        if (sampleBmp == null || sampleBmp.isRecycled() || viewRect == null || patch == null) return;
+        if (patch.ellipsizeOverflow || patch.visualTextMismatch) return;
+        List<CopyNode> peerNodes = new ArrayList<>(mRenderedViews.size());
+        for (int i = 0; i < mRenderedViews.size(); i++) {
+            CopyNodeView nv = mRenderedViews.get(i);
+            if (nv == null) continue;
+            peerNodes.add(new CopyNode(getViewRelativeRect(nv), nv.getOriginalText()));
+        }
+        NativeGlyphBank bank = NativeGlyphBank.buildWithPeerHarvest(
+                sampleBmp, viewRect, vw, vh, plainText, peerNodes, patch);
+        patch.nativeGlyphBank = bank;
+        if (bank != null) {
+            patch.preferNativeGlyphs = true;
+            TextPatchStyleEstimator.refineFallbackFontFromGlyphBank(patch);
+        }
+    }
+
+    private static void cycleFontStyleForPatch(TextPatch patch) {
+        if (patch == null) return;
+        boolean hasBank = patch.nativeGlyphBank != null && !patch.nativeGlyphBank.glyphs.isEmpty();
+        if (hasBank && patch.isUsingNativeGlyphs()) {
+            patch.preferNativeGlyphs = false;
+            patch.userEditedFontStyle = true;
+            patch.fontStyle = TextPatch.FONT_DIN;
+        } else if (!hasBank) {
+            patch.userEditedFontStyle = true;
+            patch.fontStyle = (patch.fontStyle + 1) % 3;
+        } else {
+            if (patch.fontStyle == TextPatch.FONT_DIN) {
+                patch.fontStyle = TextPatch.FONT_DIN_NARROW;
+            } else if (patch.fontStyle == TextPatch.FONT_DIN_NARROW) {
+                patch.fontStyle = TextPatch.FONT_SYSTEM;
+            } else {
+                // Cycle back to 100% Native Cloned Pixels!
+                patch.preferNativeGlyphs = true;
+                patch.userEditedFontStyle = false;
+                patch.userEditedBold = false;
+            }
+        }
+    }
+
+    private static String fontStyleLabel(TextPatch patch) {
+        if (patch == null) return "体:默认";
+        if (patch.isUsingNativeGlyphs()) return "体:原字";
+        if (patch.fontStyle == TextPatch.FONT_DIN) return "体:金融";
+        if (patch.fontStyle == TextPatch.FONT_DIN_NARROW) return "体:窄体";
         return "体:默认";
     }
 

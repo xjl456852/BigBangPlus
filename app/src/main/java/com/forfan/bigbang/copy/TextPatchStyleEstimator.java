@@ -8,6 +8,8 @@ import android.graphics.Color;
 import android.graphics.DashPathEffect;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
@@ -26,6 +28,7 @@ import android.text.TextPaint;
 import android.text.TextUtils;
 import android.text.style.ImageSpan;
 import android.text.style.RelativeSizeSpan;
+import android.text.style.ReplacementSpan;
 
 import com.forfan.bigbang.BigBangApp;
 import com.forfan.bigbang.vault.TextVaultManager;
@@ -940,6 +943,157 @@ public final class TextPatchStyleEstimator {
     }
 
     /**
+     * Per-digit pixel-silhouette font matcher (zero kerning phase shift!):
+     * compares up to 4 distinctive individual digit sprites from NativeGlyphBank (prioritizing 2,9,6,3,5,0,8,4,7,1)
+     * directly against System vs Barlow DIN vs Barlow Semi Condensed so even brand-new digits not present
+     * on the screenshot fall back to the visually closest font family & stroke weight!
+     */
+    public static void refineFallbackFontFromGlyphBank(TextPatch patch) {
+        if (patch == null || patch.nativeGlyphBank == null || patch.nativeGlyphBank.glyphs.isEmpty()) return;
+        final char[] priorityDigits = new char[]{'2', '9', '6', '3', '5', '0', '8', '4', '7', '1'};
+        List<Character> chosenChars = new ArrayList<>(4);
+        List<float[]> origVecs = new ArrayList<>(4);
+        List<Float> origAspects = new ArrayList<>(4);
+        final int DW = 28;
+        final int DH = 36;
+        final int DN = DW * DH;
+
+        for (char d : priorityDigits) {
+            if (chosenChars.size() >= 4) break;
+            NativeGlyphBank.GlyphSprite sp = patch.nativeGlyphBank.glyphs.get(d);
+            if (sp == null || !sp.fromSameBox || sp.alphaMask == null || sp.alphaMask.isRecycled()) continue;
+            Bitmap sm = Bitmap.createScaledBitmap(sp.alphaMask, DW, DH, true);
+            int[] px = new int[DN];
+            sm.getPixels(px, 0, DW, 0, 0, DW, DH);
+            sm.recycle();
+            float[] vec = new float[DN];
+            float sum = 0f;
+            for (int i = 0; i < DN; i++) {
+                float v = ((px[i] >>> 24) & 0xFF) / 255f;
+                vec[i] = v;
+                sum += v;
+            }
+            float mean = sum / DN;
+            float normSq = 0f;
+            for (int i = 0; i < DN; i++) {
+                float v = vec[i] - mean;
+                vec[i] = v;
+                normSq += v * v;
+            }
+            if (normSq < 1e-2f) continue;
+            float inv = 1f / (float) Math.sqrt(normSq);
+            for (int i = 0; i < DN; i++) vec[i] *= inv;
+            chosenChars.add(d);
+            origVecs.add(vec);
+            origAspects.add(sp.aspect);
+        }
+        if (chosenChars.isEmpty()) return;
+
+        final int[][] cands = new int[][]{
+                {TextPatch.FONT_SYSTEM, 400},
+                {TextPatch.FONT_SYSTEM, 500},
+                {TextPatch.FONT_SYSTEM, 600},
+                {TextPatch.FONT_DIN, 400},
+                {TextPatch.FONT_DIN, 500},
+                {TextPatch.FONT_DIN, 600},
+                {TextPatch.FONT_DIN, 700},
+                {TextPatch.FONT_DIN_NARROW, 500},
+                {TextPatch.FONT_DIN_NARROW, 600}
+        };
+
+        final int CSZ = 96;
+        Bitmap scratch = null;
+        int[] cPx = new int[CSZ * CSZ];
+        float[] cVec = new float[DN];
+        int bestStyle = patch.fontStyle;
+        int bestWeight = patch.fontWeight;
+        float bestAvgScore = -10f;
+
+        try {
+            scratch = Bitmap.createBitmap(CSZ, CSZ, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(scratch);
+            TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
+            tp.setColor(Color.BLACK);
+            tp.setTextSize(68f);
+
+            for (int[] cand : cands) {
+                int st = cand[0];
+                int wt = cand[1];
+                applyWeightToPaint(tp, wt, wt >= 600, st);
+                float totalScore = 0f;
+                int matchedCnt = 0;
+                for (int di = 0; di < chosenChars.size(); di++) {
+                    String s = String.valueOf(chosenChars.get(di));
+                    scratch.eraseColor(Color.TRANSPARENT);
+                    canvas.drawText(s, 14f, 76f, tp);
+                    scratch.getPixels(cPx, 0, CSZ, 0, 0, CSZ, CSZ);
+
+                    int cMinX = CSZ, cMaxX = -1, cMinY = CSZ, cMaxY = -1;
+                    for (int y = 0; y < CSZ; y++) {
+                        int rOff = y * CSZ;
+                        for (int x = 0; x < CSZ; x++) {
+                            if (((cPx[rOff + x] >>> 24) & 0xFF) >= 48) {
+                                if (x < cMinX) cMinX = x;
+                                if (x > cMaxX) cMaxX = x;
+                                if (y < cMinY) cMinY = y;
+                                if (y > cMaxY) cMaxY = y;
+                            }
+                        }
+                    }
+                    int cw = cMaxX - cMinX + 1;
+                    int ch = cMaxY - cMinY + 1;
+                    if (cw < 6 || ch < 10) continue;
+
+                    float cSum = 0f;
+                    for (int vy = 0; vy < DH; vy++) {
+                        int sy0 = cMinY + Math.min(ch - 1, (vy * ch) / DH);
+                        int rOff = sy0 * CSZ;
+                        int dOff = vy * DW;
+                        for (int vx = 0; vx < DW; vx++) {
+                            int sx0 = cMinX + Math.min(cw - 1, (vx * cw) / DW);
+                            float val = ((cPx[rOff + sx0] >>> 24) & 0xFF) / 255f;
+                            cVec[dOff + vx] = val;
+                            cSum += val;
+                        }
+                    }
+                    float cMean = cSum / DN;
+                    float cNormSq = 0f;
+                    float dot = 0f;
+                    float[] oVec = origVecs.get(di);
+                    for (int i = 0; i < DN; i++) {
+                        float v = cVec[i] - cMean;
+                        cNormSq += v * v;
+                        dot += oVec[i] * v;
+                    }
+                    if (cNormSq < 1e-2f) continue;
+                    float zncc = dot / (float) Math.sqrt(cNormSq);
+                    float candAsp = cw / (float) ch;
+                    float aspPen = 0.18f * Math.abs(candAsp - origAspects.get(di)) / Math.max(0.3f, origAspects.get(di));
+                    totalScore += (zncc - aspPen);
+                    matchedCnt++;
+                }
+                if (matchedCnt > 0) {
+                    float avg = totalScore / matchedCnt;
+                    if (avg > bestAvgScore) {
+                        bestAvgScore = avg;
+                        bestStyle = st;
+                        bestWeight = wt;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (scratch != null && !scratch.isRecycled()) scratch.recycle();
+        }
+
+        if (bestAvgScore > 0.35f) {
+            patch.fontStyle = bestStyle;
+            patch.fontWeight = bestWeight;
+            patch.isBold = (bestWeight >= 600);
+        }
+    }
+
+    /**
      * Ultra-fast (~2.2ms) pixel-silhouette ZNCC font & weight auto-matcher for numeric/currency boxes:
      * directly compares System (OPPO Sans) vs bundled OFL DIN (Barlow & Barlow Semi Condensed) across
      * weights 400/500/600/700 against the actual rendered pixels of 原图, picking the visually closest
@@ -1475,7 +1629,8 @@ public final class TextPatchStyleEstimator {
                 if (Math.abs(patch.letterSpacingEm) > 0.001f) {
                     tp.setLetterSpacing(patch.letterSpacingEm);
                 }
-                float baseScaleX = (patch.baseTextScaleX >= 0.70f && patch.baseTextScaleX <= 1.10f)
+                boolean useNativeGlyphs = !patch.isAddedBlock && patch.isUsingNativeGlyphs();
+                float baseScaleX = (!useNativeGlyphs && patch.baseTextScaleX >= 0.70f && patch.baseTextScaleX <= 1.10f)
                         ? patch.baseTextScaleX : 1.0f;
                 if (Math.abs(baseScaleX - 1.0f) > 0.01f) {
                     tp.setTextScaleX(baseScaleX);
@@ -1486,6 +1641,12 @@ public final class TextPatchStyleEstimator {
                 float availW = Math.max(12f, w - padL - padR);
                 float baseTextSize = Math.max(8f, patch.textSizePx * scaleY);
                 tp.setTextSize(baseTextSize);
+                float userSizeScale = patch.initialPrimaryTextSizePx > 1f
+                        ? (patch.textSizePx / patch.initialPrimaryTextSizePx) : 1f;
+                float refDigitHPx = (useNativeGlyphs && patch.nativeGlyphBank != null
+                        && patch.nativeGlyphBank.refDigitHeightViewPx > 4f)
+                        ? (patch.nativeGlyphBank.refDigitHeightViewPx * userSizeScale * scaleY)
+                        : (baseTextSize * 0.72f);
 
                 boolean userTypedNewline = !patch.origHadNewline && patch.newText.indexOf('\n') >= 0;
                 boolean applyEllipsizeSingle = !patch.isAddedBlock && patch.ellipsizeOverflow && !userTypedNewline;
@@ -1505,7 +1666,8 @@ public final class TextPatchStyleEstimator {
                             : patch.newText;
                     sampleForCenter = singleStr;
                     CharSequence richSingle = buildRichSpannable(singleStr, patch.inlineSprites, tp.getTextSize(),
-                            patch.decimalScale, patch.currencyPrefixScale);
+                            patch.decimalScale, patch.currencyPrefixScale,
+                            useNativeGlyphs ? patch.nativeGlyphBank : null, refDigitHPx, patch.letterSpacingEm);
                     CharSequence ellipsized = TextUtils.ellipsize(
                             richSingle, tp, Math.max(12f, availW - 2f), TextUtils.TruncateAt.END);
                     int singleLayoutW = (align == Layout.Alignment.ALIGN_NORMAL)
@@ -1513,14 +1675,15 @@ public final class TextPatchStyleEstimator {
                             : layoutWidth;
                     layout = buildStaticLayout(ellipsized, tp, singleLayoutW, align, 1);
                 } else if (applyCompactSingle) {
-                    // Compact non-ellipsized 1-line box (e.g. ¥3174.01 / 19,112.62 / 335274.02): NEVER add "…" and NEVER wrap!
-                    // Preserves 100% vertical digit height via textScaleX first if user inserts extra digits!
+                    // Compact non-ellipsized 1-line box (e.g. ¥3174.01 / 19,112.62 / 1,400.64 / 335274.02):
+                    // NEVER add "…" and NEVER wrap! Preserves 100% vertical digit height via textScaleX first!
                     String singleStr = patch.newText.indexOf('\n') >= 0
                             ? patch.newText.replace("\r\n", " ").replace('\n', ' ')
                             : patch.newText;
                     sampleForCenter = singleStr;
                     CharSequence richSingle = buildRichSpannable(singleStr, patch.inlineSprites, tp.getTextSize(),
-                            patch.decimalScale, patch.currencyPrefixScale);
+                            patch.decimalScale, patch.currencyPrefixScale,
+                            useNativeGlyphs ? patch.nativeGlyphBank : null, refDigitHPx, patch.letterSpacingEm);
                     float desiredW = Layout.getDesiredWidth(richSingle, tp);
                     if (desiredW > availW && availW > 16f) {
                         float ratio = availW / desiredW;
@@ -1529,10 +1692,13 @@ public final class TextPatchStyleEstimator {
                             tp.setTextScaleX(newScaleX);
                         } else {
                             tp.setTextScaleX(0.72f);
-                            float neededSize = Math.max(8f, baseTextSize * (newScaleX / 0.72f));
+                            float sizeScaleFactor = newScaleX / 0.72f;
+                            float neededSize = Math.max(8f, baseTextSize * sizeScaleFactor);
                             tp.setTextSize(neededSize);
+                            refDigitHPx = Math.max(6f, refDigitHPx * sizeScaleFactor);
                             richSingle = buildRichSpannable(singleStr, patch.inlineSprites, tp.getTextSize(),
-                                    patch.decimalScale, patch.currencyPrefixScale);
+                                    patch.decimalScale, patch.currencyPrefixScale,
+                                    useNativeGlyphs ? patch.nativeGlyphBank : null, refDigitHPx, patch.letterSpacingEm);
                         }
                         desiredW = Layout.getDesiredWidth(richSingle, tp);
                     }
@@ -1542,16 +1708,19 @@ public final class TextPatchStyleEstimator {
                     layout = buildStaticLayout(richSingle, tp, singleLayoutW, align, 1);
                 } else {
                     CharSequence richBody = buildRichSpannable(patch.newText, patch.inlineSprites, tp.getTextSize(),
-                            patch.decimalScale, patch.currencyPrefixScale);
+                            patch.decimalScale, patch.currencyPrefixScale,
+                            useNativeGlyphs ? patch.nativeGlyphBank : null, refDigitHPx, patch.letterSpacingEm);
                     layout = buildStaticLayout(richBody, tp, layoutWidth, align, applyMaxLines);
 
                     if (!patch.isAddedBlock && applyMaxLines == 0 && layout.getHeight() > h * 1.12f) {
                         float shrink = baseTextSize;
                         for (int tries = 0; tries < 5 && layout.getHeight() > h * 1.08f; tries++) {
                             shrink *= 0.93f;
+                            refDigitHPx *= 0.93f;
                             tp.setTextSize(Math.max(8f, shrink));
                             richBody = buildRichSpannable(patch.newText, patch.inlineSprites, tp.getTextSize(),
-                                    patch.decimalScale, patch.currencyPrefixScale);
+                                    patch.decimalScale, patch.currencyPrefixScale,
+                                    useNativeGlyphs ? patch.nativeGlyphBank : null, refDigitHPx, patch.letterSpacingEm);
                             layout = buildStaticLayout(richBody, tp, layoutWidth, align, 0);
                         }
                     }
@@ -1560,14 +1729,18 @@ public final class TextPatchStyleEstimator {
                 float drawX = left + padL;
                 float drawY;
                 if (layout.getLineCount() == 1) {
-                    // Exact visual-ink vertical centering (works even when invisible descender padding makes
-                    // StaticLayout.getHeight() > tight OCR box height h, e.g. large 44sp ¥3174.01 digits!)
-                    String centerSample = pickCalibrationSample(sampleForCenter);
-                    Rect inkB = new Rect();
-                    tp.getTextBounds(centerSample, 0, centerSample.length(), inkB);
-                    float inkCenterInLayout = (inkB.height() > 2)
-                            ? (layout.getLineBaseline(0) + (inkB.top + inkB.bottom) * 0.5f)
-                            : (layout.getHeight() * 0.5f);
+                    // Exact visual-ink vertical centering (works for BOTH cloned native glyphs & vector fonts!)
+                    float inkCenterInLayout;
+                    if (useNativeGlyphs) {
+                        inkCenterInLayout = layout.getLineBaseline(0) - refDigitHPx * 0.5f;
+                    } else {
+                        String centerSample = pickCalibrationSample(sampleForCenter);
+                        Rect inkB = new Rect();
+                        tp.getTextBounds(centerSample, 0, centerSample.length(), inkB);
+                        inkCenterInLayout = (inkB.height() > 2)
+                                ? (layout.getLineBaseline(0) + (inkB.top + inkB.bottom) * 0.5f)
+                                : (layout.getHeight() * 0.5f);
+                    }
                     float targetCenterY = top + h * patch.inkCenterYFrac;
                     drawY = targetCenterY - inkCenterInLayout;
                 } else if (layout.getHeight() <= h) {
@@ -1738,15 +1911,23 @@ public final class TextPatchStyleEstimator {
     }
 
     public static CharSequence buildRichSpannable(String text, Map<Character, Bitmap> sprites, float textSizePx) {
-        return buildRichSpannable(text, sprites, textSizePx, 1.0f, 1.0f);
+        return buildRichSpannable(text, sprites, textSizePx, 1.0f, 1.0f, null, 0f, 0f);
+    }
+
+    public static CharSequence buildRichSpannable(String text, Map<Character, Bitmap> sprites, float textSizePx,
+                                                  float decimalScale, float currencyPrefixScale) {
+        return buildRichSpannable(text, sprites, textSizePx, decimalScale, currencyPrefixScale, null, 0f, 0f);
     }
 
     /**
-     * Converts private-use sprite placeholder chars (\uE001..\uE01F) into pixel-accurate inline ImageSpans
-     * AND applies optional banking/wallet mixed-size currency spans (smaller ".62" decimal tail & smaller "¥" prefix)!
+     * Converts private-use sprite markers (\uE001..\uE01F) into CenteredSpriteSpans, applies banking
+     * mixed-size currency spans (small ".62" & small "¥"), AND renders matching digits/punctuation via
+     * NativeGlyphSpan (100% genuine cloned pixels from the app's own proprietary font)!
      */
     public static CharSequence buildRichSpannable(String text, Map<Character, Bitmap> sprites, float textSizePx,
-                                                  float decimalScale, float currencyPrefixScale) {
+                                                  float decimalScale, float currencyPrefixScale,
+                                                  NativeGlyphBank nativeBank, float refDigitHPx,
+                                                  float letterSpacingEm) {
         if (TextUtils.isEmpty(text)) return "";
         boolean hasMarker = false;
         if (sprites != null && !sprites.isEmpty()) {
@@ -1782,7 +1963,16 @@ public final class TextPatchStyleEstimator {
                 prefixIdx = 0;
             }
         }
-        if (!hasMarker && dotIdx < 0 && prefixIdx < 0) {
+        boolean hasNativeMatch = false;
+        if (nativeBank != null && refDigitHPx >= 6f && !nativeBank.glyphs.isEmpty()) {
+            for (int i = 0; i < text.length(); i++) {
+                if (nativeBank.hasGlyph(text.charAt(i))) {
+                    hasNativeMatch = true;
+                    break;
+                }
+            }
+        }
+        if (!hasMarker && dotIdx < 0 && prefixIdx < 0 && !hasNativeMatch) {
             return text;
         }
 
@@ -1809,7 +1999,80 @@ public final class TextPatchStyleEstimator {
         if (prefixIdx >= 0) {
             ss.setSpan(new RelativeSizeSpan(currencyPrefixScale), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
+        if (hasNativeMatch) {
+            int len = text.length();
+            float extraLetterPx = letterSpacingEm * textSizePx;
+            for (int i = 0; i < len; i++) {
+                char c = text.charAt(i);
+                if (!nativeBank.hasGlyph(c)) continue;
+                NativeGlyphBank.GlyphSprite sp = nativeBank.glyphs.get(c);
+                boolean isDecDigit = (dotIdx >= 0 && i > dotIdx && c >= '0' && c <= '9');
+                boolean isPrefixSym = (prefixIdx == 0 && i == 0);
+                float posScale = isDecDigit ? decimalScale : (isPrefixSym ? currencyPrefixScale : 1.0f);
+                float dstH = Math.max(4f, refDigitHPx * sp.relHeight * posScale);
+                float dstW = Math.max(2f, dstH * sp.aspect);
+                float bottomOffPx = sp.bottomOffFrac * refDigitHPx * (isDecDigit ? decimalScale : 1.0f);
+                float gapAfter = 0f;
+                if (i + 1 < len) {
+                    char nextC = text.charAt(i + 1);
+                    if (!Character.isWhitespace(nextC)) {
+                        float punctFactor = (c == ',' || c == '.' || nextC == ',' || nextC == '.') ? 0.65f : 1.0f;
+                        // Subtract ~1.5px to compensate for the 1px AA pad on both sides of the extracted mask
+                        float rawGap = refDigitHPx * nativeBank.gapRatio * posScale * punctFactor - 1.5f;
+                        gapAfter = Math.max(-0.5f, rawGap + extraLetterPx);
+                    }
+                }
+                ss.setSpan(new NativeGlyphSpan(sp.alphaMask, dstW, dstH, bottomOffPx, gapAfter),
+                        i, i + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+        }
         return ss;
+    }
+
+    /**
+     * Renders a recolorable pure-white alpha mask of a genuine cloned app glyph directly aligned to
+     * StaticLayout's baseline, dynamically tinting to paint.getColor() and honoring paint.getTextScaleX()!
+     */
+    private static final class NativeGlyphSpan extends ReplacementSpan {
+        private final Bitmap mAlphaMask;
+        private final float mDstW;
+        private final float mDstH;
+        private final float mBottomOffPx;
+        private final float mGapAfterPx;
+        private final Paint mDrawPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final RectF mDstRect = new RectF();
+        private int mCachedColor = Integer.MIN_VALUE;
+
+        NativeGlyphSpan(Bitmap alphaMask, float dstW, float dstH, float bottomOffPx, float gapAfterPx) {
+            mAlphaMask = alphaMask;
+            mDstW = dstW;
+            mDstH = dstH;
+            mBottomOffPx = bottomOffPx;
+            mGapAfterPx = gapAfterPx;
+        }
+
+        @Override
+        public int getSize(Paint paint, CharSequence text, int start, int end, Paint.FontMetricsInt fm) {
+            float sx = paint != null ? Math.max(0.5f, paint.getTextScaleX()) : 1f;
+            return Math.max(1, Math.round((mDstW + mGapAfterPx) * sx));
+        }
+
+        @Override
+        public void draw(Canvas canvas, CharSequence text, int start, int end,
+                         float x, int top, int y, int bottom, Paint paint) {
+            if (mAlphaMask == null || mAlphaMask.isRecycled()) return;
+            float sx = paint != null ? Math.max(0.5f, paint.getTextScaleX()) : 1f;
+            int col = paint != null ? paint.getColor() : Color.BLACK;
+            if (col != mCachedColor) {
+                mDrawPaint.setColorFilter(new PorterDuffColorFilter(col, PorterDuff.Mode.SRC_IN));
+                mCachedColor = col;
+            }
+            float w = mDstW * sx;
+            float dstBottom = y + mBottomOffPx;
+            float dstTop = dstBottom - mDstH;
+            mDstRect.set(x, dstTop, x + w, dstBottom);
+            canvas.drawBitmap(mAlphaMask, null, mDstRect, mDrawPaint);
+        }
     }
 
     private static boolean isNumericOrCurrencyString(String s) {
