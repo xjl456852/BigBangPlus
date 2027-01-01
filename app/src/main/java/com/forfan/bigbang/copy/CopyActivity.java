@@ -3386,7 +3386,13 @@ public class CopyActivity extends BaseActivity {
     private static String ellipsizeStr(String s, int maxLen) {
         if (TextUtils.isEmpty(s)) return "";
         String clean = s.replace("\n", " ").trim();
-        return clean.length() > maxLen ? (clean.substring(0, maxLen) + "…") : clean;
+        if (clean.length() <= maxLen) return clean;
+        int cut = maxLen;
+        // Never slice through the middle of a UTF-16 surrogate-pair emoji (avoids trailing ''!)
+        if (cut > 0 && Character.isHighSurrogate(clean.charAt(cut - 1))) {
+            cut--;
+        }
+        return clean.substring(0, cut) + "…";
     }
 
     @Override
