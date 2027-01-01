@@ -1,0 +1,18 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/copy/NativeGlyphBank.java
+  h_7377e0f7ae09dc 66-68
+app/src/main/java/com/forfan/bigbang/copy/TextPatchStyleEstimator.java
+  h_7377e0f7ae09dc 946-951,959,992,998,1000,1002,1018,1027-1029,1036-1037,1039-1040,1049,1057-1063,1067,1071,1089-1092,1094-1099,1107-1113,1122,1126-1207,1785-1786,1802-1803,1818-1819,1830-1831,1842-1843,2042-2049,2053-2054,2059-2060,2099-2100,2138-2143
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "51ae98f98bf0e6a6c075128ca32acd8e0f17d559",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
