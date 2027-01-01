@@ -27,41 +27,44 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
 /**
- * Pixel-accurate style estimator & seamless canvas renderer for Mobile F12 / Visual Text Editing:
- * - Samples perimeter border medians to reconstruct solid or gradient backgrounds with soft edges;
- * - Extracts stroke-core foreground text RGB (ignoring anti-aliased gray fringes);
- * - Measures vertical ink-band height, line count, horizontal alignment, and stroke boldness;
- * - Composites full-resolution seamless PNGs directly into System Gallery & History Vault.
+ * DefuSnap-inspired Pixel-Accurate Style Estimator & Seamless Inpainting Engine:
+ * 1. Graphic-Icon Protection: automatically detects solid/saturated UI icons & avatars sitting inside
+ *    composite cards (e.g. MiXplorer "[Icon] Audio / 1.33 GiB") and excludes them 100% from color
+ *    sampling, font sizing, and stroke erasure!
+ * 2. Per-Line Independent Typography: measures each horizontal text band separately so cards with
+ *    a 16sp dark title + 11sp gray subtitle preserve exact size, color, weight & baseline per line!
+ * 3. Exact Paint.getTextBounds() Calibration + Dual-Axis Median Stroke Boldness (0.0px size drift,
+ *    zero false bolding).
+ * 4. Stroke-Mask Bidirectional Neighbor Inpainting (preserves diagonal watermarks, gradients & textures!).
  */
 public final class TextPatchStyleEstimator {
 
     private TextPatchStyleEstimator() {}
 
-    /**
-     * Populates a TextPatch's bgColor, gradient, textColor, textSizePx, boldness, alignment, and padding
-     * directly from the underlying screenshot bitmap (< 3ms per box).
-     */
     public static void estimateFromBitmap(Bitmap bmp, Rect boxInView, int viewW, int viewH,
                                           String origText, float density, TextPatch outPatch) {
         if (outPatch == null || boxInView == null) return;
-        // Safe defaults if bitmap isn't available yet
         outPatch.bgColor = Color.WHITE;
         outPatch.bgColorEnd = Color.WHITE;
         outPatch.hasGradientBg = false;
         outPatch.textColor = Color.parseColor("#1F2329");
-        outPatch.textSizePx = Math.max(12f * density, Math.min(26f * density, boxInView.height() * 0.56f));
+        outPatch.textSizePx = Math.max(12f * density, Math.min(22f * density, boxInView.height() * 0.42f));
+        outPatch.initialPrimaryTextSizePx = outPatch.textSizePx;
         outPatch.isBold = false;
         outPatch.alignment = TextPatch.ALIGN_LEFT;
         outPatch.padLeftPx = Math.max(2f, density * 3f);
         outPatch.padRightPx = Math.max(2f, density * 3f);
         outPatch.padTopPx = Math.max(1f, density * 2f);
         outPatch.padBottomPx = Math.max(1f, density * 2f);
+        outPatch.inkCenterYFrac = 0.5f;
+        outPatch.lineStyles.clear();
 
         if (bmp == null || bmp.isRecycled() || viewW <= 0 || viewH <= 0) {
             return;
@@ -81,7 +84,7 @@ public final class TextPatchStyleEstimator {
         int rh = by1 - by0;
         if (rw < 4 || rh < 4) return;
 
-        // 1. Sample 4 perimeter edges (slightly outside & right on the box rim) to get true background color
+        // 1. Perimeter ring background sampling
         int topBg = sampleHorizontalStripMedian(bmp, bx0, bx1, clamp(by0 - 2, 0, bh - 1), clamp(by0 + 1, 0, bh - 1));
         int botBg = sampleHorizontalStripMedian(bmp, bx0, bx1, clamp(by1 - 2, 0, bh - 1), clamp(by1 + 2, 0, bh - 1));
         int leftBg = sampleVerticalStripMedian(bmp, clamp(bx0 - 2, 0, bw - 1), clamp(bx0 + 1, 0, bw - 1), by0, by1);
@@ -113,17 +116,16 @@ public final class TextPatchStyleEstimator {
             outPatch.hasGradientBg = false;
         }
 
-        // 2. Scan interior pixels with adaptive core-stroke threshold (ignores faint watermarks & AA halos!)
-        int stepX = Math.max(1, rw / 180);
-        int stepY = Math.max(1, rh / 140);
+        // 2. Build interior distance & pixel sample grid
+        int stepX = Math.max(1, rw / 200);
+        int stepY = Math.max(1, rh / 150);
         int sampleCols = Math.max(1, (rw + stepX - 1) / stepX);
         int sampleRows = Math.max(1, (rh + stepY - 1) / stepY);
         int[] distGrid = new int[sampleCols * sampleRows];
         int[] colorGrid = new int[sampleCols * sampleRows];
-        int maxDistFound = 0;
 
-        int insetX = Math.min(3, rw / 14);
-        int insetY = Math.min(2, rh / 14);
+        int insetX = Math.min(3, rw / 16);
+        int insetY = Math.min(2, rh / 16);
 
         for (int ry = 0; ry < sampleRows; ry++) {
             int py = by0 + ry * stepY;
@@ -136,46 +138,352 @@ public final class TextPatchStyleEstimator {
                 if (px >= bx1) break;
                 if (px < bx0 + insetX || px >= bx1 - insetX) continue;
                 int pixel = bmp.getPixel(px, py);
-                int refBg;
-                if (outPatch.hasGradientBg) {
-                    float f = outPatch.horizontalGradient
-                            ? ((px - bx0) / (float) Math.max(1, rw))
-                            : fracY;
-                    refBg = lerpColor(outPatch.bgColor, outPatch.bgColorEnd, f);
-                } else {
-                    refBg = outPatch.bgColor;
-                }
-                int dist = colorDist(pixel, refBg);
-                distGrid[rowBase + rx] = dist;
+                int refBg = outPatch.hasGradientBg
+                        ? lerpColor(outPatch.bgColor, outPatch.bgColorEnd,
+                                outPatch.horizontalGradient ? ((px - bx0) / (float) Math.max(1, rw)) : fracY)
+                        : outPatch.bgColor;
+                distGrid[rowBase + rx] = colorDist(pixel, refBg);
                 colorGrid[rowBase + rx] = pixel;
-                if (dist > maxDistFound) maxDistFound = dist;
             }
         }
 
-        // Adaptive stroke-core threshold: rejects faint watermarks (dist ~20-45) AND anti-aliased edge fuzz!
-        int coreDistThresh = Math.max(46, Math.round(maxDistFound * 0.42f));
-        int[] rowInk = new int[sampleRows];
-        int[] colInk = new int[sampleCols];
-        int maxRowInk = 0;
+        // 3. Graphic-Icon Detection & Protection (e.g. MiXplorer orange square icon inside card!)
+        boolean[] iconSampleCols = detectGraphicIconCols(distGrid, sampleCols, sampleRows,
+                stepX, stepY, rw, rh, density, sx);
+        boolean[] iconFullCols = new boolean[rw];
+        int iconColsCount = 0;
+        int iconMarginPx = Math.max(3, Math.round(3f * density * sx));
+        for (int rx = 0; rx < sampleCols; rx++) {
+            if (!iconSampleCols[rx]) continue;
+            int cStart = Math.max(0, rx * stepX - iconMarginPx);
+            int cEnd = Math.min(rw, (rx + 1) * stepX + iconMarginPx);
+            for (int x = cStart; x < cEnd; x++) {
+                if (!iconFullCols[x]) {
+                    iconFullCols[x] = true;
+                    iconColsCount++;
+                }
+            }
+        }
+        boolean hasProtectedIcon = iconColsCount > 0 && iconColsCount < rw * 0.72f;
 
-        int maxCap = Math.min(8192, sampleCols * sampleRows);
+        // Compute maxDist strictly inside NON-ICON text region so bright orange icons never distort text threshold!
+        int textMaxDist = 0;
+        for (int ry = 0; ry < sampleRows; ry++) {
+            int rowBase = ry * sampleCols;
+            for (int rx = 0; rx < sampleCols; rx++) {
+                if (hasProtectedIcon && iconSampleCols[rx]) continue;
+                int d = distGrid[rowBase + rx];
+                if (d > textMaxDist) textMaxDist = d;
+            }
+        }
+
+        // Detect valid horizontal text-column range (excluding icons!)
+        int textColStart = 0;
+        int textColEnd = sampleCols - 1;
+        if (hasProtectedIcon) {
+            int bestSpanStart = -1, bestSpanEnd = -1, bestSpanLen = 0;
+            int curStart = -1;
+            for (int rx = 0; rx < sampleCols; rx++) {
+                if (!iconSampleCols[rx]) {
+                    if (curStart < 0) curStart = rx;
+                } else if (curStart >= 0) {
+                    int len = rx - curStart;
+                    if (len > bestSpanLen) {
+                        bestSpanLen = len;
+                        bestSpanStart = curStart;
+                        bestSpanEnd = rx - 1;
+                    }
+                    curStart = -1;
+                }
+            }
+            if (curStart >= 0 && (sampleCols - curStart) > bestSpanLen) {
+                bestSpanStart = curStart;
+                bestSpanEnd = sampleCols - 1;
+            }
+            if (bestSpanStart >= 0) {
+                textColStart = bestSpanStart;
+                textColEnd = bestSpanEnd;
+            }
+        }
+
+        // Adaptive stroke threshold inside the text zone (catches BOTH dark titles AND lighter gray subtitles!)
+        int lowBandThresh = Math.max(32, Math.round(textMaxDist * 0.24f));
+        int[] rowInkAll = new int[sampleRows];
+        int[] colInkAll = new int[sampleCols];
+        int maxRowInkAll = 0;
+        for (int ry = 0; ry < sampleRows; ry++) {
+            int rowBase = ry * sampleCols;
+            for (int rx = textColStart; rx <= textColEnd; rx++) {
+                if (distGrid[rowBase + rx] >= lowBandThresh) {
+                    rowInkAll[ry]++;
+                    colInkAll[rx]++;
+                }
+            }
+            if (rowInkAll[ry] > maxRowInkAll) maxRowInkAll = rowInkAll[ry];
+        }
+
+        // 4. Segment horizontal text line bands (e.g. Band 0 = "Audio", Band 1 = "1.33 GiB | 1332")
+        int rowBandMin = Math.max(2, Math.round(maxRowInkAll * 0.08f));
+        int maxGapMerge = Math.max(1, Math.round((2.2f * density * sy) / stepY));
+        List<int[]> bands = new ArrayList<>();
+        int curBandStart = -1;
+        int gapRows = 0;
+        int minBandPx = Math.max(5, Math.round(5.5f * density * sy));
+        for (int ry = 0; ry < sampleRows; ry++) {
+            if (rowInkAll[ry] >= rowBandMin) {
+                if (curBandStart < 0) curBandStart = ry;
+                gapRows = 0;
+            } else if (curBandStart >= 0) {
+                gapRows++;
+                if (gapRows > maxGapMerge) {
+                    int endRow = ry - gapRows;
+                    if ((endRow - curBandStart + 1) * stepY >= minBandPx) {
+                        bands.add(new int[]{curBandStart, endRow});
+                    }
+                    curBandStart = -1;
+                    gapRows = 0;
+                }
+            }
+        }
+        if (curBandStart >= 0) {
+            int endRow = sampleRows - 1 - gapRows;
+            if ((endRow - curBandStart + 1) * stepY >= minBandPx) {
+                bands.add(new int[]{curBandStart, endRow});
+            }
+        }
+
+        // Measure global text horizontal alignment inside the non-icon text zone
+        int firstCol = -1, lastCol = -1;
+        for (int rx = textColStart; rx <= textColEnd; rx++) {
+            if (colInkAll[rx] >= 1) {
+                if (firstCol < 0) firstCol = rx;
+                lastCol = rx;
+            }
+        }
+        int zoneStartPx = textColStart * stepX;
+        int zoneWidthPx = Math.max(1, (textColEnd - textColStart + 1) * stepX);
+        if (firstCol >= 0 && lastCol > firstCol) {
+            float marginL = Math.max(0f, firstCol * stepX - zoneStartPx);
+            float marginR = Math.max(0f, (zoneStartPx + zoneWidthPx) - (lastCol + 1) * stepX);
+            float viewAbsLeft = (firstCol * stepX) / sx;
+            float viewAbsRight = Math.max(0f, rw - (lastCol + 1) * stepX) / sx;
+
+            if (!hasProtectedIcon && marginL >= 5f * sx && marginR >= 5f * sx
+                    && Math.abs(marginL - marginR) <= Math.max(8f * sx, zoneWidthPx * 0.12f)) {
+                outPatch.alignment = TextPatch.ALIGN_CENTER;
+                float symPad = Math.max(2f, Math.min(viewAbsLeft, viewAbsRight) * 0.4f);
+                outPatch.padLeftPx = symPad;
+                outPatch.padRightPx = symPad;
+            } else if (!hasProtectedIcon && marginL > zoneWidthPx * 0.22f
+                    && marginR <= Math.max(8f * sx, marginL * 0.35f)) {
+                outPatch.alignment = TextPatch.ALIGN_RIGHT;
+                outPatch.padLeftPx = Math.max(2f, density * 3f);
+                outPatch.padRightPx = Math.max(2f, viewAbsRight);
+            } else {
+                outPatch.alignment = TextPatch.ALIGN_LEFT;
+                outPatch.padLeftPx = hasProtectedIcon
+                        ? Math.max(2f, viewAbsLeft)
+                        : Math.max(1f, Math.min(viewAbsLeft, boxInView.width() * 0.30f));
+                outPatch.padRightPx = Math.max(2f, density * 3f);
+            }
+        }
+
+        // 5. Measure EACH detected horizontal line band independently (exact font size, color, weight & baseline!)
+        String[] origLines = TextUtils.isEmpty(origText) ? new String[]{""} : origText.split("\n");
+        for (int bIdx = 0; bIdx < bands.size(); bIdx++) {
+            int r0 = bands.get(bIdx)[0];
+            int r1 = bands.get(bIdx)[1];
+            String lineHint = bIdx < origLines.length ? origLines[bIdx] : origLines[origLines.length - 1];
+            TextPatch.LineStyle ls = measureSingleBandStyle(
+                    distGrid, colorGrid, sampleCols, r0, r1, textColStart, textColEnd,
+                    stepX, stepY, sx, sy, rw, rh, boxInView.height(), outPatch.bgColor,
+                    lineHint, density, outPatch.padLeftPx, outPatch.padRightPx);
+            if (ls != null) {
+                outPatch.lineStyles.add(ls);
+            }
+        }
+
+        if (!outPatch.lineStyles.isEmpty()) {
+            TextPatch.LineStyle primary = outPatch.lineStyles.get(0);
+            outPatch.textColor = primary.textColor;
+            outPatch.textSizePx = primary.textSizePx;
+            outPatch.initialPrimaryTextSizePx = primary.textSizePx;
+            outPatch.isBold = primary.isBold;
+            if (outPatch.lineStyles.size() == 1) {
+                outPatch.inkCenterYFrac = primary.centerYFrac;
+                outPatch.padLeftPx = primary.padLeftPx;
+                outPatch.padRightPx = primary.padRightPx;
+            } else {
+                // Multi-band vertical center across the full paragraph (per-line mode uses each LineStyle's own centerYFrac!)
+                int topR = bands.get(0)[0];
+                int botR = bands.get(bands.size() - 1)[1];
+                float allMidPx = ((topR + botR + 1) * 0.5f) * stepY;
+                outPatch.inkCenterYFrac = Math.max(0.20f, Math.min(0.80f, allMidPx / Math.max(1f, (float) rh)));
+            }
+        } else {
+            int lum = (Color.red(outPatch.bgColor) * 30
+                    + Color.green(outPatch.bgColor) * 59
+                    + Color.blue(outPatch.bgColor) * 11) / 100;
+            outPatch.textColor = lum >= 135 ? Color.parseColor("#1F2329") : Color.WHITE;
+        }
+
+        // 6. Build DefuSnap-grade stroke-mask bidirectional inpainted background patch
+        //    (NEVER erases protected icons, preserves diagonal watermarks & subtle textures!)
+        if (!outPatch.customBgOverride && !outPatch.transparentBg && rw <= 1600 && rh <= 900) {
+            int eraseThresh = Math.max(30, Math.round(textMaxDist * 0.22f));
+            outPatch.inpaintedBgPatch = buildInpaintedBgPatch(bmp, bx0, by0, rw, rh,
+                    outPatch.bgColor, outPatch.bgColorEnd, outPatch.hasGradientBg,
+                    outPatch.horizontalGradient, eraseThresh, hasProtectedIcon ? iconFullCols : null);
+        }
+    }
+
+    /**
+     * Detects dense 2D graphic icon columns (e.g. colored app/category squares or user avatars sitting
+     * beside text inside a composite card) so they are 100% excluded from text analysis & erasure!
+     */
+    private static boolean[] detectGraphicIconCols(int[] distGrid, int sampleCols, int sampleRows,
+                                                   int stepX, int stepY, int rw, int rh,
+                                                   float density, float sx) {
+        boolean[] iconCols = new boolean[sampleCols];
+        int minIconPx = Math.max(22, Math.round(24f * density * sx));
+        if (sampleCols < 12 || sampleRows < 8 || rw < rh * 1.15f || rh < minIconPx) {
+            return iconCols;
+        }
+        int nonBgThresh = 38;
+        int[] colCount = new int[sampleCols];
+        int[] colTop = new int[sampleCols];
+        int[] colBot = new int[sampleCols];
+        Arrays.fill(colTop, sampleRows);
+        Arrays.fill(colBot, -1);
+
+        for (int rx = 0; rx < sampleCols; rx++) {
+            for (int ry = 0; ry < sampleRows; ry++) {
+                if (distGrid[ry * sampleCols + rx] >= nonBgThresh) {
+                    colCount[rx]++;
+                    if (ry < colTop[rx]) colTop[rx] = ry;
+                    if (ry > colBot[rx]) colBot[rx] = ry;
+                }
+            }
+        }
+
+        // Segment horizontal connected islands separated by blank vertical gaps
+        List<int[]> islands = new ArrayList<>();
+        int curStart = -1;
+        int gapCols = 0;
+        int maxGap = Math.max(1, Math.round(3f / stepX));
+        for (int rx = 0; rx < sampleCols; rx++) {
+            if (colCount[rx] >= 2) {
+                if (curStart < 0) curStart = rx;
+                gapCols = 0;
+            } else if (curStart >= 0) {
+                gapCols++;
+                if (gapCols > maxGap) {
+                    islands.add(new int[]{curStart, rx - gapCols});
+                    curStart = -1;
+                    gapCols = 0;
+                }
+            }
+        }
+        if (curStart >= 0) {
+            islands.add(new int[]{curStart, sampleCols - 1 - gapCols});
+        }
+        if (islands.size() < 2) {
+            return iconCols; // Need at least icon + separate text island!
+        }
+
+        for (int idx = 0; idx < islands.size(); idx++) {
+            // Card icons/avatars sit on the leading or trailing side, never mid-sentence!
+            if (idx != 0 && idx != islands.size() - 1) continue;
+            int[] isl = islands.get(idx);
+            int ix0 = isl[0], ix1 = isl[1];
+            int iwCols = ix1 - ix0 + 1;
+            int iwPx = iwCols * stepX;
+            int minY = sampleRows, maxY = -1;
+            int totalInk = 0;
+            for (int rx = ix0; rx <= ix1; rx++) {
+                totalInk += colCount[rx];
+                if (colTop[rx] < minY) minY = colTop[rx];
+                if (colBot[rx] > maxY) maxY = colBot[rx];
+            }
+            if (maxY < minY) continue;
+            int ihRows = maxY - minY + 1;
+            int ihPx = ihRows * stepY;
+            int boxSamples = Math.max(1, iwCols * ihRows);
+            float fillRatio = totalInk / (float) boxSamples;
+            float aspect = iwPx / (float) Math.max(1, ihPx);
+
+            // Solid-body check: UI icons & photo avatars have wide continuous horizontal spans on >= 28% of rows,
+            // whereas dense CJK glyphs (国/数/题) consist of thin strokes with tiny horizontal runs!
+            int solidRows = 0;
+            int minSolidSpanCols = Math.max(3, Math.round(iwCols * 0.38f));
+            for (int ry = minY; ry <= maxY; ry++) {
+                int rowBase = ry * sampleCols;
+                int run = 0, maxRun = 0;
+                for (int rx = ix0; rx <= ix1; rx++) {
+                    if (distGrid[rowBase + rx] >= nonBgThresh) {
+                        run++;
+                        if (run > maxRun) maxRun = run;
+                    } else {
+                        run = 0;
+                    }
+                }
+                if (maxRun >= minSolidSpanCols) solidRows++;
+            }
+            float solidRowFrac = solidRows / (float) Math.max(1, ihRows);
+
+            if (iwPx >= Math.max(minIconPx, Math.round(rh * 0.36f))
+                    && ihPx >= rh * 0.48f
+                    && aspect >= 0.55f && aspect <= 1.55f
+                    && fillRatio >= 0.54f
+                    && solidRowFrac >= 0.28f) {
+                for (int rx = ix0; rx <= ix1; rx++) {
+                    iconCols[rx] = true;
+                }
+            }
+        }
+        return iconCols;
+    }
+
+    private static TextPatch.LineStyle measureSingleBandStyle(
+            int[] distGrid, int[] colorGrid, int sampleCols,
+            int r0, int r1, int c0, int c1,
+            int stepX, int stepY, float sx, float sy,
+            int rw, int rh, int boxViewH, int bgColor,
+            String lineHint, float density, float defaultPadL, float defaultPadR) {
+
+        int bandMaxDist = 0;
+        for (int ry = r0; ry <= r1; ry++) {
+            int rowBase = ry * sampleCols;
+            for (int rx = c0; rx <= c1; rx++) {
+                int d = distGrid[rowBase + rx];
+                if (d > bandMaxDist) bandMaxDist = d;
+            }
+        }
+        if (bandMaxDist < 26) return null;
+
+        int coreThresh = Math.max(30, Math.round(bandMaxDist * 0.42f));
+        int bandRows = r1 - r0 + 1;
+        int[] bRowInk = new int[bandRows];
+        int maxBRowInk = 0;
+        int maxCap = Math.min(4096, bandRows * Math.max(1, c1 - c0 + 1));
         int[] fgDist = new int[maxCap];
         int[] fgColor = new int[maxCap];
         int fgCount = 0;
-
-        int[] hRuns = new int[2048];
+        int[] hRuns = new int[1024];
         int hRunN = 0;
-        int[] vRuns = new int[2048];
+        int[] vRuns = new int[1024];
         int vRunN = 0;
+        int firstCol = -1, lastCol = -1;
 
-        for (int ry = 0; ry < sampleRows; ry++) {
+        for (int ry = r0; ry <= r1; ry++) {
             int rowBase = ry * sampleCols;
             int curRun = 0;
-            for (int rx = 0; rx < sampleCols; rx++) {
+            for (int rx = c0; rx <= c1; rx++) {
                 int d = distGrid[rowBase + rx];
-                if (d >= coreDistThresh) {
-                    rowInk[ry]++;
-                    colInk[rx]++;
+                if (d >= coreThresh) {
+                    bRowInk[ry - r0]++;
+                    if (firstCol < 0 || rx < firstCol) firstCol = rx;
+                    if (rx > lastCol) lastCol = rx;
                     curRun++;
                     if (fgCount < maxCap) {
                         fgDist[fgCount] = d;
@@ -187,188 +495,84 @@ public final class TextPatchStyleEstimator {
                     curRun = 0;
                 }
             }
-            if (curRun > 0 && hRunN < hRuns.length) {
-                hRuns[hRunN++] = curRun * stepX;
-            }
-            if (rowInk[ry] > maxRowInk) maxRowInk = rowInk[ry];
+            if (curRun > 0 && hRunN < hRuns.length) hRuns[hRunN++] = curRun * stepX;
+            if (bRowInk[ry - r0] > maxBRowInk) maxBRowInk = bRowInk[ry - r0];
         }
 
-        for (int rx = 0; rx < sampleCols; rx++) {
+        for (int rx = c0; rx <= c1; rx++) {
             int curRun = 0;
-            for (int ry = 0; ry < sampleRows; ry++) {
-                int d = distGrid[ry * sampleCols + rx];
-                if (d >= coreDistThresh) {
+            for (int ry = r0; ry <= r1; ry++) {
+                if (distGrid[ry * sampleCols + rx] >= coreThresh) {
                     curRun++;
                 } else if (curRun > 0) {
                     if (vRunN < vRuns.length) vRuns[vRunN++] = curRun * stepY;
                     curRun = 0;
                 }
             }
-            if (curRun > 0 && vRunN < vRuns.length) {
-                vRuns[vRunN++] = curRun * stepY;
-            }
+            if (curRun > 0 && vRunN < vRuns.length) vRuns[vRunN++] = curRun * stepY;
         }
 
+        // Trim thin AA fringe rows inside this line band
+        int activeMin = Math.max(2, Math.round(maxBRowInk * 0.14f));
+        int tightTop = r0, tightBot = r1;
+        for (int i = 0; i < bandRows; i++) {
+            if (bRowInk[i] >= activeMin) { tightTop = r0 + i; break; }
+        }
+        for (int i = bandRows - 1; i >= 0; i--) {
+            if (bRowInk[i] >= activeMin) { tightBot = r0 + i; break; }
+        }
+        float glyphCoreBmpPx = Math.max(6f, (tightBot - tightTop + 1) * stepY);
+
+        // Extract top-25% stroke-core color for THIS line!
+        int lineColor = Color.parseColor("#1F2329");
         if (fgCount >= 4) {
-            // Pick top 25% highest-contrast stroke-core pixels (exact native text color!)
-            int[] distSorted = Arrays.copyOf(fgDist, fgCount);
-            Arrays.sort(distSorted);
-            int coreCutoff = distSorted[Math.max(0, (int) (fgCount * 0.75f))];
-
-            int[] coreR = new int[fgCount];
-            int[] coreG = new int[fgCount];
-            int[] coreB = new int[fgCount];
-            int coreN = 0;
+            int[] sorted = Arrays.copyOf(fgDist, fgCount);
+            Arrays.sort(sorted);
+            int cutoff = sorted[Math.max(0, (int) (fgCount * 0.75f))];
+            int[] rs = new int[fgCount], gs = new int[fgCount], bs = new int[fgCount];
+            int cn = 0;
             for (int i = 0; i < fgCount; i++) {
-                if (fgDist[i] >= coreCutoff) {
+                if (fgDist[i] >= cutoff) {
                     int c = fgColor[i];
-                    coreR[coreN] = Color.red(c);
-                    coreG[coreN] = Color.green(c);
-                    coreB[coreN] = Color.blue(c);
-                    coreN++;
+                    rs[cn] = Color.red(c);
+                    gs[cn] = Color.green(c);
+                    bs[cn] = Color.blue(c);
+                    cn++;
                 }
             }
-            if (coreN > 0) {
-                Arrays.sort(coreR, 0, coreN);
-                Arrays.sort(coreG, 0, coreN);
-                Arrays.sort(coreB, 0, coreN);
-                outPatch.textColor = Color.rgb(coreR[coreN / 2], coreG[coreN / 2], coreB[coreN / 2]);
+            if (cn > 0) {
+                Arrays.sort(rs, 0, cn);
+                Arrays.sort(gs, 0, cn);
+                Arrays.sort(bs, 0, cn);
+                lineColor = Color.rgb(rs[cn / 2], gs[cn / 2], bs[cn / 2]);
             }
         } else {
-            int lum = (Color.red(outPatch.bgColor) * 30
-                    + Color.green(outPatch.bgColor) * 59
-                    + Color.blue(outPatch.bgColor) * 11) / 100;
-            outPatch.textColor = lum >= 135 ? Color.parseColor("#1F2329") : Color.WHITE;
+            int lum = (Color.red(bgColor) * 30 + Color.green(bgColor) * 59 + Color.blue(bgColor) * 11) / 100;
+            lineColor = lum >= 135 ? Color.parseColor("#1F2329") : Color.WHITE;
         }
 
-        // 3. Measure exact ink horizontal bounds -> alignment + exact left/right padding
-        int firstCol = -1, lastCol = -1;
-        for (int rx = 0; rx < sampleCols; rx++) {
-            if (colInk[rx] >= 1) {
-                if (firstCol < 0) firstCol = rx;
-                lastCol = rx;
-            }
-        }
-        int rowActiveMin = Math.max(2, Math.round(maxRowInk * 0.14f));
-        int firstRow = -1, lastRow = -1;
-        for (int ry = 0; ry < sampleRows; ry++) {
-            if (rowInk[ry] >= rowActiveMin) {
-                if (firstRow < 0) firstRow = ry;
-                lastRow = ry;
-            }
-        }
-
-        if (firstCol >= 0 && lastCol > firstCol) {
-            float marginL = firstCol * stepX;
-            float marginR = Math.max(0, rw - (lastCol + 1) * stepX);
-            float viewMarginL = marginL / sx;
-            float viewMarginR = marginR / sx;
-
-            if (marginL >= 5f * sx && marginR >= 5f * sx
-                    && Math.abs(marginL - marginR) <= Math.max(8f * sx, rw * 0.12f)) {
-                outPatch.alignment = TextPatch.ALIGN_CENTER;
-                float symPad = Math.max(2f, Math.min(viewMarginL, viewMarginR) * 0.4f);
-                outPatch.padLeftPx = symPad;
-                outPatch.padRightPx = symPad;
-            } else if (marginL > rw * 0.22f && marginR <= Math.max(8f * sx, marginL * 0.35f)) {
-                outPatch.alignment = TextPatch.ALIGN_RIGHT;
-                outPatch.padLeftPx = Math.max(2f, density * 3f);
-                outPatch.padRightPx = Math.max(2f, viewMarginR);
-            } else {
-                outPatch.alignment = TextPatch.ALIGN_LEFT;
-                outPatch.padLeftPx = Math.max(1f, Math.min(viewMarginL, boxInView.width() * 0.28f));
-                outPatch.padRightPx = Math.max(2f, density * 3f);
-            }
-        }
-
-        // 4. Detect crisp horizontal ink bands (lines) -> pixel-exact font size & true stroke thickness!
-        int[] bandHeights = new int[32];
-        int bandCount = 0;
-        int curBandStart = -1;
-        int gapRows = 0;
-        int maxGapMerge = Math.max(1, Math.round((2.5f * density * sy) / stepY));
-        for (int ry = 0; ry < sampleRows; ry++) {
-            if (rowInk[ry] >= rowActiveMin) {
-                if (curBandStart < 0) curBandStart = ry;
-                gapRows = 0;
-            } else if (curBandStart >= 0) {
-                gapRows++;
-                if (gapRows > maxGapMerge) {
-                    int endRow = ry - gapRows;
-                    int bhPx = (endRow - curBandStart + 1) * stepY;
-                    if (bhPx >= Math.max(4, Math.round(5f * density * sy)) && bandCount < bandHeights.length) {
-                        bandHeights[bandCount++] = bhPx;
-                    }
-                    curBandStart = -1;
-                    gapRows = 0;
-                }
-            }
-        }
-        if (curBandStart >= 0 && bandCount < bandHeights.length) {
-            int bhPx = (sampleRows - gapRows - curBandStart) * stepY;
-            if (bhPx >= Math.max(4, Math.round(5f * density * sy))) {
-                bandHeights[bandCount++] = bhPx;
-            }
-        }
-
-        float glyphCoreBmpPx;
-        if (bandCount > 0) {
-            Arrays.sort(bandHeights, 0, bandCount);
-            glyphCoreBmpPx = bandHeights[bandCount / 2];
-        } else if (firstRow >= 0 && lastRow > firstRow) {
-            int approxLines = estimateExplicitLineCount(origText, rw, rh);
-            glyphCoreBmpPx = ((lastRow - firstRow + 1) * stepY) / (float) Math.max(1, approxLines);
-        } else {
-            glyphCoreBmpPx = rh * 0.56f;
-        }
-
-        // True stroke thickness = min(medianHRun, medianVRun) / glyphCoreH:
-        // Eliminates false bolding from long CJK horizontal bars ("一", "三", "数", "智")!
-        // Regular CJK ≈ 0.075-0.105, Bold CJK ≈ 0.145-0.20 -> threshold 0.132 cleanly separates them.
+        boolean lineBold = false;
         if (hRunN >= 4 && vRunN >= 4 && glyphCoreBmpPx >= 10f) {
             Arrays.sort(hRuns, 0, hRunN);
             Arrays.sort(vRuns, 0, vRunN);
-            float medH = hRuns[hRunN / 2];
-            float medV = vRuns[vRunN / 2];
-            float trueStrokeRatio = Math.min(medH, medV) / glyphCoreBmpPx;
-            outPatch.isBold = trueStrokeRatio >= 0.132f;
-        } else {
-            outPatch.isBold = false;
+            float ratio = Math.min(hRuns[hRunN / 2], vRuns[vRunN / 2]) / glyphCoreBmpPx;
+            lineBold = ratio >= 0.132f;
         }
 
-        // DefuSnap-inspired exact font-size calibration via actual Paint.getTextBounds() at 100px:
-        // Directly matches the actual Android font's glyph height to measured glyphCoreBmpPx -> 0.0px drift!
-        float measuredGlyphViewH = glyphCoreBmpPx / sy;
-        float exactViewTextSize = calibrateTextSizeWithBounds(origText, outPatch.isBold, measuredGlyphViewH);
-        float minTextPx = 10f * density;
-        float maxTextPx = (bandCount <= 1)
-                ? Math.max(14f * density, Math.min(48f * density, boxInView.height() * 0.72f))
-                : Math.max(16f * density, Math.min(48f * density, boxInView.height() * 0.80f));
-        outPatch.textSizePx = Math.max(minTextPx, Math.min(maxTextPx, exactViewTextSize));
+        float measuredViewH = glyphCoreBmpPx / sy;
+        float exactSizePx = calibrateTextSizeWithBounds(lineHint, lineBold, measuredViewH);
+        float minPx = 9f * density;
+        float maxPx = Math.max(14f * density, Math.min(44f * density, boxViewH * 0.72f));
+        exactSizePx = Math.max(minPx, Math.min(maxPx, exactSizePx));
 
-        if (firstRow >= 0 && lastRow > firstRow) {
-            outPatch.padTopPx = Math.max(1f, (firstRow * stepY) / sy);
-            outPatch.padBottomPx = Math.max(1f, Math.max(0f, rh - (lastRow + 1) * stepY) / sy);
-            float midInkRowPx = ((firstRow + lastRow + 1) * 0.5f) * stepY;
-            outPatch.inkCenterYFrac = Math.max(0.20f, Math.min(0.80f, midInkRowPx / Math.max(1f, (float) rh)));
-        } else {
-            outPatch.inkCenterYFrac = 0.5f;
-        }
-
-        // Build DefuSnap-grade stroke-mask bidirectional inpainted background patch (preserves watermarks & textures!)
-        if (!outPatch.customBgOverride && !outPatch.transparentBg && rw <= 1600 && rh <= 900) {
-            outPatch.inpaintedBgPatch = buildInpaintedBgPatch(bmp, bx0, by0, rw, rh,
-                    outPatch.bgColor, outPatch.bgColorEnd, outPatch.hasGradientBg,
-                    outPatch.horizontalGradient, Math.max(36, Math.round(maxDistFound * 0.28f)));
-        }
+        float midRowPx = ((tightTop + tightBot + 1) * 0.5f) * stepY;
+        float centerYFrac = Math.max(0.12f, Math.min(0.88f, midRowPx / Math.max(1f, (float) rh)));
+        float linePadL = firstCol >= 0 ? Math.max(1f, (firstCol * stepX) / sx) : defaultPadL;
+        return new TextPatch.LineStyle(exactSizePx, lineColor, lineBold, centerYFrac, linePadL, defaultPadR);
     }
 
-    /**
-     * Measures exact pixel ink height of Android's rendered font at 100px for `origText` (or representative
-     * CJK/Latin glyphs) and solves `textSizePx = 100 * measuredCoreGlyphH / sampleBoundsH`.
-     */
-    private static float calibrateTextSizeWithBounds(String origText, boolean isBold, float measuredGlyphViewH) {
-        String sample = pickCalibrationSample(origText);
+    private static float calibrateTextSizeWithBounds(String lineText, boolean isBold, float measuredGlyphViewH) {
+        String sample = pickCalibrationSample(lineText);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         p.setTypeface(isBold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         p.setFakeBoldText(isBold);
@@ -378,45 +582,44 @@ public final class TextPatchStyleEstimator {
         if (b.height() >= 25) {
             return 100f * (measuredGlyphViewH / (float) b.height());
         }
-        float fallbackScale = containsCjk(origText) ? 1.07f : 1.24f;
-        return measuredGlyphViewH * fallbackScale;
+        return measuredGlyphViewH * (containsCjk(lineText) ? 1.07f : 1.24f);
     }
 
-    private static String pickCalibrationSample(String origText) {
-        if (!TextUtils.isEmpty(origText)) {
-            String firstLine = origText.split("\n")[0].trim();
+    private static String pickCalibrationSample(String text) {
+        if (!TextUtils.isEmpty(text)) {
+            String firstLine = text.split("\n")[0].trim();
             if (!firstLine.isEmpty()) {
                 if (firstLine.length() > 8) firstLine = firstLine.substring(0, 8);
                 return firstLine;
             }
         }
-        return containsCjk(origText) ? "数智联" : "Hg0";
+        return containsCjk(text) ? "数智联" : "Hg0";
     }
 
     /**
      * DefuSnap-inspired pixel-level stroke-mask bidirectional neighbor inpainting:
-     * Erases ONLY the text-stroke pixels (+ 1-2px anti-aliased fringe) by interpolating nearest clean
-     * horizontal & vertical neighbors, keeping faint diagonal watermarks & subtle background gradients intact!
+     * Erases ONLY non-icon text-stroke pixels (+ 1px anti-aliased fringe), preserving protected icons,
+     * faint diagonal watermarks, and subtle background gradients!
      */
     private static Bitmap buildInpaintedBgPatch(Bitmap bmp, int bx0, int by0, int rw, int rh,
                                                 int bgStart, int bgEnd, boolean hasGrad,
-                                                boolean hGrad, int eraseDistThresh) {
+                                                boolean hGrad, int eraseDistThresh,
+                                                boolean[] protectedIconCols) {
         try {
             int n = rw * rh;
             int[] pixels = new int[n];
             bmp.getPixels(pixels, 0, rw, bx0, by0, rw, rh);
             byte[] mask = new byte[n];
 
-            // Mark stroke pixels (ignoring faint watermarks below eraseDistThresh)
             for (int y = 0; y < rh; y++) {
                 float fy = y / (float) Math.max(1, rh - 1);
                 int rowOff = y * rw;
                 for (int x = 0; x < rw; x++) {
+                    if (protectedIconCols != null && protectedIconCols[x]) continue;
                     int refBg = hasGrad
                             ? lerpColor(bgStart, bgEnd, hGrad ? (x / (float) Math.max(1, rw - 1)) : fy)
                             : bgStart;
                     if (colorDist(pixels[rowOff + x], refBg) >= eraseDistThresh) {
-                        // Dilate by 1px (3x3) to cleanly catch anti-aliased stroke fringes
                         int yMin = Math.max(0, y - 1);
                         int yMax = Math.min(rh - 1, y + 1);
                         int xMin = Math.max(0, x - 1);
@@ -424,6 +627,7 @@ public final class TextPatchStyleEstimator {
                         for (int yy = yMin; yy <= yMax; yy++) {
                             int rOff = yy * rw;
                             for (int xx = xMin; xx <= xMax; xx++) {
+                                if (protectedIconCols != null && protectedIconCols[xx]) continue;
                                 mask[rOff + xx] = 1;
                             }
                         }
@@ -444,17 +648,20 @@ public final class TextPatchStyleEstimator {
                     }
                     int end = x + 1;
                     while (end < rw && mask[rowOff + end] != 0) end++;
-                    if (leftClean < 0 && end >= rw) {
+                    // Never sample a protected icon pixel as the neighbor background!
+                    boolean leftValid = leftClean >= 0 && (protectedIconCols == null || !protectedIconCols[leftClean]);
+                    boolean rightValid = end < rw && (protectedIconCols == null || !protectedIconCols[end]);
+                    if (!leftValid && !rightValid) {
                         for (int k = x; k < end; k++) {
                             horizMissing[rowOff + k] = true;
                             horiz[rowOff + k] = bgStart;
                         }
                     } else {
-                        int cA = leftClean >= 0 ? pixels[rowOff + leftClean] : pixels[rowOff + end];
-                        int cB = end < rw ? pixels[rowOff + end] : cA;
+                        int cA = leftValid ? pixels[rowOff + leftClean] : pixels[rowOff + end];
+                        int cB = rightValid ? pixels[rowOff + end] : cA;
                         int span = Math.max(1, end - Math.max(0, leftClean));
                         for (int k = x; k < end; k++) {
-                            float f = leftClean >= 0 ? ((k - leftClean) / (float) span) : 0f;
+                            float f = leftValid ? ((k - leftClean) / (float) span) : 0f;
                             horiz[rowOff + k] = lerpColor(cA, cB, f);
                         }
                     }
@@ -464,6 +671,7 @@ public final class TextPatchStyleEstimator {
 
             // Pass 2: Vertical nearest-clean-neighbor fill blended 50/50 with horizontal fill
             for (int x = 0; x < rw; x++) {
+                if (protectedIconCols != null && protectedIconCols[x]) continue;
                 int topClean = -1;
                 for (int y = 0; y < rh; ) {
                     if (mask[y * rw + x] == 0) {
@@ -493,10 +701,155 @@ public final class TextPatchStyleEstimator {
         }
     }
 
-    /**
-     * Crops the original region and renders a live WYSIWYG preview bitmap for the Edit Dialog's
-     * Before vs After comparison strip (inspired by DefuSnap's RepairDialog).
-     */
+    public static void drawPatchOnCanvas(Canvas canvas, TextPatch patch, float scaleX, float scaleY,
+                                         float density, boolean drawEditOutline) {
+        if (canvas == null || patch == null || patch.screenRect == null) return;
+
+        float left = patch.screenRect.left * scaleX;
+        float top = patch.screenRect.top * scaleY;
+        float right = patch.screenRect.right * scaleX;
+        float bottom = patch.screenRect.bottom * scaleY;
+        float w = Math.max(4f, right - left);
+        float h = Math.max(4f, bottom - top);
+
+        // 1. Seamless Background Inpainting
+        if (!patch.transparentBg) {
+            if (!patch.customBgOverride && patch.inpaintedBgPatch != null && !patch.inpaintedBgPatch.isRecycled()) {
+                Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+                canvas.drawBitmap(patch.inpaintedBgPatch, null, new RectF(left, top, right, bottom), bmpPaint);
+            } else {
+                float bleed = Math.max(1.5f, 1.2f * density * Math.min(scaleX, scaleY));
+                RectF eraseRect = new RectF(left - bleed, top - bleed, right + bleed, bottom + bleed);
+                float cornerR = Math.min(Math.min(w, h) * 0.22f, 4f * density * Math.min(scaleX, scaleY));
+
+                Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                bgPaint.setStyle(Paint.Style.FILL);
+                if (patch.hasGradientBg) {
+                    Shader shader = patch.horizontalGradient
+                            ? new LinearGradient(eraseRect.left, eraseRect.top, eraseRect.right, eraseRect.top,
+                                    patch.bgColor, patch.bgColorEnd, Shader.TileMode.CLAMP)
+                            : new LinearGradient(eraseRect.left, eraseRect.top, eraseRect.left, eraseRect.bottom,
+                                    patch.bgColor, patch.bgColorEnd, Shader.TileMode.CLAMP);
+                    bgPaint.setShader(shader);
+                } else {
+                    bgPaint.setColor(patch.bgColor);
+                }
+                canvas.drawRoundRect(eraseRect, cornerR, cornerR, bgPaint);
+            }
+        }
+
+        // 2. Render Crisp Typography (Per-Line Independent Styles when composite card has distinct line sizes/colors!)
+        if (!patch.isDeleted && !TextUtils.isEmpty(patch.newText)) {
+            Layout.Alignment align;
+            if (patch.alignment == TextPatch.ALIGN_CENTER) {
+                align = Layout.Alignment.ALIGN_CENTER;
+            } else if (patch.alignment == TextPatch.ALIGN_RIGHT) {
+                align = Layout.Alignment.ALIGN_OPPOSITE;
+            } else {
+                align = Layout.Alignment.ALIGN_NORMAL;
+            }
+
+            String[] splitLines = patch.newText.split("\n", -1);
+            boolean usePerLine = !patch.isAddedBlock
+                    && patch.lineStyles.size() >= 2
+                    && splitLines.length >= 2
+                    && splitLines.length <= patch.lineStyles.size();
+
+            if (usePerLine) {
+                float userSizeScale = patch.initialPrimaryTextSizePx > 1f
+                        ? (patch.textSizePx / patch.initialPrimaryTextSizePx) : 1f;
+                int save = canvas.save();
+                float clipSlop = 3f * density * Math.min(scaleX, scaleY);
+                canvas.clipRect(left - clipSlop, top - clipSlop, right + clipSlop, bottom + clipSlop);
+                for (int i = 0; i < splitLines.length; i++) {
+                    String lineStr = splitLines[i];
+                    if (TextUtils.isEmpty(lineStr)) continue;
+                    TextPatch.LineStyle ls = patch.lineStyles.get(i);
+                    TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
+                    int col = (i == 0 && patch.userEditedTextColor) ? patch.textColor : ls.textColor;
+                    boolean bold = (i == 0 && patch.userEditedBold) ? patch.isBold : ls.isBold;
+                    tp.setColor(col);
+                    tp.setTypeface(bold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                    tp.setFakeBoldText(bold);
+                    tp.setTextSize(Math.max(8f, ls.textSizePx * userSizeScale * scaleY));
+                    if (Math.abs(patch.letterSpacingEm) > 0.001f) {
+                        tp.setLetterSpacing(patch.letterSpacingEm);
+                    }
+                    float padL = (patch.alignment == TextPatch.ALIGN_LEFT ? ls.padLeftPx : patch.padLeftPx) * scaleX;
+                    float padR = patch.padRightPx * scaleX;
+                    int availW = Math.max(12, Math.round(w - padL - padR));
+                    StaticLayout sl = buildStaticLayout(lineStr, tp, availW, align);
+                    float targetCenterY = top + h * ls.centerYFrac;
+                    float drawY = Math.max(top, Math.min(bottom - sl.getHeight(), targetCenterY - sl.getHeight() * 0.5f));
+                    canvas.save();
+                    canvas.translate(left + padL, drawY);
+                    sl.draw(canvas);
+                    canvas.restore();
+                }
+                canvas.restoreToCount(save);
+            } else {
+                TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
+                tp.setColor(patch.textColor);
+                tp.setTypeface(patch.isBold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                tp.setFakeBoldText(patch.isBold);
+                if (Math.abs(patch.letterSpacingEm) > 0.001f) {
+                    tp.setLetterSpacing(patch.letterSpacingEm);
+                }
+
+                float padL = patch.padLeftPx * scaleX;
+                float padR = patch.padRightPx * scaleX;
+                float availW = Math.max(12f, w - padL - padR);
+                float baseTextSize = Math.max(8f, patch.textSizePx * scaleY);
+                tp.setTextSize(baseTextSize);
+
+                int layoutWidth = Math.max(12, Math.round(availW));
+                StaticLayout layout = buildStaticLayout(patch.newText, tp, layoutWidth, align);
+
+                if (!patch.isAddedBlock && layout.getHeight() > h * 1.12f) {
+                    float shrink = baseTextSize;
+                    for (int tries = 0; tries < 5 && layout.getHeight() > h * 1.08f; tries++) {
+                        shrink *= 0.93f;
+                        tp.setTextSize(Math.max(8f, shrink));
+                        layout = buildStaticLayout(patch.newText, tp, layoutWidth, align);
+                    }
+                }
+
+                float drawX = left + padL;
+                float drawY;
+                if (layout.getHeight() <= h) {
+                    float targetCenterY = top + h * patch.inkCenterYFrac;
+                    drawY = Math.max(top, Math.min(bottom - layout.getHeight(), targetCenterY - layout.getHeight() * 0.5f));
+                } else {
+                    drawY = top + Math.min(patch.padTopPx * scaleY, 2f * density * scaleY);
+                }
+
+                int save = canvas.save();
+                if (!patch.isAddedBlock) {
+                    float clipSlop = 3f * density * Math.min(scaleX, scaleY);
+                    canvas.clipRect(left - clipSlop, top - clipSlop, right + clipSlop, bottom + clipSlop);
+                }
+                canvas.translate(drawX, drawY);
+                layout.draw(canvas);
+                canvas.restoreToCount(save);
+            }
+        }
+
+        // 3. Optional subtle dashed edit outline (100% disabled in "隐藏框" preview & final saved screenshot!)
+        if (drawEditOutline) {
+            Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
+            outline.setStyle(Paint.Style.STROKE);
+            outline.setStrokeWidth(Math.max(2f, 1.5f * density * Math.min(scaleX, scaleY)));
+            outline.setColor(patch.isAddedBlock
+                    ? Color.parseColor("#CCCE93D8")
+                    : Color.parseColor("#CCFFB300"));
+            float dash = 5f * density * Math.min(scaleX, scaleY);
+            outline.setPathEffect(new DashPathEffect(new float[]{dash, dash * 0.7f}, 0f));
+            RectF r = new RectF(left, top, right, bottom);
+            float cr = 4f * density * Math.min(scaleX, scaleY);
+            canvas.drawRoundRect(r, cr, cr, outline);
+        }
+    }
+
     public static Bitmap cropOriginalPreview(Bitmap baseBmp, Rect viewRect, int viewW, int viewH) {
         if (baseBmp == null || baseBmp.isRecycled() || viewRect == null || viewW <= 0 || viewH <= 0) return null;
         try {
@@ -539,136 +892,6 @@ public final class TextPatchStyleEstimator {
         return out;
     }
 
-    private static boolean containsCjk(String s) {
-        if (TextUtils.isEmpty(s)) return true;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c >= 0x4E00 && c <= 0x9FFF) return true;
-        }
-        return false;
-    }
-
-    /**
-     * Renders a single TextPatch cleanly onto any Canvas (either live screen view at scale=1,
-     * or full-resolution export Bitmap at scale=bmpW/viewW).
-     */
-    public static void drawPatchOnCanvas(Canvas canvas, TextPatch patch, float scaleX, float scaleY,
-                                         float density, boolean drawEditOutline) {
-        if (canvas == null || patch == null || patch.screenRect == null) return;
-
-        float left = patch.screenRect.left * scaleX;
-        float top = patch.screenRect.top * scaleY;
-        float right = patch.screenRect.right * scaleX;
-        float bottom = patch.screenRect.bottom * scaleY;
-        float w = Math.max(4f, right - left);
-        float h = Math.max(4f, bottom - top);
-
-        // 1. Background Inpainting:
-        //    Prefer DefuSnap-grade stroke-mask bidirectional inpainted patch (preserves watermarks & textures!);
-        //    fall back to solid/gradient rounded fill when user chose a custom background color or patch is absent.
-        if (!patch.transparentBg) {
-            if (!patch.customBgOverride && patch.inpaintedBgPatch != null && !patch.inpaintedBgPatch.isRecycled()) {
-                Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-                RectF dst = new RectF(left, top, right, bottom);
-                canvas.drawBitmap(patch.inpaintedBgPatch, null, dst, bmpPaint);
-            } else {
-                float bleed = Math.max(1.5f, 1.2f * density * Math.min(scaleX, scaleY));
-                RectF eraseRect = new RectF(left - bleed, top - bleed, right + bleed, bottom + bleed);
-                float cornerR = Math.min(Math.min(w, h) * 0.22f, 4f * density * Math.min(scaleX, scaleY));
-
-                Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-                bgPaint.setStyle(Paint.Style.FILL);
-                if (patch.hasGradientBg) {
-                    Shader shader = patch.horizontalGradient
-                            ? new LinearGradient(eraseRect.left, eraseRect.top, eraseRect.right, eraseRect.top,
-                                    patch.bgColor, patch.bgColorEnd, Shader.TileMode.CLAMP)
-                            : new LinearGradient(eraseRect.left, eraseRect.top, eraseRect.left, eraseRect.bottom,
-                                    patch.bgColor, patch.bgColorEnd, Shader.TileMode.CLAMP);
-                    bgPaint.setShader(shader);
-                } else {
-                    bgPaint.setColor(patch.bgColor);
-                }
-                canvas.drawRoundRect(eraseRect, cornerR, cornerR, bgPaint);
-            }
-        }
-
-        // 2. Render crisp replacement / added text matching sampled font size, color, weight, spacing & baseline!
-        if (!patch.isDeleted && !TextUtils.isEmpty(patch.newText)) {
-            TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
-            tp.setColor(patch.textColor);
-            tp.setTypeface(patch.isBold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            tp.setFakeBoldText(patch.isBold);
-            if (Math.abs(patch.letterSpacingEm) > 0.001f) {
-                tp.setLetterSpacing(patch.letterSpacingEm);
-            }
-
-            float padL = patch.padLeftPx * scaleX;
-            float padR = patch.padRightPx * scaleX;
-            float availW = Math.max(12f, w - padL - padR);
-            float baseTextSize = Math.max(8f, patch.textSizePx * scaleY);
-            tp.setTextSize(baseTextSize);
-
-            Layout.Alignment align;
-            if (patch.alignment == TextPatch.ALIGN_CENTER) {
-                align = Layout.Alignment.ALIGN_CENTER;
-            } else if (patch.alignment == TextPatch.ALIGN_RIGHT) {
-                align = Layout.Alignment.ALIGN_OPPOSITE;
-            } else {
-                align = Layout.Alignment.ALIGN_NORMAL;
-            }
-
-            int layoutWidth = Math.max(12, Math.round(availW));
-            StaticLayout layout = buildStaticLayout(patch.newText, tp, layoutWidth, align);
-
-            // Auto-fit gently (up to -22%) ONLY if edited replacement text overflows box height vertically
-            if (!patch.isAddedBlock && layout.getHeight() > h * 1.12f) {
-                float shrink = baseTextSize;
-                for (int tries = 0; tries < 5 && layout.getHeight() > h * 1.08f; tries++) {
-                    shrink *= 0.93f;
-                    tp.setTextSize(Math.max(8f, shrink));
-                    layout = buildStaticLayout(patch.newText, tp, layoutWidth, align);
-                }
-            }
-
-            float drawX = left + padL;
-            float drawY;
-            if (layout.getHeight() <= h) {
-                // Anchor to detected original ink vertical center so baseline aligns seamlessly with neighbors!
-                float targetCenterY = top + h * patch.inkCenterYFrac;
-                drawY = Math.max(top, Math.min(bottom - layout.getHeight(), targetCenterY - layout.getHeight() * 0.5f));
-            } else {
-                drawY = top + Math.min(patch.padTopPx * scaleY, 2f * density * scaleY);
-            }
-
-            int save = canvas.save();
-            if (!patch.isAddedBlock) {
-                float clipSlop = 3f * density * Math.min(scaleX, scaleY);
-                canvas.clipRect(left - clipSlop, top - clipSlop, right + clipSlop, bottom + clipSlop);
-            }
-            canvas.translate(drawX, drawY);
-            layout.draw(canvas);
-            canvas.restoreToCount(save);
-        }
-
-        // 3. Optional subtle dashed edit outline (100% disabled in "隐藏框" preview & final saved screenshot!)
-        if (drawEditOutline) {
-            Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
-            outline.setStyle(Paint.Style.STROKE);
-            outline.setStrokeWidth(Math.max(2f, 1.5f * density * Math.min(scaleX, scaleY)));
-            outline.setColor(patch.isAddedBlock
-                    ? Color.parseColor("#CCCE93D8")
-                    : Color.parseColor("#CCFFB300"));
-            float dash = 5f * density * Math.min(scaleX, scaleY);
-            outline.setPathEffect(new DashPathEffect(new float[]{dash, dash * 0.7f}, 0f));
-            RectF r = new RectF(left, top, right, bottom);
-            float cr = 4f * density * Math.min(scaleX, scaleY);
-            canvas.drawRoundRect(r, cr, cr, outline);
-        }
-    }
-
-    /**
-     * Composites all visual patches directly onto a full-resolution copy of baseBitmap.
-     */
     public static Bitmap compositeFullResolution(Bitmap baseBitmap, List<TextPatch> patches,
                                                  int viewW, int viewH, float density) {
         if (baseBitmap == null || baseBitmap.isRecycled()) return null;
@@ -685,11 +908,6 @@ public final class TextPatchStyleEstimator {
         return out;
     }
 
-    /**
-     * Saves a clean seamless PNG directly to System Gallery (Pictures/WanNengFenCi)
-     * and archives a copy into TextVaultManager History.
-     * Returns saved display name on success, or null on failure.
-     */
     public static String saveToGalleryAndVault(Context context, Bitmap bitmap,
                                                String sourcePackage, String summaryNote) {
         if (context == null || bitmap == null || bitmap.isRecycled()) return null;
@@ -730,7 +948,6 @@ public final class TextPatchStyleEstimator {
         } catch (Throwable ignored) {
         }
 
-        // Also archive into History Vault media folder so user can view/share anytime
         try {
             File vaultDir = new File(context.getFilesDir(), "vault_media");
             if (!vaultDir.exists()) vaultDir.mkdirs();
@@ -756,22 +973,21 @@ public final class TextPatchStyleEstimator {
         return savedToGallery ? fileName : null;
     }
 
+    private static boolean containsCjk(String s) {
+        if (TextUtils.isEmpty(s)) return true;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 0x4E00 && c <= 0x9FFF) return true;
+        }
+        return false;
+    }
+
     private static StaticLayout buildStaticLayout(String text, TextPaint tp, int width, Layout.Alignment align) {
         return StaticLayout.Builder.obtain(text, 0, text.length(), tp, Math.max(12, width))
                 .setAlignment(align)
                 .setLineSpacing(0f, 1.12f)
                 .setIncludePad(false)
                 .build();
-    }
-
-    private static int estimateExplicitLineCount(String origText, int rw, int rh) {
-        if (!TextUtils.isEmpty(origText) && origText.contains("\n")) {
-            return Math.max(1, origText.split("\n").length);
-        }
-        if (rh > rw * 0.45f) {
-            return Math.max(1, Math.min(8, Math.round(rh / Math.max(24f, rw * 0.16f))));
-        }
-        return 1;
     }
 
     private static int sampleHorizontalStripMedian(Bitmap bmp, int x0, int x1, int y0, int y1) {

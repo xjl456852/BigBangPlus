@@ -148,6 +148,10 @@ public class VisualPatchLayerView extends View {
             }
             case MotionEvent.ACTION_MOVE: {
                 if (mDraggingPatch == null) return false;
+                if (!mDraggingPatch.isAddedBlock) {
+                    // Freehand box-edits stay anchored in place; only tap re-opens editor
+                    return true;
+                }
                 float dx = x - mDownX;
                 float dy = y - mDownY;
                 if (!mMoved && Math.hypot(dx, dy) > mTouchSlop) {
@@ -187,7 +191,9 @@ public class VisualPatchLayerView extends View {
         int slop = Math.round(8f * mDensity);
         for (int i = mPatches.size() - 1; i >= 0; i--) {
             TextPatch p = mPatches.get(i);
-            if (!p.isAddedBlock) continue;
+            boolean isTappableOverlay = p.isAddedBlock
+                    || (p.id != null && p.id.startsWith("freehand_"));
+            if (!isTappableOverlay) continue;
             Rect r = p.screenRect;
             if (x >= r.left - slop && x <= r.right + slop
                     && y >= r.top - slop && y <= r.bottom + slop) {

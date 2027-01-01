@@ -4,15 +4,43 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Rect;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * Represents a seamless pixel-fusion text edit, erasure, or newly added floating text block
  * rendered cleanly over the screen / exported full-resolution screenshot.
+ * Supports per-line independent typography (e.g. Title 16sp dark + Subtitle 11sp gray in one card)
+ * and automatic graphic-icon preservation.
  */
 public class TextPatch {
 
     public static final int ALIGN_LEFT = 0;
     public static final int ALIGN_CENTER = 1;
     public static final int ALIGN_RIGHT = 2;
+
+    public static final class LineStyle {
+        public float textSizePx;
+        public int textColor;
+        public boolean isBold;
+        public float centerYFrac;
+        public float padLeftPx;
+        public float padRightPx;
+
+        public LineStyle(float textSizePx, int textColor, boolean isBold,
+                         float centerYFrac, float padLeftPx, float padRightPx) {
+            this.textSizePx = textSizePx;
+            this.textColor = textColor;
+            this.isBold = isBold;
+            this.centerYFrac = centerYFrac;
+            this.padLeftPx = padLeftPx;
+            this.padRightPx = padRightPx;
+        }
+
+        public LineStyle copy() {
+            return new LineStyle(textSizePx, textColor, isBold, centerYFrac, padLeftPx, padRightPx);
+        }
+    }
 
     public final String id;
     public final Rect screenRect;
@@ -21,17 +49,20 @@ public class TextPatch {
     public boolean isDeleted;
     public boolean isAddedBlock;
     public boolean transparentBg;
-    public boolean customBgOverride = false; // true when user manually picks a solid custom background color
+    public boolean customBgOverride = false;
+    public boolean userEditedTextColor = false;
+    public boolean userEditedBold = false;
 
     public int bgColor = Color.WHITE;
     public int bgColorEnd = Color.WHITE;
     public boolean hasGradientBg = false;
     public boolean horizontalGradient = false;
-    // Cached stroke-mask bidirectional inpainted background patch (preserves watermarks & textures!)
+    // Cached stroke-mask bidirectional inpainted background patch (preserves watermarks, textures & icons!)
     public Bitmap inpaintedBgPatch = null;
 
     public int textColor = Color.parseColor("#1F2329");
     public float textSizePx = 42f;
+    public float initialPrimaryTextSizePx = 42f;
     public boolean isBold = false;
     public int alignment = ALIGN_LEFT;
     public float letterSpacingEm = 0f;
@@ -42,6 +73,9 @@ public class TextPatch {
     public float padRightPx = 4f;
     public float padBottomPx = 2f;
     public float inkCenterYFrac = 0.5f;
+
+    // Per-line independent style profiles (for composite cards with title + subtitle in different sizes/colors!)
+    public final List<LineStyle> lineStyles = new ArrayList<>();
 
     public TextPatch(String id, Rect screenRect, String origText, String newText) {
         this.id = id;
@@ -56,13 +90,16 @@ public class TextPatch {
         p.isAddedBlock = isAddedBlock;
         p.transparentBg = transparentBg;
         p.customBgOverride = customBgOverride;
+        p.userEditedTextColor = userEditedTextColor;
+        p.userEditedBold = userEditedBold;
         p.bgColor = bgColor;
         p.bgColorEnd = bgColorEnd;
         p.hasGradientBg = hasGradientBg;
         p.horizontalGradient = horizontalGradient;
-        p.inpaintedBgPatch = inpaintedBgPatch; // shared immutable clean background patch
+        p.inpaintedBgPatch = inpaintedBgPatch;
         p.textColor = textColor;
         p.textSizePx = textSizePx;
+        p.initialPrimaryTextSizePx = initialPrimaryTextSizePx;
         p.isBold = isBold;
         p.alignment = alignment;
         p.letterSpacingEm = letterSpacingEm;
@@ -71,6 +108,9 @@ public class TextPatch {
         p.padRightPx = padRightPx;
         p.padBottomPx = padBottomPx;
         p.inkCenterYFrac = inkCenterYFrac;
+        for (LineStyle ls : lineStyles) {
+            p.lineStyles.add(ls.copy());
+        }
         return p;
     }
 }

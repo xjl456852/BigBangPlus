@@ -154,6 +154,13 @@ public class ArcTipViewController implements View.OnTouchListener {
     private final Runnable mTempUnhideFailsafe = () -> {
         mTemporarilyHidden = false;
         synchronized (ArcTipViewController.this) {
+            if (mHiddenByOverlayActivity) {
+                if (iconFloatView != null && iconFloatView.isAttachedToWindow()) {
+                    iconFloatView.setVisibility(View.INVISIBLE);
+                    iconFloatView.setAlpha(0f);
+                }
+                return;
+            }
             if (!this.isRemoved && iconFloatView != null && iconFloatView.isAttachedToWindow()) {
                 iconFloatView.setVisibility(View.VISIBLE);
                 iconFloatView.setAlpha(mIsCollecting ? 0.95f : mCurrentIconAlpha);
@@ -590,7 +597,7 @@ public class ArcTipViewController implements View.OnTouchListener {
         if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
             return;
         }
-        if (mTemporarilyHidden) {
+        if (mTemporarilyHidden || mHiddenByOverlayActivity) {
             return;
         }
         if (!Settings.canDrawOverlays(mContext) && !BigBangMonitorService.isServiceRunning()) {
@@ -601,7 +608,8 @@ public class ArcTipViewController implements View.OnTouchListener {
         }
         mainHandler.post(() -> {
             synchronized (ArcTipViewController.this) {
-                if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false) || mTemporarilyHidden) {
+                if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)
+                        || mTemporarilyHidden || mHiddenByOverlayActivity) {
                     return;
                 }
                 if (isReallyVisible()) {
@@ -658,11 +666,12 @@ public class ArcTipViewController implements View.OnTouchListener {
                     if (!mIsCollecting) {
                         applyFullBallDrawableLocked();
                     }
-                    iconFloatView.setAlpha(mIsCollecting ? 0.95f : mCurrentIconAlpha);
+                    boolean shouldHide = mTemporarilyHidden || mHiddenByOverlayActivity;
+                    iconFloatView.setAlpha(shouldHide ? 0f : (mIsCollecting ? 0.95f : mCurrentIconAlpha));
                     iconFloatView.setScaleX(1f);
                     iconFloatView.setScaleY(1f);
                     iconFloatView.setOnTouchListener(ArcTipViewController.this);
-                    iconFloatView.setVisibility(mTemporarilyHidden ? View.INVISIBLE : View.VISIBLE);
+                    iconFloatView.setVisibility(shouldHide ? View.INVISIBLE : View.VISIBLE);
                     applyIconOrStopPillUi();
                     if (addOverlayViewCompat(iconFloatView, layoutParams, true, false)) {
                         isRemoved = false;
@@ -978,6 +987,10 @@ public class ArcTipViewController implements View.OnTouchListener {
     private void updateIconLayoutSafe(WindowManager.LayoutParams lp) {
         WindowManager wm = mAttachedIconWm != null ? mAttachedIconWm : mWindowManager;
         if (wm != null && iconFloatView != null && iconFloatView.isAttachedToWindow()) {
+            if (mTemporarilyHidden || mHiddenByOverlayActivity) {
+                iconFloatView.setVisibility(View.INVISIBLE);
+                iconFloatView.setAlpha(0f);
+            }
             try {
                 wm.updateViewLayout(iconFloatView, lp);
             } catch (Throwable ignored) {
@@ -987,13 +1000,15 @@ public class ArcTipViewController implements View.OnTouchListener {
 
     private void applyIconOrStopPillUi() {
         if (floatImageView == null || floatStopPill == null || iconFloatView == null) return;
+        boolean shouldHide = mTemporarilyHidden || mHiddenByOverlayActivity;
         if (mIsCollecting) {
             floatImageView.setVisibility(View.GONE);
             floatStopPill.setVisibility(View.VISIBLE);
             String tag = TextUtils.isEmpty(mCollectingTag) ? "停" : mCollectingTag;
             String sub = TextUtils.isEmpty(mCollectingSubText) ? (mCollectingCount + "段") : mCollectingSubText;
             floatStopPill.setText("● " + tag + "\n" + sub);
-            iconFloatView.setAlpha(0.95f);
+            iconFloatView.setAlpha(shouldHide ? 0f : 0.95f);
+            if (shouldHide) iconFloatView.setVisibility(View.INVISIBLE);
             int pillPx = ViewUtil.dp2px(58);
             reuseSavedWindowMangerPosition(pillPx, pillPx);
             mIsHiddenToEdge = false;
@@ -1002,7 +1017,8 @@ public class ArcTipViewController implements View.OnTouchListener {
         } else {
             floatStopPill.setVisibility(View.GONE);
             floatImageView.setVisibility(View.VISIBLE);
-            iconFloatView.setAlpha(mCurrentIconAlpha);
+            iconFloatView.setAlpha(shouldHide ? 0f : mCurrentIconAlpha);
+            if (shouldHide) iconFloatView.setVisibility(View.INVISIBLE);
         }
     }
 
@@ -2012,11 +2028,12 @@ public class ArcTipViewController implements View.OnTouchListener {
                     if (!mIsCollecting) {
                         applyFullBallDrawableLocked();
                     }
-                    iconFloatView.setAlpha(mIsCollecting ? 0.95f : mCurrentIconAlpha);
+                    boolean shouldHide = mTemporarilyHidden || mHiddenByOverlayActivity;
+                    iconFloatView.setAlpha(shouldHide ? 0f : (mIsCollecting ? 0.95f : mCurrentIconAlpha));
                     iconFloatView.setScaleX(1f);
                     iconFloatView.setScaleY(1f);
                     iconFloatView.setOnTouchListener(ArcTipViewController.this);
-                    iconFloatView.setVisibility(mTemporarilyHidden ? View.INVISIBLE : View.VISIBLE);
+                    iconFloatView.setVisibility(shouldHide ? View.INVISIBLE : View.VISIBLE);
                     applyIconOrStopPillUi();
                     if (addOverlayViewCompat(iconFloatView, layoutParams, true, false)) {
                         isRemoved = false;
@@ -2040,6 +2057,9 @@ public class ArcTipViewController implements View.OnTouchListener {
 
     public void showHideFloatImageView() {
         if (BigBangMonitorService.isSecondaryUser()) return;
+        if (mHiddenByOverlayActivity || mTemporarilyHidden) {
+            return;
+        }
         if (!SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
             return;
         }
@@ -2150,8 +2170,9 @@ public class ArcTipViewController implements View.OnTouchListener {
             mainHandler.post(() -> {
                 synchronized (ArcTipViewController.this) {
                     if (iconFloatView != null && iconFloatView.isAttachedToWindow()) {
-                        iconFloatView.setVisibility(mTemporarilyHidden ? View.INVISIBLE : View.VISIBLE);
-                        iconFloatView.setAlpha(mIsCollecting ? 0.95f : mCurrentIconAlpha);
+                        boolean shouldHide = mTemporarilyHidden || mHiddenByOverlayActivity;
+                        iconFloatView.setVisibility(shouldHide ? View.INVISIBLE : View.VISIBLE);
+                        iconFloatView.setAlpha(shouldHide ? 0f : (mIsCollecting ? 0.95f : mCurrentIconAlpha));
                         iconFloatView.setScaleX(1f);
                         iconFloatView.setScaleY(1f);
                         onScreenOrientationChanged();
