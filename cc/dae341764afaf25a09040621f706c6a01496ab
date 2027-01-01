@@ -1,0 +1,26 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/copy/CopyActivity.java
+  h_7377e0f7ae09dc 48,156,178-179,323,632,638-639,653,1445,1552-1553,1555-1556,1633,1702-1710,1728,1730,1745,1747,1751,1754,1762-1763,1767,1770-1775,1777,1923,1944,1953,2065-2479
+app/src/main/java/com/forfan/bigbang/copy/FreehandBoxSelectView.java
+  h_7377e0f7ae09dc 1-137
+app/src/main/java/com/forfan/bigbang/copy/TextPatch.java
+  h_7377e0f7ae09dc 7-9,13-14,22-44,52-54,60,65,77-79,93-94,99,102,111-113
+app/src/main/java/com/forfan/bigbang/copy/TextPatchStyleEstimator.java
+  h_7377e0f7ae09dc 30,37-45,58-59,66-67,87,119-121,127-128,141-145,150-167,169-170,174,176-194,196,199-205,209-219,222,225-244,247-251,255,257-258,263-264,266-269,271-272,274,277-278,281,284-286,291-427,429-495,498-499,501-510,512,515-548,550-551,554,558-559,562-571,574-575,585,588-590,596,601-602,606-607,618,630,651-654,660-661,664,674,715,719,741,752-756,758-787,789,791-797,799-833,853-894,976-984
+app/src/main/java/com/forfan/bigbang/copy/VisualPatchLayerView.java
+  h_7377e0f7ae09dc 151-154,194-196
+app/src/main/java/com/forfan/bigbang/util/ArcTipViewController.java
+  h_7377e0f7ae09dc 157-163,600,611-612,669-670,674,990-993,1003,1010-1011,1020-1021,2031-2032,2036,2060-2062,2173-2175
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ccdae341764afaf25a09040621f706c6a01496ab",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
