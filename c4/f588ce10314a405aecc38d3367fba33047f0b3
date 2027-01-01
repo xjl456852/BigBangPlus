@@ -1,0 +1,30 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/component/service/BigBangMonitorService.java
+  h_7377e0f7ae09dc 3732-3770,3773
+app/src/main/java/com/forfan/bigbang/copy/CopyActivity.java
+  h_7377e0f7ae09dc 210,480,814-819,1409-1410,1445-1541,1966-1970,1975-1979,2055-2060,2064-2068,2100,2102,2109-2113,2115,2117,2129,2275-2276,2292-2354,2612,2929
+app/src/main/java/com/forfan/bigbang/copy/CopyNode.java
+  h_7377e0f7ae09dc 28,201-204
+app/src/main/java/com/forfan/bigbang/copy/CopyNodeView.java
+  h_7377e0f7ae09dc 27,42,109-112
+app/src/main/java/com/forfan/bigbang/copy/ScreenInkMap.java
+  h_7377e0f7ae09dc 418-457
+app/src/main/java/com/forfan/bigbang/copy/TextPatch.java
+  h_7377e0f7ae09dc 71-76,118-120
+app/src/main/java/com/forfan/bigbang/copy/TextPatchStyleEstimator.java
+  h_7377e0f7ae09dc 73-75,369-383,686,703,707,725,729,758-767,773-775,785-823,825-826,830-853,855,863,886,892,896-898,911,1145-1148,1154-1156,1160,1168-1192,1210-1221,1230-1232
+app/src/main/java/com/forfan/bigbang/ocr/OfflineOcrEngine.java
+  h_7377e0f7ae09dc 632-635
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c4f588ce10314a405aecc38d3367fba33047f0b3",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
