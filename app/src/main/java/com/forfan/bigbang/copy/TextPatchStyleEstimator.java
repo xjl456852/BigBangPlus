@@ -70,6 +70,9 @@ public final class TextPatchStyleEstimator {
         outPatch.padTopPx = Math.max(1f, density * 2f);
         outPatch.padBottomPx = Math.max(1f, density * 2f);
         outPatch.inkCenterYFrac = 0.5f;
+        outPatch.singleLineMode = false;
+        outPatch.origHadNewline = false;
+        outPatch.maxVisualLines = 0;
         outPatch.lineStyles.clear();
 
         if (bmp == null || bmp.isRecycled() || viewW <= 0 || viewH <= 0) {
@@ -342,6 +345,36 @@ public final class TextPatchStyleEstimator {
                     + Color.green(outPatch.bgColor) * 59
                     + Color.blue(outPatch.bgColor) * 11) / 100;
             outPatch.textColor = lum >= 135 ? Color.parseColor("#1F2329") : Color.WHITE;
+        }
+
+        // 5b. Detect native singleLine / maxLines + END ellipsis from visual band count vs full Accessibility text!
+        //     Fixes ellipsized Accessibility TextViews (e.g. iHN+/WeCom chat subtitles where getText() returns
+        //     50+ hidden chars while only 1 ellipsized line is rendered) so editing stays 1:1 single-line with "…"
+        //     at the exact original font size instead of wrapping into 2-3 shrunk clipped lines!
+        int visualLines = outPatch.lineStyles.size();
+        outPatch.origHadNewline = !TextUtils.isEmpty(origText) && origText.indexOf('\n') >= 0;
+        if (visualLines >= 1 && !TextUtils.isEmpty(origText)) {
+            float availW = Math.max(12f, boxInView.width() - outPatch.padLeftPx - outPatch.padRightPx);
+            TextPaint probeTp = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
+            probeTp.setTypeface(outPatch.isBold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            probeTp.setFakeBoldText(outPatch.isBold);
+            probeTp.setTextSize(outPatch.textSizePx);
+            String probeFlat = origText.replace('\r', ' ').replace('\n', ' ');
+            float flatWidth = probeTp.measureText(probeFlat);
+            boolean origOverflowsOneLine = outPatch.origHadNewline || (flatWidth > availW * 1.03f);
+            if (visualLines == 1) {
+                boolean compactSingleLineBox = boxInView.height() <= outPatch.textSizePx * 2.05f;
+                if (origOverflowsOneLine || compactSingleLineBox) {
+                    outPatch.singleLineMode = true;
+                    outPatch.maxVisualLines = 1;
+                }
+            } else {
+                StaticLayout probeLayout = buildStaticLayout(origText, probeTp,
+                        Math.max(12, Math.round(availW)), Layout.Alignment.ALIGN_NORMAL, 0);
+                if (probeLayout.getLineCount() > visualLines) {
+                    outPatch.maxVisualLines = visualLines;
+                }
+            }
         }
 
         // 6. Build DefuSnap-grade stroke-mask bidirectional inpainted background patch
@@ -1000,7 +1033,7 @@ public final class TextPatchStyleEstimator {
                     float padR = patch.padRightPx * scaleX;
                     int availW = Math.max(12, Math.round(w - padL - padR));
                     CharSequence richLine = buildRichSpannable(lineStr, patch.inlineSprites, tp.getTextSize());
-                    StaticLayout sl = buildStaticLayout(richLine, tp, availW, align);
+                    StaticLayout sl = buildStaticLayout(richLine, tp, availW, align, 0);
                     float targetCenterY = top + h * ls.centerYFrac;
                     float drawY = Math.max(top, Math.min(bottom - sl.getHeight(), targetCenterY - sl.getHeight() * 0.5f));
                     canvas.save();
@@ -1024,17 +1057,40 @@ public final class TextPatchStyleEstimator {
                 float baseTextSize = Math.max(8f, patch.textSizePx * scaleY);
                 tp.setTextSize(baseTextSize);
 
-                int layoutWidth = Math.max(12, Math.round(availW));
-                CharSequence richBody = buildRichSpannable(patch.newText, patch.inlineSprites, tp.getTextSize());
-                StaticLayout layout = buildStaticLayout(richBody, tp, layoutWidth, align);
+                boolean userTypedNewline = !patch.origHadNewline && patch.newText.indexOf('\n') >= 0;
+                boolean applySingleLine = !patch.isAddedBlock && patch.singleLineMode && !userTypedNewline;
+                int applyMaxLines = (!patch.isAddedBlock && !applySingleLine
+                        && patch.maxVisualLines >= 2 && !userTypedNewline)
+                        ? patch.maxVisualLines : 0;
 
-                if (!patch.isAddedBlock && layout.getHeight() > h * 1.12f) {
-                    float shrink = baseTextSize;
-                    for (int tries = 0; tries < 5 && layout.getHeight() > h * 1.08f; tries++) {
-                        shrink *= 0.93f;
-                        tp.setTextSize(Math.max(8f, shrink));
-                        richBody = buildRichSpannable(patch.newText, patch.inlineSprites, tp.getTextSize());
-                        layout = buildStaticLayout(richBody, tp, layoutWidth, align);
+                int layoutWidth = Math.max(12, Math.round(availW));
+                StaticLayout layout;
+                if (applySingleLine) {
+                    // Use TextUtils.ellipsize() (exact same character-level truncation Android TextView uses for
+                    // singleLine=true!) so unbroken long URLs (https://qq.com/s/...) fill the full line cleanly
+                    // before adding "…" instead of breaking early at a space or shrinking the font!
+                    String singleStr = patch.newText.indexOf('\n') >= 0
+                            ? patch.newText.replace("\r\n", " ").replace('\n', ' ')
+                            : patch.newText;
+                    CharSequence richSingle = buildRichSpannable(singleStr, patch.inlineSprites, tp.getTextSize());
+                    CharSequence ellipsized = TextUtils.ellipsize(
+                            richSingle, tp, Math.max(12f, availW - 2f), TextUtils.TruncateAt.END);
+                    int singleLayoutW = (align == Layout.Alignment.ALIGN_NORMAL)
+                            ? Math.max(layoutWidth, (int) Math.ceil(Layout.getDesiredWidth(ellipsized, tp)) + 4)
+                            : layoutWidth;
+                    layout = buildStaticLayout(ellipsized, tp, singleLayoutW, align, 1);
+                } else {
+                    CharSequence richBody = buildRichSpannable(patch.newText, patch.inlineSprites, tp.getTextSize());
+                    layout = buildStaticLayout(richBody, tp, layoutWidth, align, applyMaxLines);
+
+                    if (!patch.isAddedBlock && applyMaxLines == 0 && layout.getHeight() > h * 1.12f) {
+                        float shrink = baseTextSize;
+                        for (int tries = 0; tries < 5 && layout.getHeight() > h * 1.08f; tries++) {
+                            shrink *= 0.93f;
+                            tp.setTextSize(Math.max(8f, shrink));
+                            richBody = buildRichSpannable(patch.newText, patch.inlineSprites, tp.getTextSize());
+                            layout = buildStaticLayout(richBody, tp, layoutWidth, align, 0);
+                        }
                     }
                 }
 
@@ -1271,12 +1327,16 @@ public final class TextPatchStyleEstimator {
         }
     }
 
-    private static StaticLayout buildStaticLayout(CharSequence text, TextPaint tp, int width, Layout.Alignment align) {
-        return StaticLayout.Builder.obtain(text, 0, text.length(), tp, Math.max(12, width))
+    private static StaticLayout buildStaticLayout(CharSequence text, TextPaint tp, int width,
+                                                  Layout.Alignment align, int maxLines) {
+        StaticLayout.Builder b = StaticLayout.Builder.obtain(text, 0, text.length(), tp, Math.max(12, width))
                 .setAlignment(align)
                 .setLineSpacing(0f, 1.12f)
-                .setIncludePad(false)
-                .build();
+                .setIncludePad(false);
+        if (maxLines > 0) {
+            b.setMaxLines(maxLines).setEllipsize(TextUtils.TruncateAt.END);
+        }
+        return b.build();
     }
 
     private static int sampleHorizontalStripMedian(Bitmap bmp, int x0, int x1, int y0, int y1) {

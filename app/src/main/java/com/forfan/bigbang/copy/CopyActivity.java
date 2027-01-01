@@ -1701,6 +1701,7 @@ public class CopyActivity extends BaseActivity {
     private void toggleHideBoxes() {
         mBoxesHidden = !mBoxesHidden;
         if (mBoxesHidden) {
+            ToastUtil.cancelCurrent();
             if (mNodesContainer != null) mNodesContainer.setVisibility(View.INVISIBLE);
             if (mOcrBgScrim != null) mOcrBgScrim.setVisibility(View.GONE);
             if (mRootOverlay != null) mRootOverlay.setBackgroundColor(Color.TRANSPARENT);

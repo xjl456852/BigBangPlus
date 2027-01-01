@@ -68,6 +68,11 @@ public class TextPatch {
     public boolean isBold = false;
     public int alignment = ALIGN_LEFT;
     public float letterSpacingEm = 0f;
+    // Preserves Android singleLine / maxLines + END ellipsis so editing ellipsized Accessibility TextViews
+    // (whose getText() returns the full 50+ char string!) NEVER wraps onto 2 lines or shrinks the font!
+    public boolean singleLineMode = false;
+    public boolean origHadNewline = false;
+    public int maxVisualLines = 0;
 
     // Detected inner text ink bounds inside screenRect so replacement aligns to exact original baseline!
     public float padLeftPx = 4f;
@@ -107,6 +112,9 @@ public class TextPatch {
         p.isBold = isBold;
         p.alignment = alignment;
         p.letterSpacingEm = letterSpacingEm;
+        p.singleLineMode = singleLineMode;
+        p.origHadNewline = origHadNewline;
+        p.maxVisualLines = maxVisualLines;
         p.padLeftPx = padLeftPx;
         p.padTopPx = padTopPx;
         p.padRightPx = padRightPx;
