@@ -1,0 +1,22 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/copy/TextPatchStyleEstimator.java
+  h_7377e0f7ae09dc 721-771,773-777,788
+app/src/main/java/com/forfan/bigbang/ocr/OfflineEmojiRecognizer.java
+  h_7377e0f7ae09dc 238-247,405-406,412,414,418-422,424-427,446-447,449,452,458-459,466-498
+app/src/main/java/com/forfan/bigbang/ocr/OfflineOcrEngine.java
+  h_7377e0f7ae09dc 38,203-207
+app/src/main/java/io/github/hzkitty/ch_ppocr_rec/UnicodeSafeCTCLabelDecode.java
+  h_7377e0f7ae09dc 1-176
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9c342c1b5a009da598d94a0495c6fb48c02d4434",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
