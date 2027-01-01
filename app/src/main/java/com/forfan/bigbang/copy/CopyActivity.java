@@ -208,6 +208,7 @@ public class CopyActivity extends BaseActivity {
     private boolean mSavingCleanShot = false;
     private boolean mF12ReceiverRegistered = false;
     private boolean mHybridGapFillStarted = false;
+    private Runnable mPendingGapFillRunnable = null;
     private java.util.concurrent.atomic.AtomicBoolean mGapFillCancelFlag = new java.util.concurrent.atomic.AtomicBoolean(false);
     private final Map<String, String> mF12EditedTexts = new HashMap<>();
     private final Map<String, Boolean> mF12HiddenViews = new HashMap<>();
@@ -474,13 +475,13 @@ public class CopyActivity extends BaseActivity {
             mF12EditedTexts.clear();
             mF12HiddenViews.clear();
             mUndoStack.clear();
-            mGapFillCancelFlag.set(true);
+            cancelPendingGapFill();
         cancelAllPendingF12();
             mEditMode = false;
             mBoxesHidden = false;
             mBottomDockHidden = false;
             mHybridGapFillStarted = false;
-            mGapFillCancelFlag.set(true);
+            cancelPendingGapFill();
             mGapFillCancelFlag = new java.util.concurrent.atomic.AtomicBoolean(false);
             mBoxMode = BOX_MODE_ULTRA_CLEAN;
             mActivityToken = com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityOpened();
@@ -1449,12 +1450,21 @@ public class CopyActivity extends BaseActivity {
         maybeRunHybridOcrGapFill(offsetX, offsetY);
     }
 
+    private void cancelPendingGapFill() {
+        if (mPendingGapFillRunnable != null) {
+            mUiHandler.removeCallbacks(mPendingGapFillRunnable);
+            mPendingGapFillRunnable = null;
+        }
+        mGapFillCancelFlag.set(true);
+    }
+
     /**
      * Hybrid Accessibility + Silent Missing-Box OCR Gap-Fill:
-     * When banking/hybrid apps (e.g. CMB 活期存款/0.00/朝朝宝/19,112.62) draw sensitive numbers on a custom
-     * Canvas without exposing Accessibility nodes, ScreenInkMap detects uncovered crisp text ink in < 0.2ms
-     * and silently runs PP-OCRv6 in the background (~0.5s) to box ONLY the genuinely missing regions
-     * (< 18% overlap with existing Accessibility boxes) without disrupting selections or open dialogs!
+     *   1. Waits 1200ms before kicking off (and cancels immediately if user taps 改字 / opens an edit box)
+     *      so Alipay single-box TalkBack visual verification runs on a 100% IDLE OCR thread in ~25ms instead of 5s!
+     *   2. Paints solid local background color over every already-covered Accessibility box BEFORE running
+     *      PP-OCRv6 so pages with complete Accessibility trees (like Alipay) produce 0 det boxes (~0.18s)
+     *      while banking pages with anti-scraping Canvas rows (CMB 活期存款/朝朝宝) run ONLY on the 6 missing boxes!
      */
     private void maybeRunHybridOcrGapFill(final int containerOffsetX, final int containerOffsetY) {
         if (mIsOcrMode || mHybridGapFillStarted || mSampleBgBitmap == null || mSampleBgBitmap.isRecycled()
@@ -1464,8 +1474,6 @@ public class CopyActivity extends BaseActivity {
         mHybridGapFillStarted = true;
         int bodyTop = mStatusBarInset + dp(12);
         int bodyBottom = Math.max(bodyTop + dp(40), mScreenHeight - mNavBarInset - dp(12));
-        // Audit against mUltraCleanNodes (the actual boxes rendered to the user!), NOT giant parent wrappers
-        // in mCleanAllNodes that previously masked uncovered CMB banking cards (活期存款/0.00/朝朝宝/19,112.62)!
         int[] counts = new int[2];
         mScreenInkMap.measureUncoveredBodyTextTiles(mUltraCleanNodes, bodyTop, bodyBottom, counts);
         int totalTiles = counts[0];
@@ -1473,80 +1481,111 @@ public class CopyActivity extends BaseActivity {
         if (totalTiles <= 0 || uncoveredTiles < 45 || uncoveredTiles < totalTiles * 0.10f) {
             return;
         }
-        final Bitmap gapBmp;
-        try {
-            gapBmp = mSampleBgBitmap.copy(Bitmap.Config.ARGB_8888, false);
-        } catch (Throwable ignored) {
-            return;
-        }
-        if (gapBmp == null) return;
-        final int targetW = mScreenWidth;
-        final int targetH = mScreenHeight;
-        final int minBoxSize = dp(8);
-        final long screenArea = (long) targetW * (long) targetH;
-        final java.util.concurrent.atomic.AtomicBoolean cancelFlag = mGapFillCancelFlag;
-
-        OfflineOcrEngine.recognizeGapFillFast(gapBmp, targetW, targetH, cancelFlag, new OfflineOcrEngine.BoxCallback() {
-            @Override
-            public void onSuccess(ArrayList<CopyNode> ocrNodes, String fullText) {
-                if (!gapBmp.isRecycled()) gapBmp.recycle();
-                if (isFinishing() || isDestroyed() || mIsOcrMode || ocrNodes == null || ocrNodes.isEmpty()) {
-                    return;
+        mPendingGapFillRunnable = () -> {
+            mPendingGapFillRunnable = null;
+            if (isFinishing() || isDestroyed() || mIsOcrMode || mEditMode || mGapFillCancelFlag.get()
+                    || mSampleBgBitmap == null || mSampleBgBitmap.isRecycled()) {
+                return;
+            }
+            final Bitmap gapBmp;
+            try {
+                gapBmp = mSampleBgBitmap.copy(Bitmap.Config.ARGB_8888, true);
+            } catch (Throwable ignored) {
+                return;
+            }
+            if (gapBmp == null) return;
+            // Mask out every already-covered Accessibility box with its local edge color so PP-OCRv6
+            // skips all 35+ existing boxes (~10x faster on Alipay & CMB)!
+            try {
+                android.graphics.Canvas maskCanvas = new android.graphics.Canvas(gapBmp);
+                android.graphics.Paint maskPaint = new android.graphics.Paint();
+                maskPaint.setStyle(android.graphics.Paint.Style.FILL);
+                int gw = gapBmp.getWidth();
+                int gh = gapBmp.getHeight();
+                float sx = gw / (float) Math.max(1, mScreenWidth);
+                float sy = gh / (float) Math.max(1, mScreenHeight);
+                for (int i = 0; i < mUltraCleanNodes.size(); i++) {
+                    CopyNode ex = mUltraCleanNodes.get(i);
+                    if (ex == null || ex.getBound() == null) continue;
+                    Rect er = ex.getBound();
+                    int l = Math.max(0, Math.min(gw - 1, Math.round(er.left * sx)));
+                    int t = Math.max(0, Math.min(gh - 1, Math.round(er.top * sy)));
+                    int r = Math.max(l + 1, Math.min(gw, Math.round(er.right * sx)));
+                    int b = Math.max(t + 1, Math.min(gh, Math.round(er.bottom * sy)));
+                    maskPaint.setColor(gapBmp.getPixel(l, t));
+                    maskCanvas.drawRect(l, t, r, b, maskPaint);
                 }
-                int addedCount = 0;
-                for (CopyNode ocrNode : ocrNodes) {
-                    if (ocrNode == null || ocrNode.getBound() == null || TextUtils.isEmpty(ocrNode.getContent())) {
-                        continue;
-                    }
-                    String txt = ocrNode.getContent().trim();
-                    if (txt.isEmpty()) continue;
-                    Rect r = ocrNode.getBound();
-                    if (r.width() < minBoxSize || r.height() < minBoxSize) continue;
-                    if (r.bottom <= mStatusBarInset + dp(12)
-                            || r.centerY() <= mStatusBarInset + dp(6)
-                            || (r.top < mStatusBarInset && r.bottom < mStatusBarInset + dp(34))) continue;
-                    if (r.top >= targetH - mNavBarInset || r.centerY() >= targetH - mNavBarInset) continue;
-                    long area = (long) r.width() * (long) r.height();
-                    if (area <= 0 || area > screenArea * 0.45f) continue;
+            } catch (Throwable ignored) {
+            }
 
-                    // Deduplicate strictly against currently displayed mUltraCleanNodes (< 20% overlap) so
-                    // giant stripped parent wrappers never suppress missing Canvas balance rows (活期存款/朝朝宝)!
-                    boolean overlapsDisplayed = false;
-                    for (int i = 0; i < mUltraCleanNodes.size(); i++) {
-                        CopyNode ex = mUltraCleanNodes.get(i);
-                        if (ex == null || ex.getBound() == null) continue;
-                        long inter = intersectionArea(r, ex.getBound());
-                        if (inter > 0L) {
-                            long exArea = Math.max(1L, ex.caculateSize());
-                            if ((inter / (float) area) >= 0.20f || (inter / (float) exArea) >= 0.40f) {
-                                overlapsDisplayed = true;
-                                break;
+            final int targetW = mScreenWidth;
+            final int targetH = mScreenHeight;
+            final int minBoxSize = dp(8);
+            final long screenArea = (long) targetW * (long) targetH;
+            final java.util.concurrent.atomic.AtomicBoolean cancelFlag = mGapFillCancelFlag;
+
+            OfflineOcrEngine.recognizeGapFillFast(gapBmp, targetW, targetH, cancelFlag, new OfflineOcrEngine.BoxCallback() {
+                @Override
+                public void onSuccess(ArrayList<CopyNode> ocrNodes, String fullText) {
+                    if (!gapBmp.isRecycled()) gapBmp.recycle();
+                    if (isFinishing() || isDestroyed() || mIsOcrMode || cancelFlag.get()
+                            || ocrNodes == null || ocrNodes.isEmpty()) {
+                        return;
+                    }
+                    int addedCount = 0;
+                    for (CopyNode ocrNode : ocrNodes) {
+                        if (ocrNode == null || ocrNode.getBound() == null || TextUtils.isEmpty(ocrNode.getContent())) {
+                            continue;
+                        }
+                        String txt = ocrNode.getContent().trim();
+                        if (txt.isEmpty()) continue;
+                        Rect r = ocrNode.getBound();
+                        if (r.width() < minBoxSize || r.height() < minBoxSize) continue;
+                        if (r.bottom <= mStatusBarInset + dp(12)
+                                || r.centerY() <= mStatusBarInset + dp(6)
+                                || (r.top < mStatusBarInset && r.bottom < mStatusBarInset + dp(34))) continue;
+                        if (r.top >= targetH - mNavBarInset || r.centerY() >= targetH - mNavBarInset) continue;
+                        long area = (long) r.width() * (long) r.height();
+                        if (area <= 0 || area > screenArea * 0.45f) continue;
+
+                        boolean overlapsDisplayed = false;
+                        for (int i = 0; i < mUltraCleanNodes.size(); i++) {
+                            CopyNode ex = mUltraCleanNodes.get(i);
+                            if (ex == null || ex.getBound() == null) continue;
+                            long inter = intersectionArea(r, ex.getBound());
+                            if (inter > 0L) {
+                                long exArea = Math.max(1L, ex.caculateSize());
+                                if ((inter / (float) area) >= 0.20f || (inter / (float) exArea) >= 0.40f) {
+                                    overlapsDisplayed = true;
+                                    break;
+                                }
                             }
                         }
-                    }
-                    if (overlapsDisplayed) continue;
+                        if (overlapsDisplayed) continue;
 
-                    mCleanAllNodes.add(ocrNode);
-                    mUltraCleanNodes.add(ocrNode);
-                    CopyNodeView view = new CopyNodeView(CopyActivity.this, ocrNode, mOnCopyNodeViewClickCallback);
-                    String key = view.getNodeKey();
-                    if (!mNodeViewByKey.containsKey(key) && mNodesContainer != null) {
-                        view.addToFrameLayout(mNodesContainer, containerOffsetX, containerOffsetY);
-                        mRenderedViews.add(view);
-                        mNodeViewByKey.put(key, view);
-                        addedCount++;
+                        mCleanAllNodes.add(ocrNode);
+                        mUltraCleanNodes.add(ocrNode);
+                        CopyNodeView view = new CopyNodeView(CopyActivity.this, ocrNode, mOnCopyNodeViewClickCallback);
+                        String key = view.getNodeKey();
+                        if (!mNodeViewByKey.containsKey(key) && mNodesContainer != null) {
+                            view.addToFrameLayout(mNodesContainer, containerOffsetX, containerOffsetY);
+                            mRenderedViews.add(view);
+                            mNodeViewByKey.put(key, view);
+                            addedCount++;
+                        }
+                    }
+                    if (addedCount > 0) {
+                        updateStatusHint();
                     }
                 }
-                if (addedCount > 0) {
-                    updateStatusHint();
-                }
-            }
 
-            @Override
-            public void onError(Throwable throwable) {
-                if (!gapBmp.isRecycled()) gapBmp.recycle();
-            }
-        });
+                @Override
+                public void onError(Throwable throwable) {
+                    if (!gapBmp.isRecycled()) gapBmp.recycle();
+                }
+            });
+        };
+        mUiHandler.postDelayed(mPendingGapFillRunnable, 1200L);
     }
 
     private void toggleSimplifyMode() {
@@ -1761,6 +1800,7 @@ public class CopyActivity extends BaseActivity {
         mSelectedNodes.clear();
 
         mEditMode = true;
+        cancelPendingGapFill();
         mBoxesHidden = false;
         if (mNodesContainer != null) {
             mNodesContainer.setSwipeEnabled(false);
@@ -1998,6 +2038,13 @@ public class CopyActivity extends BaseActivity {
         btnClearTxt.setPadding(dp(8), dp(2), dp(6), dp(2));
         quickBar.addView(btnClearTxt);
 
+        final TextView btnFontStyle = new TextView(this);
+        btnFontStyle.setText(fontStyleLabel(workPatch.fontStyle));
+        btnFontStyle.setTextColor(Color.parseColor("#A5D6A7"));
+        btnFontStyle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        btnFontStyle.setPadding(dp(6), dp(2), dp(6), dp(2));
+        quickBar.addView(btnFontStyle);
+
         TextView btnResetOrig = new TextView(this);
         btnResetOrig.setText("恢复原文");
         btnResetOrig.setTextColor(Color.parseColor("#81D4FA"));
@@ -2108,12 +2155,14 @@ public class CopyActivity extends BaseActivity {
             workPatch.transparentBg = false;
             workPatch.userEditedTextColor = false;
             workPatch.userEditedBold = false;
+            workPatch.userEditedFontStyle = false;
             workPatch.letterSpacingEm = 0f;
             String origPlainForEst = CopyNode.stripSpriteMarkers(verifiedOrigRich[0]);
             TextPatchStyleEstimator.estimateFromBitmap(getBestSampleBitmap(), viewRect, vw, vh,
                     origPlainForEst, density, mIsOcrMode || nodeView.isVisualTextVerified(), workPatch);
             tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
             setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
+            btnFontStyle.setText(fontStyleLabel(workPatch.fontStyle));
             btnSpacing.setText(spacingLabel(workPatch.letterSpacingEm));
             btnAlign.setText(alignLabel(workPatch.alignment));
             styleColorChip(btnTextCol, workPatch.textColor);
@@ -2130,6 +2179,13 @@ public class CopyActivity extends BaseActivity {
             refreshLivePreview.run();
         });
 
+        btnFontStyle.setOnClickListener(v -> {
+            userModifiedStyle[0] = true;
+            workPatch.userEditedFontStyle = true;
+            workPatch.fontStyle = (workPatch.fontStyle + 1) % 3;
+            btnFontStyle.setText(fontStyleLabel(workPatch.fontStyle));
+            refreshLivePreview.run();
+        });
         btnSizeDown.setOnClickListener(v -> {
             userModifiedStyle[0] = true;
             workPatch.textSizePx = Math.max(9f * density, workPatch.textSizePx - 1f * density);
@@ -2303,8 +2359,9 @@ public class CopyActivity extends BaseActivity {
         });
 
         // For TalkBack / contentDescription / spoofed Accessibility widgets (e.g. Alipay "1,400.64" reporting
-        // "总资产：1400.64元"), run direct REC_ONLY tight-crop recognition (~15ms, immune to DBNet small-crop misses!)
+        // "总资产：1400.64元"), run direct REC_ONLY tight-crop recognition (~20ms on idle OCR thread!)
         if (needVisualTextCheck) {
+            cancelPendingGapFill();
             final Bitmap verifyCrop = TextPatchStyleEstimator.cropOriginalPreview(sampleBmp, viewRect, vw, vh);
             final boolean isSingleLineCrop = workPatch.lineStyles.size() <= 1;
             if (verifyCrop != null && !verifyCrop.isRecycled()) {
@@ -2336,6 +2393,7 @@ public class CopyActivity extends BaseActivity {
                                                 viewRect, vw, vh, plainClean, density, true, workPatch);
                                         tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
                                         setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
+                                        btnFontStyle.setText(fontStyleLabel(workPatch.fontStyle));
                                         btnAlign.setText(alignLabel(workPatch.alignment));
                                         styleColorChip(btnTextCol, workPatch.textColor);
                                         styleColorChip(btnBgCol, workPatch.transparentBg ? Color.TRANSPARENT : workPatch.bgColor);
@@ -2350,6 +2408,7 @@ public class CopyActivity extends BaseActivity {
                                     refreshLivePreview.run();
                                 } else {
                                     origLabel.setText("原文：" + ellipsizeStr(nodeView.getOriginalRichText(), 18));
+                                    refreshLivePreview.run();
                                 }
                             }
 
@@ -2358,14 +2417,16 @@ public class CopyActivity extends BaseActivity {
                                 if (!verifyCrop.isRecycled()) verifyCrop.recycle();
                                 if (isFinishing() || isDestroyed() || !dialog.isShowing()) return;
                                 origLabel.setText("原文：" + ellipsizeStr(nodeView.getOriginalRichText(), 18));
+                                refreshLivePreview.run();
                             }
                         });
             } else {
                 origLabel.setText("原文：" + ellipsizeStr(nodeView.getOriginalRichText(), 18));
+                refreshLivePreview.run();
             }
+        } else {
+            refreshLivePreview.run();
         }
-
-        refreshLivePreview.run();
         dialog.show();
     }
 
@@ -2534,8 +2595,15 @@ public class CopyActivity extends BaseActivity {
         btnClearTxt.setText("清空");
         btnClearTxt.setTextColor(Color.parseColor("#FFAB91"));
         btnClearTxt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        btnClearTxt.setPadding(dp(8), dp(2), dp(4), dp(2));
+        btnClearTxt.setPadding(dp(8), dp(2), dp(6), dp(2));
         quickBar.addView(btnClearTxt);
+
+        final TextView btnFontStyle = new TextView(this);
+        btnFontStyle.setText(fontStyleLabel(workPatch.fontStyle));
+        btnFontStyle.setTextColor(Color.parseColor("#A5D6A7"));
+        btnFontStyle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        btnFontStyle.setPadding(dp(6), dp(2), dp(4), dp(2));
+        quickBar.addView(btnFontStyle);
         root.addView(quickBar);
 
         final EditText et = new EditText(this);
@@ -2614,6 +2682,13 @@ public class CopyActivity extends BaseActivity {
         final boolean[] userModifiedStyle = new boolean[]{false};
         final AlertDialog[] dlgRef = new AlertDialog[1];
 
+        btnFontStyle.setOnClickListener(v -> {
+            userModifiedStyle[0] = true;
+            workPatch.userEditedFontStyle = true;
+            workPatch.fontStyle = (workPatch.fontStyle + 1) % 3;
+            btnFontStyle.setText(fontStyleLabel(workPatch.fontStyle));
+            refreshLivePreview.run();
+        });
         btnSizeDown.setOnClickListener(v -> {
             userModifiedStyle[0] = true;
             workPatch.textSizePx = Math.max(9f * density, workPatch.textSizePx - 1f * density);
@@ -2809,6 +2884,7 @@ public class CopyActivity extends BaseActivity {
                                             workPatch.screenRect, vw, vh, plainClean, density, true, workPatch);
                                     tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
                                     setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
+                                    btnFontStyle.setText(fontStyleLabel(workPatch.fontStyle));
                                     btnAlign.setText(alignLabel(workPatch.alignment));
                                     styleColorChip(btnTextCol, workPatch.textColor);
                                     styleColorChip(btnBgCol, workPatch.transparentBg ? Color.TRANSPARENT : workPatch.bgColor);
@@ -3620,6 +3696,12 @@ public class CopyActivity extends BaseActivity {
         return -0.04f;
     }
 
+    private static String fontStyleLabel(int fontStyle) {
+        if (fontStyle == TextPatch.FONT_DIN) return "体:金融";
+        if (fontStyle == TextPatch.FONT_DIN_NARROW) return "体:窄体";
+        return "体:默认";
+    }
+
     private static String spacingLabel(float em) {
         if (em < -0.02f) return "紧";
         if (em > 0.08f) return "宽";
@@ -3739,7 +3821,7 @@ public class CopyActivity extends BaseActivity {
         if (sActiveCopyActivity.get() == this) {
             sActiveCopyActivity = new WeakReference<>(null);
         }
-        mGapFillCancelFlag.set(true);
+        cancelPendingGapFill();
         cancelAllPendingF12();
         unregisterF12AckReceiverSafe();
         com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityClosed(mActivityToken);

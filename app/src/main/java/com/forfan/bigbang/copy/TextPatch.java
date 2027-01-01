@@ -21,6 +21,10 @@ public class TextPatch {
     public static final int ALIGN_CENTER = 1;
     public static final int ALIGN_RIGHT = 2;
 
+    public static final int FONT_SYSTEM = 0;      // 系统默认 (OPPO Sans / Noto Sans)
+    public static final int FONT_DIN = 1;         // 金融DIN (Barlow — CMB/Alipay/WeChat/Brokerage numbers)
+    public static final int FONT_DIN_NARROW = 2;  // 窄体DIN (Barlow Semi Condensed)
+
     public static final class LineStyle {
         public float textSizePx;
         public int textColor;
@@ -69,6 +73,8 @@ public class TextPatch {
     public float initialPrimaryTextSizePx = 42f;
     public boolean isBold = false;
     public int fontWeight = 400; // Native variable weight (400..700), eliminates Typeface.BOLD + fakeBold double-bloat!
+    public int fontStyle = FONT_SYSTEM;
+    public boolean userEditedFontStyle = false;
     public int alignment = ALIGN_LEFT;
     public float letterSpacingEm = 0f;
     // Matches condensed numeric/display fonts (e.g. DIN-Medium on CMB) & mixed-size currency (19,112.62 / ¥3174.01)
@@ -121,6 +127,8 @@ public class TextPatch {
         p.initialPrimaryTextSizePx = initialPrimaryTextSizePx;
         p.isBold = isBold;
         p.fontWeight = fontWeight;
+        p.fontStyle = fontStyle;
+        p.userEditedFontStyle = userEditedFontStyle;
         p.alignment = alignment;
         p.letterSpacingEm = letterSpacingEm;
         p.baseTextScaleX = baseTextScaleX;

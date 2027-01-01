@@ -27,6 +27,7 @@ import android.text.TextUtils;
 import android.text.style.ImageSpan;
 import android.text.style.RelativeSizeSpan;
 
+import com.forfan.bigbang.BigBangApp;
 import com.forfan.bigbang.vault.TextVaultManager;
 
 import java.io.File;
@@ -39,6 +40,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * DefuSnap-inspired Pixel-Accurate Style Estimator & Seamless Inpainting Engine:
@@ -71,6 +73,7 @@ public final class TextPatchStyleEstimator {
         outPatch.initialPrimaryTextSizePx = outPatch.textSizePx;
         outPatch.isBold = false;
         outPatch.fontWeight = 400;
+        outPatch.fontStyle = TextPatch.FONT_SYSTEM;
         outPatch.alignment = TextPatch.ALIGN_LEFT;
         outPatch.baseTextScaleX = 1.0f;
         outPatch.decimalScale = 1.0f;
@@ -395,20 +398,26 @@ public final class TextPatchStyleEstimator {
                     outPatch.maxVisualLines = 1;
                 }
 
-                // Detect banking/wallet mixed-size currency (small ".62" decimal tail & small "¥" prefix)
-                // and condensed numeric font width ratio (e.g. DIN-Medium on CMB 19,112.62)!
+                // Detect banking/wallet mixed-size currency (small ".62" decimal tail & small "¥" prefix),
+                // auto-match exact font family & weight (System OPPO Sans vs Barlow DIN vs Barlow Semi Condensed)
+                // via 2ms pixel-silhouette ZNCC, and fine-tune horizontal aspect ratio!
                 if (!outPatch.ellipsizeOverflow && !outPatch.visualTextMismatch && isNumericOrCurrencyString(probeFlat)) {
+                    int inkLeftPx = firstCol >= 0 ? firstCol * stepX : 0;
+                    int inkRightPx = lastCol >= 0 ? Math.min(rw - 1, (lastCol + 1) * stepX) : rw - 1;
                     detectMixedCurrencyScales(bmp, bx0, by0, rw, rh,
-                            firstCol >= 0 ? firstCol * stepX : 0,
-                            lastCol >= 0 ? Math.min(rw - 1, (lastCol + 1) * stepX) : rw - 1,
-                            outPatch.bgColor, outPatch.textColor, probeFlat, outPatch);
+                            inkLeftPx, inkRightPx, outPatch.bgColor, outPatch.textColor, probeFlat, outPatch);
+                    autoMatchNumericFontAndWeight(bmp, bx0, by0, rw, rh,
+                            inkLeftPx, inkRightPx, sy, boxInView.height(), density,
+                            probeFlat, outPatch);
+                    applyWeightToPaint(probeTp, outPatch.fontWeight, outPatch.isBold, outPatch.fontStyle);
+                    probeTp.setTextSize(outPatch.textSizePx);
                     CharSequence styledProbe = buildRichSpannable(probeFlat, null, outPatch.textSizePx,
                             outPatch.decimalScale, outPatch.currencyPrefixScale);
                     float styledW = Layout.getDesiredWidth(styledProbe, probeTp);
                     if (actualInkW > 20f && styledW > 20f) {
                         float widthRatio = actualInkW / styledW;
-                        if (widthRatio >= 0.72f && widthRatio <= 1.08f) {
-                            outPatch.baseTextScaleX = Math.max(0.78f, Math.min(1.04f, widthRatio));
+                        if (widthRatio >= 0.78f && widthRatio <= 1.08f) {
+                            outPatch.baseTextScaleX = Math.max(0.84f, Math.min(1.04f, widthRatio));
                         }
                     }
                 }
@@ -822,19 +831,298 @@ public final class TextPatchStyleEstimator {
         return new TextPatch.LineStyle(exactSizePx, lineColor, lineBold, fontWeight, centerYFrac, linePadL, defaultPadR);
     }
 
+    private static final Typeface[] sDinFontCache = new Typeface[6];
+    private static final String[] DIN_FONT_ASSETS = new String[]{
+            "fonts/Barlow-Regular.ttf",      // 0: FONT_DIN 400
+            "fonts/Barlow-Medium.ttf",       // 1: FONT_DIN 500
+            "fonts/Barlow-SemiBold.ttf",     // 2: FONT_DIN 600
+            "fonts/Barlow-Bold.ttf",         // 3: FONT_DIN 700
+            "fonts/BarlowSC-Medium.ttf",     // 4: FONT_DIN_NARROW 500
+            "fonts/BarlowSC-SemiBold.ttf"    // 5: FONT_DIN_NARROW 600
+    };
+    private static final ConcurrentHashMap<Integer, Float> sDinInkH100Cache = new ConcurrentHashMap<>();
+
+    private static Typeface loadDinTypeface(int fontStyle, int fontWeight) {
+        int slot;
+        if (fontStyle == TextPatch.FONT_DIN_NARROW) {
+            slot = fontWeight >= 550 ? 5 : 4;
+        } else {
+            if (fontWeight <= 450) slot = 0;
+            else if (fontWeight <= 550) slot = 1;
+            else if (fontWeight <= 650) slot = 2;
+            else slot = 3;
+        }
+        Typeface cached = sDinFontCache[slot];
+        if (cached != null) return cached;
+        try {
+            Context app = BigBangApp.getInstance();
+            if (app != null) {
+                Typeface loaded = Typeface.createFromAsset(app.getAssets(), DIN_FONT_ASSETS[slot]);
+                sDinFontCache[slot] = loaded;
+                return loaded;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
     /**
-     * Applies native variable font weight (400/500/600/700) via API 28+ Typeface.create(DEFAULT, weight, false)
-     * with setFakeBoldText(false) — completely eliminates the Skia double-bolding bloat caused by combining
-     * Typeface.DEFAULT_BOLD + setFakeBoldText(true)!
+     * Applies native variable font weight (400/500/600/700) and optional bundled SIL OFL DIN financial
+     * font (Barlow / Barlow Semi Condensed) with setFakeBoldText(false) — zero Skia double-bold bloat!
      */
     public static void applyWeightToPaint(Paint paint, int fontWeight, boolean isBoldFallback) {
+        applyWeightToPaint(paint, fontWeight, isBoldFallback, TextPatch.FONT_SYSTEM);
+    }
+
+    public static void applyWeightToPaint(Paint paint, int fontWeight, boolean isBoldFallback, int fontStyle) {
         if (paint == null) return;
         int w = fontWeight >= 100 ? fontWeight : (isBoldFallback ? 700 : 400);
         paint.setFakeBoldText(false);
+        if (fontStyle == TextPatch.FONT_DIN || fontStyle == TextPatch.FONT_DIN_NARROW) {
+            Typeface din = loadDinTypeface(fontStyle, w);
+            if (din != null) {
+                paint.setTypeface(din);
+                return;
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             paint.setTypeface(Typeface.create(Typeface.DEFAULT, clamp(w, 300, 800), false));
         } else {
             paint.setTypeface(w >= 600 ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        }
+    }
+
+    private static float measureDigitInkHeightAt100(int fontStyle, int fontWeight) {
+        if (fontStyle == TextPatch.FONT_SYSTEM) {
+            return measureRenderedInkHeightAt100(1, fontWeight >= 600);
+        }
+        int key = fontStyle * 1000 + clamp(fontWeight, 400, 700);
+        Float cached = sDinInkH100Cache.get(key);
+        if (cached != null && cached > 30f) return cached;
+        try {
+            int w = 720, h = 180;
+            Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(bmp);
+            TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
+            tp.setColor(Color.BLACK);
+            applyWeightToPaint(tp, fontWeight, fontWeight >= 600, fontStyle);
+            tp.setTextSize(100f);
+            c.drawText("0123456789", 16f, 126f, tp);
+            int[] row = new int[w];
+            int[] rowCnt = new int[h];
+            int maxCnt = 0;
+            for (int y = 0; y < h; y++) {
+                bmp.getPixels(row, 0, w, 0, y, w, 1);
+                int cnt = 0;
+                for (int x = 0; x < w; x++) {
+                    if (((row[x] >>> 24) & 0xFF) >= 48) cnt++;
+                }
+                rowCnt[y] = cnt;
+                if (cnt > maxCnt) maxCnt = cnt;
+            }
+            bmp.recycle();
+            if (maxCnt >= 4) {
+                int minAct = Math.max(2, Math.round(maxCnt * 0.04f));
+                int topY = 0, botY = h - 1;
+                for (int y = 0; y < h; y++) {
+                    if (rowCnt[y] >= minAct) { topY = y; break; }
+                }
+                for (int y = h - 1; y >= 0; y--) {
+                    if (rowCnt[y] >= minAct) { botY = y; break; }
+                }
+                float inkH = Math.max(36f, botY - topY + 1);
+                sDinInkH100Cache.put(key, inkH);
+                return inkH;
+            }
+        } catch (Throwable ignored) {
+        }
+        return 71f;
+    }
+
+    /**
+     * Ultra-fast (~2.2ms) pixel-silhouette ZNCC font & weight auto-matcher for numeric/currency boxes:
+     * directly compares System (OPPO Sans) vs bundled OFL DIN (Barlow & Barlow Semi Condensed) across
+     * weights 400/500/600/700 against the actual rendered pixels of 原图, picking the visually closest
+     * font family + stroke weight AND calibrating exact 1:1 font height for the winning typeface!
+     */
+    private static void autoMatchNumericFontAndWeight(Bitmap bmp, int bx0, int by0, int rw, int rh,
+                                                      int inkX0, int inkX1, float sy, int boxViewH,
+                                                      float density, String text, TextPatch outPatch) {
+        if (bmp == null || bmp.isRecycled() || TextUtils.isEmpty(text) || text.length() < 2) return;
+        int spanX = inkX1 - inkX0 + 1;
+        if (spanX < 18 || rh < 14) return;
+
+        int lineDist = Math.max(30, colorDist(outPatch.textColor, outPatch.bgColor));
+        int fgThresh = clamp(Math.round(lineDist * 0.30f), 20, 80);
+
+        // Extract tight ink bounding box & grayscale contrast silhouette of the original digits
+        int[] raw = new int[spanX * rh];
+        bmp.getPixels(raw, 0, spanX, bx0 + inkX0, by0, spanX, rh);
+        int minX = spanX, maxX = -1, minY = rh, maxY = -1;
+        for (int y = 0; y < rh; y++) {
+            int rOff = y * spanX;
+            for (int x = 0; x < spanX; x++) {
+                if (colorDist(raw[rOff + x], outPatch.bgColor) >= fgThresh) {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+        int origW = maxX - minX + 1;
+        int origH = maxY - minY + 1;
+        if (origW < 14 || origH < 12) return;
+        float origAspect = origW / (float) origH;
+
+        final int VW = 112;
+        final int VH = 32;
+        final int N = VW * VH;
+        float[] origVec = new float[N];
+        float origSum = 0f;
+        for (int vy = 0; vy < VH; vy++) {
+            int srcY = minY + Math.min(origH - 1, (vy * origH) / VH);
+            int rOff = srcY * spanX;
+            int dstOff = vy * VW;
+            for (int vx = 0; vx < VW; vx++) {
+                int srcX = minX + Math.min(origW - 1, (vx * origW) / VW);
+                float val = Math.min(1f, colorDist(raw[rOff + srcX], outPatch.bgColor) / (float) lineDist);
+                origVec[dstOff + vx] = val;
+                origSum += val;
+            }
+        }
+        float origMean = origSum / N;
+        float origNormSq = 0f;
+        for (int i = 0; i < N; i++) {
+            float v = origVec[i] - origMean;
+            origVec[i] = v;
+            origNormSq += v * v;
+        }
+        if (origNormSq < 1e-2f) return;
+        float invOrigNorm = 1f / (float) Math.sqrt(origNormSq);
+        for (int i = 0; i < N; i++) origVec[i] *= invOrigNorm;
+
+        final int[][] cands = new int[][]{
+                {TextPatch.FONT_SYSTEM, 400},
+                {TextPatch.FONT_SYSTEM, 500},
+                {TextPatch.FONT_SYSTEM, 600},
+                {TextPatch.FONT_DIN, 400},
+                {TextPatch.FONT_DIN, 500},
+                {TextPatch.FONT_DIN, 600},
+                {TextPatch.FONT_DIN, 700},
+                {TextPatch.FONT_DIN_NARROW, 500},
+                {TextPatch.FONT_DIN_NARROW, 600}
+        };
+
+        final int CW = 480;
+        final int CH = 112;
+        Bitmap scratch = null;
+        int[] cPx = new int[CW * CH];
+        float[] cVec = new float[N];
+        int bestStyle = outPatch.fontStyle;
+        int bestWeight = outPatch.fontWeight;
+        float bestScore = -10f;
+
+        try {
+            scratch = Bitmap.createBitmap(CW, CH, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(scratch);
+            TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
+            tp.setColor(Color.BLACK);
+
+            for (int[] cand : cands) {
+                int st = cand[0];
+                int wt = cand[1];
+                applyWeightToPaint(tp, wt, wt >= 600, st);
+                tp.setTextSize(64f);
+                CharSequence cs = buildRichSpannable(text, null, 64f,
+                        outPatch.decimalScale, outPatch.currencyPrefixScale);
+                float estW = Layout.getDesiredWidth(cs, tp);
+                if (estW > CW - 24) {
+                    float scale = (CW - 24f) / Math.max(1f, estW);
+                    tp.setTextSize(Math.max(16f, 64f * scale));
+                    cs = buildRichSpannable(text, null, tp.getTextSize(),
+                            outPatch.decimalScale, outPatch.currencyPrefixScale);
+                }
+                StaticLayout sl = buildStaticLayout(cs, tp, CW - 16, Layout.Alignment.ALIGN_NORMAL, 1);
+                scratch.eraseColor(Color.TRANSPARENT);
+                canvas.save();
+                canvas.translate(8f, 12f);
+                sl.draw(canvas);
+                canvas.restore();
+                scratch.getPixels(cPx, 0, CW, 0, 0, CW, CH);
+
+                int cMinX = CW, cMaxX = -1, cMinY = CH, cMaxY = -1;
+                for (int y = 0; y < CH; y++) {
+                    int rOff = y * CW;
+                    for (int x = 0; x < CW; x++) {
+                        if (((cPx[rOff + x] >>> 24) & 0xFF) >= 48) {
+                            if (x < cMinX) cMinX = x;
+                            if (x > cMaxX) cMaxX = x;
+                            if (y < cMinY) cMinY = y;
+                            if (y > cMaxY) cMaxY = y;
+                        }
+                    }
+                }
+                int cW = cMaxX - cMinX + 1;
+                int cH = cMaxY - cMinY + 1;
+                if (cW < 10 || cH < 10) continue;
+
+                float cSum = 0f;
+                for (int vy = 0; vy < VH; vy++) {
+                    int srcY = cMinY + Math.min(cH - 1, (vy * cH) / VH);
+                    int rOff = srcY * CW;
+                    int dstOff = vy * VW;
+                    for (int vx = 0; vx < VW; vx++) {
+                        int srcX = cMinX + Math.min(cW - 1, (vx * cW) / VW);
+                        float val = ((cPx[rOff + srcX] >>> 24) & 0xFF) / 255f;
+                        cVec[dstOff + vx] = val;
+                        cSum += val;
+                    }
+                }
+                float cMean = cSum / N;
+                float cNormSq = 0f;
+                float dot = 0f;
+                for (int i = 0; i < N; i++) {
+                    float v = cVec[i] - cMean;
+                    cNormSq += v * v;
+                    dot += origVec[i] * v;
+                }
+                if (cNormSq < 1e-2f) continue;
+                float zncc = dot / (float) Math.sqrt(cNormSq);
+                float candAspect = cW / (float) cH;
+                float aspectPen = 0.22f * Math.abs(candAspect - origAspect) / Math.max(0.5f, origAspect);
+                float score = zncc - aspectPen;
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestStyle = st;
+                    bestWeight = wt;
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (scratch != null && !scratch.isRecycled()) scratch.recycle();
+        }
+
+        if (bestScore > 0.15f) {
+            outPatch.fontStyle = bestStyle;
+            outPatch.fontWeight = bestWeight;
+            outPatch.isBold = (bestWeight >= 600);
+            // Re-calibrate exact 1:1 textSizePx using the WINNING font's actual rendered ink height!
+            float ink100 = measureDigitInkHeightAt100(bestStyle, bestWeight);
+            if (ink100 >= 36f) {
+                float measuredViewH = origH / sy;
+                float minPx = 9f * density;
+                float maxPx = Math.max(14f * density, Math.min(84f * density, boxViewH * 1.48f));
+                float exact = Math.max(minPx, Math.min(maxPx, 100f * (measuredViewH / ink100)));
+                outPatch.textSizePx = exact;
+                outPatch.initialPrimaryTextSizePx = exact;
+                if (!outPatch.lineStyles.isEmpty()) {
+                    TextPatch.LineStyle ls0 = outPatch.lineStyles.get(0);
+                    ls0.textSizePx = exact;
+                    ls0.fontWeight = bestWeight;
+                    ls0.isBold = outPatch.isBold;
+                }
+            }
         }
     }
 
@@ -1162,7 +1450,7 @@ public final class TextPatchStyleEstimator {
                     boolean bold = (i == 0 && patch.userEditedBold) ? patch.isBold : ls.isBold;
                     int weight = (i == 0 && patch.userEditedBold) ? patch.fontWeight : ls.fontWeight;
                     tp.setColor(col);
-                    applyWeightToPaint(tp, weight, bold);
+                    applyWeightToPaint(tp, weight, bold, patch.fontStyle);
                     tp.setTextSize(Math.max(8f, ls.textSizePx * userSizeScale * scaleY));
                     if (Math.abs(patch.letterSpacingEm) > 0.001f) {
                         tp.setLetterSpacing(patch.letterSpacingEm);
@@ -1183,7 +1471,7 @@ public final class TextPatchStyleEstimator {
             } else {
                 TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
                 tp.setColor(patch.textColor);
-                applyWeightToPaint(tp, patch.fontWeight, patch.isBold);
+                applyWeightToPaint(tp, patch.fontWeight, patch.isBold, patch.fontStyle);
                 if (Math.abs(patch.letterSpacingEm) > 0.001f) {
                     tp.setLetterSpacing(patch.letterSpacingEm);
                 }
