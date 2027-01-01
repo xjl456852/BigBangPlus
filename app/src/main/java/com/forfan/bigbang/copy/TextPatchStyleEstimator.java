@@ -718,7 +718,63 @@ public final class TextPatchStyleEstimator {
         return new TextPatch.LineStyle(exactSizePx, lineColor, lineBold, centerYFrac, linePadL, defaultPadR);
     }
 
+    // Cached exact Canvas-rendered ink pixel height at textSize=100f for THIS device's actual system font
+    // (eliminates OEM font Paint.getTextBounds() 15-20% em-box inflation on OPPO Sans / MiSans / NotoSansCJK!)
+    private static final float[] sCachedInkHAt100 = new float[]{-1f, -1f, -1f, -1f};
+
+    private static float measureRenderedInkHeightAt100(boolean isCjk, boolean isBold) {
+        int slot = (isCjk ? 2 : 0) + (isBold ? 1 : 0);
+        if (sCachedInkHAt100[slot] > 20f) {
+            return sCachedInkHAt100[slot];
+        }
+        try {
+            String sample = isCjk ? "元旦平安数智" : "Hg0A27";
+            int w = 720, h = 160;
+            Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(bmp);
+            TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
+            tp.setColor(Color.BLACK);
+            tp.setTypeface(isBold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            tp.setFakeBoldText(isBold);
+            tp.setTextSize(100f);
+            c.drawText(sample, 16f, 118f, tp);
+            int[] row = new int[w];
+            int[] rowCnt = new int[h];
+            int maxCnt = 0;
+            for (int y = 0; y < h; y++) {
+                bmp.getPixels(row, 0, w, 0, y, w, 1);
+                int cnt = 0;
+                for (int x = 0; x < w; x++) {
+                    if (((row[x] >>> 24) & 0xFF) >= 48) cnt++;
+                }
+                rowCnt[y] = cnt;
+                if (cnt > maxCnt) maxCnt = cnt;
+            }
+            bmp.recycle();
+            if (maxCnt >= 4) {
+                int minAct = Math.max(2, Math.round(maxCnt * 0.04f));
+                int topY = 0, botY = h - 1;
+                for (int y = 0; y < h; y++) {
+                    if (rowCnt[y] >= minAct) { topY = y; break; }
+                }
+                for (int y = h - 1; y >= 0; y--) {
+                    if (rowCnt[y] >= minAct) { botY = y; break; }
+                }
+                float inkH = Math.max(40f, botY - topY + 1);
+                sCachedInkHAt100[slot] = inkH;
+                return inkH;
+            }
+        } catch (Throwable ignored) {
+        }
+        return isCjk ? 83f : 74f;
+    }
+
     private static float calibrateTextSizeWithBounds(String lineText, boolean isBold, float measuredGlyphViewH) {
+        boolean cjk = containsCjk(lineText);
+        float renderedInkAt100 = measureRenderedInkHeightAt100(cjk, isBold);
+        if (renderedInkAt100 >= 40f) {
+            return 100f * (measuredGlyphViewH / renderedInkAt100);
+        }
         String sample = pickCalibrationSample(lineText);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         p.setTypeface(isBold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
@@ -729,7 +785,7 @@ public final class TextPatchStyleEstimator {
         if (b.height() >= 25) {
             return 100f * (measuredGlyphViewH / (float) b.height());
         }
-        return measuredGlyphViewH * (containsCjk(lineText) ? 1.07f : 1.24f);
+        return measuredGlyphViewH * (cjk ? 1.18f : 1.32f);
     }
 
     private static String pickCalibrationSample(String text) {

@@ -235,7 +235,16 @@ public final class OfflineEmojiRecognizer {
                 matched.add(hit);
             }
         }
-        if (matched.isEmpty()) return null;
+        // Even if NO device-font template reached threshold (e.g., app-styled/Apple emojis),
+        // re-running clean padded PP-OCRv6 rec-only with our fixed UnicodeSafeCTCLabelDecode lets
+        // PP-OCRv6_medium's 1,308 native neural emojis decode cleanly without getting misread as Kanji!
+        if (matched.isEmpty()) {
+            String paddedNeural = recognizeCleanSegment(paddle, pixels, rw, rh, 0, rw, bgColor);
+            if (!TextUtils.isEmpty(paddedNeural) && containsEmojiCodePoint(paddedNeural)) {
+                return paddedNeural;
+            }
+            return null;
+        }
 
         Collections.sort(matched, (a, b) -> Integer.compare(a.x0, b.x0));
 
@@ -393,22 +402,29 @@ public final class OfflineEmojiRecognizer {
         }
         if (candMaskCount < 16) return null;
 
-        // 3. Ultra-fast 2-stage search across ~700 device-font templates (< 0.25 ms!)
+        // 3. Ultra-fast 2-stage search with 1px-dilated soft-IoU (tolerant to ±1px subpixel shifts on 🎉/🎇/✨!)
+        long[] candDilated = dilateMask16x16(candMask);
         String bestEmoji = null;
         float bestScore = 0f;
         float bestIoU = 0f;
         for (int i = 0; i < templates.size(); i++) {
             EmojiTemplate t = templates.get(i);
-            if (Math.abs(t.aspect - aspect) > 0.42f) continue;
+            if (Math.abs(t.aspect - aspect) > 0.45f) continue;
 
-            int inter = Long.bitCount(candMask[0] & t.mask[0])
+            int exactInter = Long.bitCount(candMask[0] & t.mask[0])
                     + Long.bitCount(candMask[1] & t.mask[1])
                     + Long.bitCount(candMask[2] & t.mask[2])
                     + Long.bitCount(candMask[3] & t.mask[3]);
-            int union = candMaskCount + t.maskCount - inter;
+            int softInter = Long.bitCount(candDilated[0] & t.mask[0])
+                    + Long.bitCount(candDilated[1] & t.mask[1])
+                    + Long.bitCount(candDilated[2] & t.mask[2])
+                    + Long.bitCount(candDilated[3] & t.mask[3]);
+            int union = candMaskCount + t.maskCount - exactInter;
             if (union <= 0) continue;
-            float iou = inter / (float) union;
-            if (iou < 0.44f) continue;
+            float exactIou = exactInter / (float) union;
+            float softRecall = softInter / (float) Math.max(1, t.maskCount);
+            float blendedShape = 0.55f * exactIou + 0.45f * softRecall;
+            if (blendedShape < 0.48f || exactInter < 10) continue;
 
             // Masked RGB L1 color similarity strictly over overlapping foreground pixels (100% bg-invariant!)
             int diffSum = 0;
@@ -427,24 +443,57 @@ public final class OfflineEmojiRecognizer {
                             + Math.abs(candRgb[off + 2] - tb);
                 }
             }
-            float colorSim = 1f - (diffSum / (float) (Math.max(1, inter) * 3 * 255));
-            if (colorSim < 0.68f) continue;
+            float colorSim = 1f - (diffSum / (float) (Math.max(1, exactInter) * 3 * 255));
+            if (colorSim < 0.66f) continue;
 
-            float score = 0.42f * iou + 0.58f * colorSim;
+            float score = 0.42f * blendedShape + 0.58f * colorSim;
             if (score > bestScore) {
                 bestScore = score;
-                bestIoU = iou;
+                bestIoU = blendedShape;
                 bestEmoji = t.emoji;
             }
         }
 
         // Single-hue thin shapes need a higher confidence bar so single colored Kanji NEVER false-match!
-        float minAcceptScore = (multiHue || fill >= 0.44f) ? 0.72f : 0.83f;
-        float minAcceptIoU = (multiHue || fill >= 0.44f) ? 0.46f : 0.60f;
+        float minAcceptScore = (multiHue || fill >= 0.42f) ? 0.72f : 0.84f;
+        float minAcceptIoU = (multiHue || fill >= 0.42f) ? 0.50f : 0.62f;
         if (bestEmoji != null && bestScore >= minAcceptScore && bestIoU >= minAcceptIoU) {
             return new MatchedEmojiSlot(minX, maxX, bestEmoji, bestScore);
         }
         return null;
+    }
+
+    private static long[] dilateMask16x16(long[] src) {
+        long[] dst = new long[4];
+        for (int y = 0; y < TMPL_SIZE; y++) {
+            for (int x = 0; x < TMPL_SIZE; x++) {
+                int idx = y * TMPL_SIZE + x;
+                if ((src[idx >> 6] & (1L << (idx & 63))) == 0L) continue;
+                for (int dy = -1; dy <= 1; dy++) {
+                    int ny = y + dy;
+                    if (ny < 0 || ny >= TMPL_SIZE) continue;
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int nx = x + dx;
+                        if (nx < 0 || nx >= TMPL_SIZE) continue;
+                        int nIdx = ny * TMPL_SIZE + nx;
+                        dst[nIdx >> 6] |= (1L << (nIdx & 63));
+                    }
+                }
+            }
+        }
+        return dst;
+    }
+
+    private static boolean containsEmojiCodePoint(String s) {
+        if (TextUtils.isEmpty(s)) return false;
+        for (int i = 0; i < s.length(); ) {
+            int cp = s.codePointAt(i);
+            i += Character.charCount(cp);
+            if (cp >= 0x1F300 || (cp >= 0x2600 && cp <= 0x27BF)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isLikelyEmojiRun(int[] pixels, int rw, int rh, int s0, int s1,

@@ -35,6 +35,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import io.github.hzkitty.RapidOCR;
+import io.github.hzkitty.ch_ppocr_rec.UnicodeSafeCTCLabelDecode;
 import io.github.hzkitty.entity.OcrConfig;
 import io.github.hzkitty.entity.OcrResult;
 import io.github.hzkitty.entity.RecResult;
@@ -199,7 +200,11 @@ public final class OfflineOcrEngine {
                     rec.setRecBatchNum(12);
 
                     STATS.engineName = getModeDisplayName(desiredMode);
-                    sPaddleOcr = RapidOCR.create(appCtx, config);
+                    RapidOCR created = RapidOCR.create(appCtx, config);
+                    // Fix RapidOCR 1.0.0's CTCLabelDecode.charAt(0) surrogate truncation bug so ALL 1,308
+                    // built-in PP-OCRv6_medium neural emojis (🎉🎇🔥🌈🚀💰😊👍...) decode intact instead of ''!
+                    UnicodeSafeCTCLabelDecode.install(created);
+                    sPaddleOcr = created;
                     sLoadedMode = desiredMode;
                 }
             }
