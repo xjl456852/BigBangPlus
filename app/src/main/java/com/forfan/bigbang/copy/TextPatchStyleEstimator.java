@@ -604,10 +604,14 @@ public final class TextPatchStyleEstimator {
         }
 
         // 3. Exact Native 1:1 Pixel-Resolution Glyph Height, Baseline & Stroke Width (ONLY lineColor-matched pixels!)
-        //    Eliminates BOTH stepX=3 wide-box boldness inflation AND inline colorful emoji interference!
+        //    - Tip-preserving soft threshold (0.22 * lineDistFromBg) for glyph height so pale gray subtitles
+        //      keep their exact ascender/descender tips without shrinking from 13.5sp -> 11sp!
+        //    - Strict core threshold (0.42 * lineDistFromBg) for 1:1 stroke runs so boldness never false-triggers!
         int lineDistFromBg = Math.max(30, colorDist(lineColor, bgColor));
         int matchTol = clamp(Math.round(lineDistFromBg * 0.45f), 48, 125);
         int minStrokeDist = clamp(Math.round(lineDistFromBg * 0.42f), 22, 65);
+        int tipDistThresh = clamp(Math.round(lineDistFromBg * 0.22f), 20, 56);
+        int tipColTol = clamp(Math.round(lineDistFromBg * 0.72f), 65, 160);
 
         int yStartPx = clamp(r0 * stepY - stepY, 0, rh - 1);
         int yEndPx = clamp((r1 + 1) * stepY + stepY, yStartPx, rh - 1);
@@ -629,13 +633,16 @@ public final class TextPatchStyleEstimator {
         for (int dy = 0; dy < nativeH; dy += yScanStep) {
             bmp.getPixels(rowBuf, 0, nativeW, bx0 + xStartPx, by0 + yStartPx + dy, nativeW, 1);
             int curRun = 0;
-            int inkCnt = 0;
+            int tipInkCnt = 0;
             for (int dx = 0; dx < nativeW; dx++) {
                 int p = rowBuf[dx];
-                boolean isTextStroke = colorDist(p, bgColor) >= minStrokeDist
-                        && colorDist(p, lineColor) <= matchTol;
+                int dBg = colorDist(p, bgColor);
+                int dCol = colorDist(p, lineColor);
+                if (dBg >= tipDistThresh && dCol <= tipColTol) {
+                    tipInkCnt++;
+                }
+                boolean isTextStroke = dBg >= minStrokeDist && dCol <= matchTol;
                 if (isTextStroke) {
-                    inkCnt++;
                     curRun++;
                 } else if (curRun > 0) {
                     if (hRunN < hRuns.length) hRuns[hRunN++] = curRun;
@@ -643,8 +650,8 @@ public final class TextPatchStyleEstimator {
                 }
             }
             if (curRun > 0 && hRunN < hRuns.length) hRuns[hRunN++] = curRun;
-            nativeRowInk[dy] = inkCnt;
-            if (inkCnt > maxNativeRowInk) maxNativeRowInk = inkCnt;
+            nativeRowInk[dy] = tipInkCnt;
+            if (tipInkCnt > maxNativeRowInk) maxNativeRowInk = tipInkCnt;
         }
 
         // Vertical 1:1 scan across up to 80 evenly spaced columns for exact vertical stroke thickness
@@ -667,11 +674,11 @@ public final class TextPatchStyleEstimator {
             if (curRun > 0 && vRunN < vRuns.length) vRuns[vRunN++] = curRun;
         }
 
-        // Trim faint AA fringe rows from exact nativeRowInk to get true CJK/Latin glyph core height
+        // Preserve real ascender dots & descender tips (4% threshold) while ignoring 1px noise
         int tightTopPx = yStartPx;
         int tightBotPx = yEndPx;
         if (maxNativeRowInk >= 2) {
-            int activeMin = Math.max(2, Math.round(maxNativeRowInk * 0.14f));
+            int activeMin = Math.max(2, Math.round(maxNativeRowInk * 0.04f));
             for (int dy = 0; dy < nativeH; dy += yScanStep) {
                 if (nativeRowInk[dy] >= activeMin) {
                     tightTopPx = yStartPx + dy;
@@ -728,9 +735,21 @@ public final class TextPatchStyleEstimator {
     private static String pickCalibrationSample(String text) {
         if (!TextUtils.isEmpty(text)) {
             String firstLine = text.split("\n")[0].trim();
+            StringBuilder clean = new StringBuilder();
+            for (int i = 0; i < firstLine.length() && clean.length() < 6; i++) {
+                char c = firstLine.charAt(i);
+                if ((c >= 0x4E00 && c <= 0x9FFF)
+                        || (c >= 'A' && c <= 'Z')
+                        || (c >= 'a' && c <= 'z')
+                        || (c >= '0' && c <= '9')) {
+                    clean.append(c);
+                }
+            }
+            if (clean.length() >= 2) {
+                return clean.toString();
+            }
             if (!firstLine.isEmpty()) {
-                if (firstLine.length() > 8) firstLine = firstLine.substring(0, 8);
-                return firstLine;
+                return firstLine.length() > 6 ? firstLine.substring(0, 6) : firstLine;
             }
         }
         return containsCjk(text) ? "数智联" : "Hg0";

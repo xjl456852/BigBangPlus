@@ -228,7 +228,7 @@ public final class OfflineOcrEngine {
                 prepared = prepareBitmap(bitmap, enhanceContrast);
                 ownsPrepared = (prepared != bitmap);
                 OcrResult result = runPaddle(BigBangApp.getInstance(), prepared, startMs);
-                String text = formatPaddleResult(result, prepared);
+                String text = formatPaddleResult(result, prepared, getPaddleOcr(BigBangApp.getInstance()));
                 if (ownsPrepared && prepared != null && !prepared.isRecycled()) {
                     prepared.recycle();
                 }
@@ -271,8 +271,9 @@ public final class OfflineOcrEngine {
                 float scaleY = (screenH > 0 ? screenH : origH) / (float) Math.max(1, prepH);
 
                 OcrResult result = runPaddle(BigBangApp.getInstance(), prepared, startMs);
-                String fullText = formatPaddleResult(result, prepared);
-                ArrayList<CopyNode> nodes = extractScaledNodes(result, prepared, scaleX, scaleY);
+                RapidOCR paddle = getPaddleOcr(BigBangApp.getInstance());
+                ArrayList<CopyNode> nodes = extractScaledNodes(result, prepared, scaleX, scaleY, paddle);
+                String fullText = buildFullTextFromNodes(nodes, result, prepared, paddle);
 
                 if (ownsPrepared && !prepared.isRecycled()) {
                     prepared.recycle();
@@ -321,7 +322,7 @@ public final class OfflineOcrEngine {
                     decoded = null;
                 }
                 OcrResult result = runPaddle(BigBangApp.getInstance(), prepared, startMs);
-                return formatPaddleResult(result, prepared);
+                return formatPaddleResult(result, prepared, getPaddleOcr(BigBangApp.getInstance()));
             } finally {
                 if (prepared != null && !prepared.isRecycled()) prepared.recycle();
                 if (decoded != null && !decoded.isRecycled()) decoded.recycle();
@@ -361,7 +362,7 @@ public final class OfflineOcrEngine {
                     decoded = null;
                 }
                 OcrResult result = runPaddle(BigBangApp.getInstance(), prepared, startMs);
-                String text = formatPaddleResult(result, prepared);
+                String text = formatPaddleResult(result, prepared, getPaddleOcr(BigBangApp.getInstance()));
                 if (prepared != null && !prepared.isRecycled()) prepared.recycle();
                 if (TextUtils.isEmpty(text)) {
                     postError(callback, new IllegalStateException("未识别到文字内容"));
@@ -398,7 +399,7 @@ public final class OfflineOcrEngine {
                         decoded = null;
                     }
                     OcrResult result = runPaddle(context, prepared, startMs);
-                    String text = formatPaddleResult(result, prepared);
+                    String text = formatPaddleResult(result, prepared, getPaddleOcr(context));
                     if (prepared != null && !prepared.isRecycled()) prepared.recycle();
                     if (TextUtils.isEmpty(text)) {
                         postError(callback, new IllegalStateException("未识别到文字内容"));
@@ -420,8 +421,8 @@ public final class OfflineOcrEngine {
         STATS.lastElapsedMs = SystemClock.elapsedRealtime() - startMs;
         STATS.lastDetMs = Math.round(result.getDetTime() * 1000.0);
         STATS.lastRecMs = Math.round(result.getRecTime() * 1000.0);
-        String text = formatPaddleResult(result, bitmap);
-        STATS.lastCharCount = text.length();
+        String rawText = result.getStrRes() == null ? "" : result.getStrRes();
+        STATS.lastCharCount = rawText.length();
         return result;
     }
 
@@ -487,9 +488,12 @@ public final class OfflineOcrEngine {
         return false;
     }
 
-    private static ArrayList<CopyNode> extractScaledNodes(OcrResult result, Bitmap prepared, float scaleX, float scaleY) {
-        ArrayList<CopyNode> raw = new ArrayList<>();
-        if (result == null || result.getRecRes() == null) return raw;
+    private static ArrayList<CopyNode> extractScaledNodes(OcrResult result, Bitmap prepared,
+                                                          float scaleX, float scaleY, RapidOCR paddle) {
+        ArrayList<CopyNode> rawPrep = new ArrayList<>();
+        if (result == null || result.getRecRes() == null) return rawPrep;
+        int bw = prepared != null ? prepared.getWidth() : 0;
+        int bh = prepared != null ? prepared.getHeight() : 0;
         for (RecResult item : result.getRecRes()) {
             if (item == null || TextUtils.isEmpty(item.getText())) continue;
             if (item.getConfidence() < 0.38f) continue;
@@ -498,15 +502,65 @@ public final class OfflineOcrEngine {
             Point[] pts = item.getDtBoxes();
             if (pts == null || pts.length == 0) continue;
             if (isWatermarkBox(prepared, pts)) continue;
-            int left = Math.max(0, Math.round((float) leftX(pts) * scaleX) - 3);
-            int top = Math.max(0, Math.round((float) topY(pts) * scaleY) - 2);
-            int right = Math.round((float) rightX(pts) * scaleX) + 3;
-            int bottom = Math.round((float) bottomY(pts) * scaleY) + 2;
-            if (right > left + 8 && bottom > top + 8) {
-                raw.add(new CopyNode(new Rect(left, top, right, bottom), text));
+            int left = Math.max(0, (int) Math.round(leftX(pts)) - 2);
+            int top = Math.max(0, (int) Math.round(topY(pts)) - 2);
+            int right = Math.min(bw > 0 ? bw : Integer.MAX_VALUE, (int) Math.round(rightX(pts)) + 2);
+            int bottom = Math.min(bh > 0 ? bh : Integer.MAX_VALUE, (int) Math.round(bottomY(pts)) + 2);
+            if (right > left + 6 && bottom > top + 6) {
+                rawPrep.add(new CopyNode(new Rect(left, top, right, bottom), text));
             }
         }
-        return mergeAdjacentLineNodes(raw);
+        ArrayList<CopyNode> mergedPrep = mergeAdjacentLineNodes(rawPrep);
+        // Enhance inline colorful system emojis (fixes 🎉->染 & restores dropped 🎇/🌈/🚀/💰/🔥!)
+        OfflineEmojiRecognizer.enhanceLineBoxes(paddle, prepared, mergedPrep);
+
+        if (Math.abs(scaleX - 1f) < 0.001f && Math.abs(scaleY - 1f) < 0.001f) {
+            return mergedPrep;
+        }
+        ArrayList<CopyNode> scaled = new ArrayList<>(mergedPrep.size());
+        for (CopyNode n : mergedPrep) {
+            Rect r = n.getBound();
+            Rect sr = new Rect(
+                    Math.max(0, Math.round(r.left * scaleX) - 1),
+                    Math.max(0, Math.round(r.top * scaleY) - 1),
+                    Math.round(r.right * scaleX) + 1,
+                    Math.round(r.bottom * scaleY) + 1);
+            scaled.add(new CopyNode(sr, n.getContent(), n.getFlags(), n.getTreeOrder(), n.getInkFillPermille()));
+        }
+        return scaled;
+    }
+
+    private static String buildFullTextFromNodes(ArrayList<CopyNode> nodes, OcrResult result,
+                                                 Bitmap prepared, RapidOCR paddle) {
+        if (nodes == null || nodes.isEmpty()) {
+            return formatPaddleResult(result, prepared, paddle);
+        }
+        StringBuilder out = new StringBuilder();
+        String prevLine = "";
+        int prevBottom = -1;
+        for (CopyNode n : nodes) {
+            String line = n.getContent() == null ? "" : n.getContent().trim();
+            if (line.isEmpty()) continue;
+            Rect r = n.getBound();
+            int curTop = r != null ? r.top : 0;
+            int curBottom = r != null ? r.bottom : 0;
+            int lineH = Math.max(12, curBottom - curTop);
+            if (out.length() > 0) {
+                boolean bigGap = (prevBottom > 0) && ((curTop - prevBottom) > lineH * 0.9);
+                if (bigGap || shouldInsertNewline(prevLine)) {
+                    out.append("\n");
+                } else if (isAsciiLetterOrDigit(prevLine.charAt(prevLine.length() - 1))
+                        && isAsciiLetterOrDigit(line.charAt(0))) {
+                    out.append(" ");
+                }
+            }
+            out.append(line);
+            prevLine = line;
+            prevBottom = curBottom;
+        }
+        String txt = out.toString().trim();
+        STATS.lastCharCount = txt.length();
+        return txt;
     }
 
     /**
@@ -562,38 +616,27 @@ public final class OfflineOcrEngine {
         return merged;
     }
 
-    private static String formatPaddleResult(OcrResult result, Bitmap prepared) {
+    private static String formatPaddleResult(OcrResult result, Bitmap prepared, RapidOCR paddle) {
         if (result == null) return "";
         List<RecResult> items = result.getRecRes();
         if (items == null || items.isEmpty()) {
             return result.getStrRes() == null ? "" : result.getStrRes().trim();
         }
-        List<RecResult> sorted = new ArrayList<>();
-        for (RecResult item : items) {
-            if (item == null || TextUtils.isEmpty(item.getText())) continue;
-            if (item.getConfidence() < 0.38f) continue;
-            if (isWatermarkBox(prepared, item.getDtBoxes())) continue;
-            sorted.add(item);
+        ArrayList<CopyNode> nodes = extractScaledNodes(result, prepared, 1f, 1f, paddle);
+        if (nodes.isEmpty()) {
+            return result.getStrRes() == null ? "" : result.getStrRes().trim();
         }
-        Collections.sort(sorted, (a, b) -> {
-            double ya = topY(a.getDtBoxes());
-            double yb = topY(b.getDtBoxes());
-            if (Math.abs(ya - yb) > 22.0) {
-                return Double.compare(ya, yb);
-            }
-            return Double.compare(leftX(a.getDtBoxes()), leftX(b.getDtBoxes()));
-        });
-
         StringBuilder out = new StringBuilder();
         String prevLine = "";
-        double prevBottom = -1.0;
-        for (RecResult item : sorted) {
-            String line = item.getText().trim();
+        int prevBottom = -1;
+        for (CopyNode item : nodes) {
+            String line = item.getContent() == null ? "" : item.getContent().trim();
             if (line.isEmpty()) continue;
 
-            double curTop = topY(item.getDtBoxes());
-            double curBottom = bottomY(item.getDtBoxes());
-            double lineH = Math.max(12.0, curBottom - curTop);
+            Rect r = item.getBound();
+            int curTop = r != null ? r.top : 0;
+            int curBottom = r != null ? r.bottom : 0;
+            int lineH = Math.max(12, curBottom - curTop);
 
             if (out.length() > 0) {
                 boolean bigGap = (prevBottom > 0) && ((curTop - prevBottom) > lineH * 0.9);
@@ -608,7 +651,9 @@ public final class OfflineOcrEngine {
             prevLine = line;
             prevBottom = curBottom;
         }
-        return out.toString().trim();
+        String txt = out.toString().trim();
+        STATS.lastCharCount = txt.length();
+        return txt;
     }
 
     private static double topY(Point[] pts) {
