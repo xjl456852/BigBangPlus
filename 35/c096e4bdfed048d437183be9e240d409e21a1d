@@ -1,0 +1,24 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/copy/CopyActivity.java
+  h_7377e0f7ae09dc 211,477-478,483-484,1487,1489,1882,1978,2114,2327,2336,2446,2809,3303-3304,3742
+app/src/main/java/com/forfan/bigbang/copy/CopyNodeView.java
+  h_7377e0f7ae09dc 24-29,42,116-134,151
+app/src/main/java/com/forfan/bigbang/copy/TextPatch.java
+  h_7377e0f7ae09dc 74-77,126-128
+app/src/main/java/com/forfan/bigbang/copy/TextPatchStyleEstimator.java
+  h_7377e0f7ae09dc 28,60-64,75-77,363-364,372,377,384-389,393,397-414,418,794-798,801,804,1190-1194,1219-1220,1228-1229,1234-1235,1239-1241,1243-1244,1246-1247,1256-1257,1265-1266,1452-1455,1458,1460-1461,1464-1494,1497-1499,1502-1522,1527-1614
+app/src/main/java/com/forfan/bigbang/ocr/OfflineOcrEngine.java
+  h_7377e0f7ae09dc 35-37,39,103-125,127-145,282,305,343,389,465-557
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "35c096e4bdfed048d437183be9e240d409e21a1d",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
