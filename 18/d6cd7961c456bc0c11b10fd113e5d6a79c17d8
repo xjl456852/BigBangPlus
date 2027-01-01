@@ -1,0 +1,20 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/copy/CopyActivity.java
+  h_7377e0f7ae09dc 1704
+app/src/main/java/com/forfan/bigbang/copy/TextPatch.java
+  h_7377e0f7ae09dc 71-75,115-117
+app/src/main/java/com/forfan/bigbang/copy/TextPatchStyleEstimator.java
+  h_7377e0f7ae09dc 73-75,350-379,1036,1060-1065,1067-1093,1330-1332,1335-1339
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "18d6cd7961c456bc0c11b10fd113e5d6a79c17d8",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
