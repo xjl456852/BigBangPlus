@@ -4174,6 +4174,22 @@ public class BigBangMonitorService extends AccessibilityService {
         launchCopyActivity(nodes, sourcePackage, isOcrMode, bgImagePath, bgWidth, bgHeight, inkMap, null);
     }
 
+    private String resolveValidForegroundPackage(String preferred) {
+        String ownPkg = getPackageName();
+        if (!TextUtils.isEmpty(preferred)
+                && !preferred.equals(ownPkg)
+                && !"com.android.systemui".equals(preferred)
+                && !"android".equals(preferred)
+                && !preferred.contains("inputmethod")
+                && !preferred.contains("keyboard")) {
+            return preferred;
+        }
+        if (!TextUtils.isEmpty(sLastForegroundPackage) && !sLastForegroundPackage.equals(ownPkg)) {
+            return sLastForegroundPackage;
+        }
+        return preferred == null ? "" : preferred;
+    }
+
     private void launchCopyActivity(ArrayList<CopyNode> nodes, String sourcePackage, boolean isOcrMode,
                                     String bgImagePath, int bgWidth, int bgHeight,
                                     ScreenInkMap inkMap, Bitmap liveBgBitmap) {
@@ -4184,7 +4200,7 @@ public class BigBangMonitorService extends AccessibilityService {
             ToastUtil.show("当前屏幕未识别到可选文字");
             return;
         }
-        final String safePkg = sourcePackage == null ? "" : sourcePackage;
+        final String safePkg = resolveValidForegroundPackage(sourcePackage);
         handler.post(() -> {
             try {
                 final Intent intent = new Intent(BigBangMonitorService.this, CopyActivity.class);
@@ -4291,6 +4307,8 @@ public class BigBangMonitorService extends AccessibilityService {
             return;
         }
         mUniversalCopyFallbackStartMs = nowMs;
+        // Snapshot the REAL foreground target app BEFORE hiding floating ball / showing Toast!
+        final String capturedTargetPkg = resolveValidForegroundPackage(mCurrentPackage);
 
         // Hide floating ball AND immediately dismiss/suppress any active Toast BEFORE screenshot
         // so our own prompt bubbles NEVER obstruct underlying text or get frozen into the OCR image!
@@ -4353,7 +4371,7 @@ public class BigBangMonitorService extends AccessibilityService {
                                     if (!isExplicitRequest && isCopyActivityActive()) {
                                         return;
                                     }
-                                    launchCopyActivity(nodes, mCurrentPackage, true, finalBgPath, bmpW, bmpH);
+                                    launchCopyActivity(nodes, capturedTargetPkg, true, finalBgPath, bmpW, bmpH);
                                 }
 
                                 @Override

@@ -1329,6 +1329,10 @@ public final class TextPatchStyleEstimator {
             patch.isBold = (bestStyle == TextPatch.FONT_APP_NATIVE)
                     ? (bestAppName != null && bestAppName.toLowerCase(Locale.US).contains("bold"))
                     : (bestWeight >= 600);
+            // When matched to the target app's own exact native font, avoid tiny sub-pixel horizontal distortion
+            if (bestStyle == TextPatch.FONT_APP_NATIVE && Math.abs(bestWidthScale - 1.0f) < 0.045f) {
+                bestWidthScale = 1.0f;
+            }
             patch.nativeGlyphBank.fallbackWidthScale = bestWidthScale;
         }
 

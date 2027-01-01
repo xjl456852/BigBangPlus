@@ -355,6 +355,15 @@ public class CopyActivity extends BaseActivity {
         }
         extras.setClassLoader(CopyNode.class.getClassLoader());
         mSourcePackage = extras.getString("source_package", "");
+        if (TextUtils.isEmpty(mSourcePackage)
+                || getPackageName().equals(mSourcePackage)
+                || "com.android.systemui".equals(mSourcePackage)
+                || "android".equals(mSourcePackage)) {
+            String fallbackPkg = com.forfan.bigbang.component.service.BigBangMonitorService.getLastForegroundPackage();
+            if (!TextUtils.isEmpty(fallbackPkg) && !getPackageName().equals(fallbackPkg)) {
+                mSourcePackage = fallbackPkg;
+            }
+        }
         AppFontResolver.prewarmForPackageAsync(this, mSourcePackage);
         mIsOcrMode = extras.getBoolean(EXTRA_IS_OCR_MODE, false);
         mBgImagePath = extras.getString(EXTRA_BG_IMAGE_PATH, "");
@@ -2194,6 +2203,9 @@ public class CopyActivity extends BaseActivity {
             userModifiedStyle[0] = true;
             cycleFontStyleForPatch(workPatch);
             btnFontStyle.setText(fontStyleLabel(workPatch));
+            if (workPatch.fontStyle == TextPatch.FONT_APP_NATIVE && !TextUtils.isEmpty(workPatch.appMatchedFontName)) {
+                ToastUtil.show("当前字库：" + workPatch.appMatchedFontName);
+            }
             refreshLivePreview.run();
         });
         btnSizeDown.setOnClickListener(v -> {
@@ -2710,6 +2722,9 @@ public class CopyActivity extends BaseActivity {
             userModifiedStyle[0] = true;
             cycleFontStyleForPatch(workPatch);
             btnFontStyle.setText(fontStyleLabel(workPatch));
+            if (workPatch.fontStyle == TextPatch.FONT_APP_NATIVE && !TextUtils.isEmpty(workPatch.appMatchedFontName)) {
+                ToastUtil.show("当前字库：" + workPatch.appMatchedFontName);
+            }
             refreshLivePreview.run();
         });
         btnSizeDown.setOnClickListener(v -> {
@@ -3778,7 +3793,9 @@ public class CopyActivity extends BaseActivity {
 
     private static String fontStyleLabel(TextPatch patch) {
         if (patch == null) return "体:默认";
-        if (patch.isUsingNativeGlyphs()) return "体:原字";
+        if (patch.isUsingNativeGlyphs()) {
+            return patch.appMatchedTypeface != null ? "体:原字★" : "体:原字";
+        }
         if (patch.fontStyle == TextPatch.FONT_APP_NATIVE && patch.appMatchedTypeface != null) return "体:应用";
         if (patch.fontStyle == TextPatch.FONT_DIN) return "体:几何";
         if (patch.fontStyle == TextPatch.FONT_DIN_NARROW) return "体:DIN";

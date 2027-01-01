@@ -50,9 +50,9 @@ public final class AppFontResolver {
         }
     }
 
-    private static final int MAX_FONTS_PER_PKG = 16;
+    private static final int MAX_FONTS_PER_PKG = 32;
     private static final long MIN_FONT_BYTES = 4 * 1024L;
-    private static final long MAX_FONT_BYTES = 2_500_000L;
+    private static final long MAX_FONT_BYTES = 3_000_000L;
 
     private static final ConcurrentHashMap<String, List<LoadedAppFont>> sCache = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Object> sLocks = new ConcurrentHashMap<>();
@@ -160,7 +160,12 @@ public final class AppFontResolver {
                     String entryName = ze.getName();
                     if (TextUtils.isEmpty(entryName)) continue;
                     String lower = entryName.toLowerCase(Locale.US);
-                    if (!lower.endsWith(".ttf") && !lower.endsWith(".otf")) continue;
+                    boolean hasFontExt = lower.endsWith(".ttf") || lower.endsWith(".otf") || lower.endsWith(".ttc");
+                    boolean maybeExtensionlessFont = !hasFontExt
+                            && (lower.startsWith("assets/fonts/") || lower.startsWith("res/font/"))
+                            && !lower.endsWith(".xml") && !lower.endsWith(".json") && !lower.endsWith(".txt")
+                            && !lower.endsWith(".png") && !lower.endsWith(".webp");
+                    if (!hasFontExt && !maybeExtensionlessFont) continue;
                     long sz = ze.getSize();
                     if (sz >= 0 && (sz < MIN_FONT_BYTES || sz > MAX_FONT_BYTES)) continue;
                     if (isLikelyIconFont(lower)) continue;
