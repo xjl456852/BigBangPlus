@@ -268,14 +268,16 @@ public final class TextPatchStyleEstimator {
             float viewAbsLeft = (firstCol * stepX) / sx;
             float viewAbsRight = Math.max(0f, rw - (lastCol + 1) * stepX) / sx;
 
-            if (!hasProtectedIcon && marginL >= 5f * sx && marginR >= 5f * sx
-                    && Math.abs(marginL - marginR) <= Math.max(8f * sx, zoneWidthPx * 0.12f)) {
+            float minCenterMarginPx = Math.max(22f * density * sx, zoneWidthPx * 0.16f);
+            float minRightMarginPx = Math.max(22f * density * sx, zoneWidthPx * 0.24f);
+            if (!hasProtectedIcon && marginL >= minCenterMarginPx && marginR >= minCenterMarginPx
+                    && Math.abs(marginL - marginR) <= Math.max(10f * sx, zoneWidthPx * 0.10f)) {
                 outPatch.alignment = TextPatch.ALIGN_CENTER;
                 float symPad = Math.max(2f, Math.min(viewAbsLeft, viewAbsRight) * 0.4f);
                 outPatch.padLeftPx = symPad;
                 outPatch.padRightPx = symPad;
-            } else if (!hasProtectedIcon && marginL > zoneWidthPx * 0.22f
-                    && marginR <= Math.max(8f * sx, marginL * 0.35f)) {
+            } else if (!hasProtectedIcon && marginL >= minRightMarginPx
+                    && marginR <= Math.max(8f * sx, marginL * 0.30f)) {
                 outPatch.alignment = TextPatch.ALIGN_RIGHT;
                 outPatch.padLeftPx = Math.max(2f, density * 3f);
                 outPatch.padRightPx = Math.max(2f, viewAbsRight);

@@ -422,6 +422,7 @@ public class BigBangMonitorService extends AccessibilityService {
         return t;
     });
     private final AtomicBoolean mUniversalCopyFallbackBusy = new AtomicBoolean(false);
+    private volatile long mUniversalCopyFallbackStartMs = 0L;
     private final java.util.concurrent.atomic.AtomicLong mDirectPasteSeq = new java.util.concurrent.atomic.AtomicLong(0L);
     private volatile long mPendingDirectPasteReqId = 0L;
     private volatile boolean mPendingDirectPasteAcked = false;
@@ -3923,6 +3924,8 @@ public class BigBangMonitorService extends AccessibilityService {
         int realBodyChars = 0;
         for (CopyNode n : snap.nodes) {
             if (n == null || n.getBound() == null || TextUtils.isEmpty(n.getContent())) continue;
+            // Decorative ImageView descriptions (e.g. avatar/icon buttons) are NOT selectable body text!
+            if (n.hasMetadata() && n.isImageNode() && !n.isFromText()) continue;
             Rect r = n.getBound();
             if (r.width() < 12 || r.height() < 12) continue;
             // Ignore status bar, bottom navigation/tab bar, and oversized full-screen containers
@@ -3944,14 +3947,17 @@ public class BigBangMonitorService extends AccessibilityService {
             // Alipay Home has rich native nodes, while Alipay "我的"/Cube/Wallet screens expose 0-2 chrome nodes
             return realBodyNodes < 3 || realBodyChars < 10;
         }
-        // Universal guard for ANY app: if zero real selectable body nodes exist, seamlessly upgrade to PP-OCRv6!
-        return realBodyNodes == 0;
+        // Universal guard for ANY app: if zero real body text nodes (or only 1-2 tiny non-text chrome badges),
+        // seamlessly auto-upgrade to PP-OCRv6 visual boxes!
+        return realBodyNodes == 0 || (realBodyNodes <= 2 && realBodyChars < 8);
     }
 
     private boolean isChromeBoilerplateText(String txt) {
         return "微信".equals(txt) || "通讯录".equals(txt) || "发现".equals(txt) || "我".equals(txt)
-                || "返回".equals(txt) || "关闭".equals(txt) || "更多".equals(txt)
-                || "更多功能按钮，已折叠".equals(txt)
+                || "返回".equals(txt) || "关闭".equals(txt) || "更多".equals(txt) || "搜索".equals(txt)
+                || "更多功能按钮".equals(txt) || "更多功能按钮，已折叠".equals(txt)
+                || "折叠置顶聊天".equals(txt) || "添加".equals(txt) || "菜单".equals(txt)
+                || "分享".equals(txt) || "取消".equals(txt) || "确定".equals(txt)
                 || "支付宝".equals(txt) || "首页".equals(txt) || "理财".equals(txt)
                 || "生活".equals(txt) || "消息".equals(txt) || "我的".equals(txt)
                 || "视频".equals(txt) || "设置".equals(txt);
@@ -4191,9 +4197,15 @@ public class BigBangMonitorService extends AccessibilityService {
         if (!isExplicitRequest && (isCopyActivityActive() || sLastCopyActivityOpenedMs >= sessionStartMs)) {
             return;
         }
+        long nowMs = SystemClock.elapsedRealtime();
+        // Self-heal guard: if a previous capture callback was dropped by OS for > 10s, release busy lock!
+        if (mUniversalCopyFallbackBusy.get() && (nowMs - mUniversalCopyFallbackStartMs) > 10_000L) {
+            mUniversalCopyFallbackBusy.set(false);
+        }
         if (!mUniversalCopyFallbackBusy.compareAndSet(false, true)) {
             return;
         }
+        mUniversalCopyFallbackStartMs = nowMs;
 
         // Hide floating ball AND immediately dismiss/suppress any active Toast BEFORE screenshot
         // so our own prompt bubbles NEVER obstruct underlying text or get frozen into the OCR image!
@@ -4383,6 +4395,11 @@ public class BigBangMonitorService extends AccessibilityService {
     }
 
     private void dispatchUniversalCopySmart() {
+        // User explicitly tapped "全局" (floating ball is hidden while CopyActivity is active on screen!),
+        // so clear any stale backgrounded CopyActivity token & retry state from previous sessions!
+        sActiveCopyActivityToken = 0;
+        retryTimes = 0;
+        mZombieRebindAttempted = false;
         final long beforeMs = SystemClock.elapsedRealtime();
         if (XposedEnableUtil.isEnable()) {
             Intent xpIntent = new Intent(ConstantUtil.UNIVERSAL_COPY_BROADCAST_XP);

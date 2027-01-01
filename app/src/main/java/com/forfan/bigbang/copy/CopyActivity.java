@@ -361,6 +361,19 @@ public class CopyActivity extends BaseActivity {
             }
         }
         if (incoming == null || incoming.isEmpty()) {
+            if (!mIsOcrMode && (System.currentTimeMillis() - sLastAutoOcrUpgradeMs) > 1500L) {
+                sLastAutoOcrUpgradeMs = System.currentTimeMillis();
+                final Context appCtx = getApplicationContext();
+                com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityClosed(mActivityToken);
+                finish();
+                overridePendingTransition(0, 0);
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                    Intent i = new Intent(ConstantUtil.UNIVERSAL_COPY_OCR_BOXES_BROADCAST);
+                    i.setPackage(appCtx.getPackageName());
+                    appCtx.sendBroadcast(i);
+                }, 160);
+                return;
+            }
             ToastUtil.show(R.string.error_in_copy);
             finish();
             return;
@@ -826,49 +839,71 @@ public class CopyActivity extends BaseActivity {
         }
         mCleanAllNodes = new ArrayList<>(allClean);
 
-        // Universal zero-box failsafe: if filtering out status-bar, nav-bar & oversized containers leaves
-        // ZERO real visible boxes in the middle screen (e.g. Alipay "我的"/Cube/Mini-Program/self-drawn pages,
-        // whether launched via Accessibility or Vector/Xposed), auto-upgrade seamlessly to PP-OCRv6 visual boxes!
-        if (!mIsOcrMode) {
-            int realBodyBoxes = 0;
-            int bodyTop = Math.max(mStatusBarInset + dp(12), (int) (refH * 0.08f));
-            int bodyBottom = Math.min(refH - mNavBarInset - dp(24), (int) (refH * 0.89f));
-            for (CopyNode n : mCleanAllNodes) {
-                Rect r = n.getBound();
-                long area = (long) r.width() * (long) r.height();
-                if (r.bottom > bodyTop && r.top < bodyBottom && area < screenArea * 0.65f) {
-                    realBodyBoxes++;
-                }
+        // Step 2: Build the universal all-in-one "极简框" using Pixel-Truth + Bimodal Modal-Scrim + Exclusionary Ink NMS!
+        if (mIsOcrMode) {
+            if (mCleanAllNodes.isEmpty()) {
+                mCleanAllNodes = new ArrayList<>(mRawNodes);
             }
-            boolean isShieldedTarget = "com.eg.android.AlipayGphone".equals(mSourcePackage)
-                    || "com.tencent.mm".equals(mSourcePackage);
-            boolean needOcrUpgrade = mCleanAllNodes.isEmpty()
-                    || realBodyBoxes == 0
-                    || (isShieldedTarget && realBodyBoxes < 3);
-            if (needOcrUpgrade && (System.currentTimeMillis() - sLastAutoOcrUpgradeMs) > 2500L) {
-                sLastAutoOcrUpgradeMs = System.currentTimeMillis();
-                final Context appCtx = getApplicationContext();
-                com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityClosed(mActivityToken);
-                finish();
-                overridePendingTransition(0, 0);
-                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-                    Intent i = new Intent(ConstantUtil.UNIVERSAL_COPY_OCR_BOXES_BROADCAST);
-                    i.setPackage(appCtx.getPackageName());
-                    appCtx.sendBroadcast(i);
-                }, 200);
-                return;
-            }
+            mUltraCleanNodes = new ArrayList<>(mCleanAllNodes);
+            return;
+        }
+        ArrayList<CopyNode> ultra = mCleanAllNodes.isEmpty()
+                ? new ArrayList<>()
+                : buildUltraCleanNodes(mCleanAllNodes, screenArea, refH);
+
+        // Universal zero/sparse-box failsafe: count ONLY real visible non-ghost, non-decorative body text boxes!
+        // If the page exposes no real selectable text (e.g. WeChat chat list, Alipay "我的", Mini-Programs,
+        // image viewers, Canvas/Flutter screens), auto-upgrade seamlessly to PP-OCRv6 visual boxes!
+        int realBodyBoxes = 0;
+        int realBodyChars = 0;
+        int bodyTop = Math.max(mStatusBarInset + dp(12), (int) (refH * 0.08f));
+        int bodyBottom = Math.min(refH - mNavBarInset - dp(24), (int) (refH * 0.89f));
+        for (CopyNode n : ultra) {
+            if (n == null || n.getBound() == null || TextUtils.isEmpty(n.getContent())) continue;
+            if (n.isPixelVerified() && (n.isBlankGhost() || n.isDimmedBackground())) continue;
+            if (n.hasMetadata() && n.isImageNode() && !n.isFromText()) continue;
+            Rect r = n.getBound();
+            long area = (long) r.width() * (long) r.height();
+            if (r.bottom <= bodyTop || r.top >= bodyBottom || area >= screenArea * 0.65f) continue;
+            String t = n.getContent().trim();
+            if (t.isEmpty() || isBoilerplateChromeNode(t)) continue;
+            realBodyBoxes++;
+            realBodyChars += t.length();
+        }
+        boolean isShieldedTarget = "com.eg.android.AlipayGphone".equals(mSourcePackage)
+                || "com.tencent.mm".equals(mSourcePackage);
+        boolean needOcrUpgrade = mCleanAllNodes.isEmpty()
+                || realBodyBoxes == 0
+                || (realBodyBoxes <= 2 && realBodyChars < 8)
+                || (isShieldedTarget && (realBodyBoxes < 3 || realBodyChars < 18));
+        if (needOcrUpgrade && (System.currentTimeMillis() - sLastAutoOcrUpgradeMs) > 1500L) {
+            sLastAutoOcrUpgradeMs = System.currentTimeMillis();
+            final Context appCtx = getApplicationContext();
+            com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityClosed(mActivityToken);
+            finish();
+            overridePendingTransition(0, 0);
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                Intent i = new Intent(ConstantUtil.UNIVERSAL_COPY_OCR_BOXES_BROADCAST);
+                i.setPackage(appCtx.getPackageName());
+                appCtx.sendBroadcast(i);
+            }, 180);
+            return;
         }
         if (mCleanAllNodes.isEmpty()) {
             mCleanAllNodes = new ArrayList<>(mRawNodes);
         }
+        mUltraCleanNodes = ultra.isEmpty() ? new ArrayList<>(mCleanAllNodes) : ultra;
+    }
 
-        // Step 2: Build the universal all-in-one "极简框" using Pixel-Truth + Bimodal Modal-Scrim + Exclusionary Ink NMS!
-        if (mIsOcrMode) {
-            mUltraCleanNodes = new ArrayList<>(mCleanAllNodes);
-            return;
-        }
-        mUltraCleanNodes = buildUltraCleanNodes(mCleanAllNodes, screenArea, refH);
+    private static boolean isBoilerplateChromeNode(String txt) {
+        return "微信".equals(txt) || "通讯录".equals(txt) || "发现".equals(txt) || "我".equals(txt)
+                || "返回".equals(txt) || "关闭".equals(txt) || "更多".equals(txt) || "搜索".equals(txt)
+                || "更多功能按钮".equals(txt) || "更多功能按钮，已折叠".equals(txt)
+                || "折叠置顶聊天".equals(txt) || "添加".equals(txt) || "菜单".equals(txt)
+                || "分享".equals(txt) || "取消".equals(txt) || "确定".equals(txt)
+                || "支付宝".equals(txt) || "首页".equals(txt) || "理财".equals(txt)
+                || "生活".equals(txt) || "消息".equals(txt) || "我的".equals(txt)
+                || "视频".equals(txt) || "设置".equals(txt);
     }
 
     /**
@@ -3275,6 +3310,7 @@ public class CopyActivity extends BaseActivity {
     protected void onResume() {
         super.onResume();
         sActiveCopyActivity = new WeakReference<>(this);
+        mActivityToken = com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityOpened();
         ArcTipViewController.getInstance().setHiddenByOverlayActivity(true);
     }
 
@@ -3282,7 +3318,16 @@ public class CopyActivity extends BaseActivity {
     protected void onPause() {
         super.onPause();
         if (!mSavingCleanShot) {
+            com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityClosed(mActivityToken);
             ArcTipViewController.getInstance().setHiddenByOverlayActivity(false);
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (!mSavingCleanShot) {
+            com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityClosed(mActivityToken);
         }
     }
 
