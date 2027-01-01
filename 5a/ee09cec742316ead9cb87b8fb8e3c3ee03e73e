@@ -1,0 +1,16 @@
+app/build.gradle
+  h_7377e0f7ae09dc 12-13
+app/src/main/java/com/forfan/bigbang/copy/TextPatchStyleEstimator.java
+  h_7377e0f7ae09dc 1036-1080,1089-1090,1099-1120,1123-1135,1149-1151,1172,1186,1203,1210,1218-1220,1222,1224,1226,1230-1233,1251-1255,1285,1342-1343
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5aee09cec742316ead9cb87b8fb8e3c3ee03e73e",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
