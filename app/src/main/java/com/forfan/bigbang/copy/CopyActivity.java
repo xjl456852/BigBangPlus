@@ -1860,8 +1860,18 @@ public class CopyActivity extends BaseActivity {
         btnResetOrig.setText("恢复原文");
         btnResetOrig.setTextColor(Color.parseColor("#81D4FA"));
         btnResetOrig.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        btnResetOrig.setPadding(dp(6), dp(2), dp(2), dp(2));
+        btnResetOrig.setPadding(dp(6), dp(2), dp(4), dp(2));
         quickBar.addView(btnResetOrig);
+
+        final boolean hasExistingEdit = existingPatch != null || mF12EditedTexts.containsKey(nodeKey);
+        final TextView btnRevertNative = new TextView(this);
+        btnRevertNative.setText("还原原图");
+        btnRevertNative.setTextColor(Color.parseColor("#FFD54F"));
+        btnRevertNative.getPaint().setFakeBoldText(true);
+        btnRevertNative.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        btnRevertNative.setPadding(dp(6), dp(2), dp(2), dp(2));
+        btnRevertNative.setVisibility(hasExistingEdit ? View.VISIBLE : View.GONE);
+        quickBar.addView(btnRevertNative);
         root.addView(quickBar);
 
         // Multi-line EditText
@@ -1912,10 +1922,6 @@ public class CopyActivity extends BaseActivity {
         };
 
         btnClearTxt.setOnClickListener(v -> et.setText(""));
-        btnResetOrig.setOnClickListener(v -> {
-            et.setText(nodeView.getOriginalText());
-            et.setSelection(et.getText().length());
-        });
         et.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
@@ -1941,30 +1947,56 @@ public class CopyActivity extends BaseActivity {
         styleColorChip(btnTextCol, workPatch.textColor);
         styleColorChip(btnBgCol, workPatch.transparentBg ? Color.TRANSPARENT : workPatch.bgColor);
 
+        final boolean[] userModifiedStyle = new boolean[]{false};
         final AlertDialog[] dlgRef = new AlertDialog[1];
 
+        btnResetOrig.setOnClickListener(v -> {
+            userModifiedStyle[0] = false;
+            workPatch.customBgOverride = false;
+            workPatch.transparentBg = false;
+            workPatch.userEditedTextColor = false;
+            workPatch.userEditedBold = false;
+            workPatch.letterSpacingEm = 0f;
+            TextPatchStyleEstimator.estimateFromBitmap(getBestSampleBitmap(), viewRect, vw, vh,
+                    nodeView.getOriginalText(), density, workPatch);
+            tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
+            setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
+            btnSpacing.setText(spacingLabel(workPatch.letterSpacingEm));
+            btnAlign.setText(alignLabel(workPatch.alignment));
+            styleColorChip(btnTextCol, workPatch.textColor);
+            styleColorChip(btnBgCol, workPatch.transparentBg ? Color.TRANSPARENT : workPatch.bgColor);
+            et.setText(nodeView.getOriginalText());
+            et.setSelection(et.getText().length());
+            refreshLivePreview.run();
+        });
+
         btnSizeDown.setOnClickListener(v -> {
+            userModifiedStyle[0] = true;
             workPatch.textSizePx = Math.max(9f * density, workPatch.textSizePx - 1f * density);
             tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
             refreshLivePreview.run();
         });
         btnSizeUp.setOnClickListener(v -> {
+            userModifiedStyle[0] = true;
             workPatch.textSizePx = Math.min(56f * density, workPatch.textSizePx + 1f * density);
             tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
             refreshLivePreview.run();
         });
         btnBold.setOnClickListener(v -> {
+            userModifiedStyle[0] = true;
             workPatch.isBold = !workPatch.isBold;
             workPatch.userEditedBold = true;
             setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
             refreshLivePreview.run();
         });
         btnSpacing.setOnClickListener(v -> {
+            userModifiedStyle[0] = true;
             workPatch.letterSpacingEm = nextLetterSpacing(workPatch.letterSpacingEm);
             btnSpacing.setText(spacingLabel(workPatch.letterSpacingEm));
             refreshLivePreview.run();
         });
         btnAlign.setOnClickListener(v -> {
+            userModifiedStyle[0] = true;
             workPatch.alignment = (workPatch.alignment + 1) % 3;
             btnAlign.setText(alignLabel(workPatch.alignment));
             refreshLivePreview.run();
@@ -1975,6 +2007,7 @@ public class CopyActivity extends BaseActivity {
                 new ProColorPickerDialog.Callback() {
                     @Override
                     public void onColorPicked(int color, boolean isTransparent) {
+                        userModifiedStyle[0] = true;
                         workPatch.textColor = color;
                         workPatch.userEditedTextColor = true;
                         styleColorChip(btnTextCol, color);
@@ -1984,6 +2017,7 @@ public class CopyActivity extends BaseActivity {
                     @Override
                     public void onRequestScreenEyedropper() {
                         launchScreenEyedropperForDialog(dlgRef[0], pickedColor -> {
+                            userModifiedStyle[0] = true;
                             workPatch.textColor = pickedColor;
                             workPatch.userEditedTextColor = true;
                             styleColorChip(btnTextCol, pickedColor);
@@ -1997,6 +2031,7 @@ public class CopyActivity extends BaseActivity {
                 new ProColorPickerDialog.Callback() {
                     @Override
                     public void onColorPicked(int color, boolean isTransparent) {
+                        userModifiedStyle[0] = true;
                         workPatch.transparentBg = isTransparent;
                         if (!isTransparent) {
                             workPatch.bgColor = color;
@@ -2011,6 +2046,7 @@ public class CopyActivity extends BaseActivity {
                     @Override
                     public void onRequestScreenEyedropper() {
                         launchScreenEyedropperForDialog(dlgRef[0], pickedColor -> {
+                            userModifiedStyle[0] = true;
                             workPatch.transparentBg = false;
                             workPatch.bgColor = pickedColor;
                             workPatch.bgColorEnd = pickedColor;
@@ -2068,6 +2104,10 @@ public class CopyActivity extends BaseActivity {
             dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
         }
 
+        btnRevertNative.setOnClickListener(v -> {
+            dialog.dismiss();
+            revertSingleNodeToOriginal(nodeView);
+        });
         btnCancel.setOnClickListener(v -> dialog.dismiss());
         btnDelete.setOnClickListener(v -> {
             dialog.dismiss();
@@ -2082,6 +2122,12 @@ public class CopyActivity extends BaseActivity {
         btnApply.setOnClickListener(v -> {
             String newText = et.getText() != null ? et.getText().toString() : "";
             dialog.dismiss();
+            // If user restored exact original text without custom styling, remove overlay patch -> 100% untouched original pixels!
+            if (!useLiveEdit[0] && !userModifiedStyle[0]
+                    && TextUtils.equals(newText, nodeView.getOriginalText())) {
+                revertSingleNodeToOriginal(nodeView);
+                return;
+            }
             boolean isDelete = newText.isEmpty();
             workPatch.newText = newText;
             workPatch.isDeleted = isDelete;
@@ -2095,6 +2141,33 @@ public class CopyActivity extends BaseActivity {
 
         refreshLivePreview.run();
         dialog.show();
+    }
+
+    private void revertSingleNodeToOriginal(CopyNodeView nodeView) {
+        if (nodeView == null) return;
+        String nodeKey = nodeView.getNodeKey();
+        boolean hadVisual = mPatchLayerView != null && mPatchLayerView.findPatchById(nodeKey) != null;
+        boolean hadF12 = mF12EditedTexts.containsKey(nodeKey);
+        if (!hadVisual && !hadF12) return;
+        if (hadVisual) {
+            TextPatch prev = mPatchLayerView.findPatchById(nodeKey);
+            mUndoStack.add(new EditUndoRecord(EditUndoRecord.TYPE_VISUAL_PATCH, nodeKey,
+                    getScreenRectForNode(nodeView), nodeView.getOriginalText(), nodeView.getText(),
+                    hadF12, prev, null));
+            mPatchLayerView.removePatchById(nodeKey);
+        }
+        if (hadF12) {
+            long reqId = sEditReqSeq.incrementAndGet();
+            Rect sr = getScreenRectForNode(nodeView);
+            sendEditBroadcastDirect(reqId, mSourcePackage, "restore", nodeView.getOriginalText(), nodeView.getOriginalText(), false, sr);
+            sendEditViaShellAsync(reqId, mSourcePackage, "restore", nodeView.getOriginalText(), nodeView.getOriginalText(), false, sr);
+            mF12EditedTexts.remove(nodeKey);
+            mF12HiddenViews.remove(nodeKey);
+        }
+        nodeView.setEditedText(nodeView.getOriginalText());
+        nodeView.setEditState(CopyNodeView.EDIT_STATE_NONE);
+        updateStatusHint();
+        ToastUtil.show("已还原为原图原始效果");
     }
 
     /**
@@ -2309,30 +2382,36 @@ public class CopyActivity extends BaseActivity {
         styleColorChip(btnTextCol, workPatch.textColor);
         styleColorChip(btnBgCol, workPatch.transparentBg ? Color.TRANSPARENT : workPatch.bgColor);
 
+        final boolean[] userModifiedStyle = new boolean[]{false};
         final AlertDialog[] dlgRef = new AlertDialog[1];
 
         btnSizeDown.setOnClickListener(v -> {
+            userModifiedStyle[0] = true;
             workPatch.textSizePx = Math.max(9f * density, workPatch.textSizePx - 1f * density);
             tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
             refreshLivePreview.run();
         });
         btnSizeUp.setOnClickListener(v -> {
+            userModifiedStyle[0] = true;
             workPatch.textSizePx = Math.min(56f * density, workPatch.textSizePx + 1f * density);
             tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
             refreshLivePreview.run();
         });
         btnBold.setOnClickListener(v -> {
+            userModifiedStyle[0] = true;
             workPatch.isBold = !workPatch.isBold;
             workPatch.userEditedBold = true;
             setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
             refreshLivePreview.run();
         });
         btnSpacing.setOnClickListener(v -> {
+            userModifiedStyle[0] = true;
             workPatch.letterSpacingEm = nextLetterSpacing(workPatch.letterSpacingEm);
             btnSpacing.setText(spacingLabel(workPatch.letterSpacingEm));
             refreshLivePreview.run();
         });
         btnAlign.setOnClickListener(v -> {
+            userModifiedStyle[0] = true;
             workPatch.alignment = (workPatch.alignment + 1) % 3;
             btnAlign.setText(alignLabel(workPatch.alignment));
             refreshLivePreview.run();
@@ -2343,6 +2422,7 @@ public class CopyActivity extends BaseActivity {
                 new ProColorPickerDialog.Callback() {
                     @Override
                     public void onColorPicked(int color, boolean isTransparent) {
+                        userModifiedStyle[0] = true;
                         workPatch.textColor = color;
                         workPatch.userEditedTextColor = true;
                         styleColorChip(btnTextCol, color);
@@ -2352,6 +2432,7 @@ public class CopyActivity extends BaseActivity {
                     @Override
                     public void onRequestScreenEyedropper() {
                         launchScreenEyedropperForDialog(dlgRef[0], pickedColor -> {
+                            userModifiedStyle[0] = true;
                             workPatch.textColor = pickedColor;
                             workPatch.userEditedTextColor = true;
                             styleColorChip(btnTextCol, pickedColor);
@@ -2365,6 +2446,7 @@ public class CopyActivity extends BaseActivity {
                 new ProColorPickerDialog.Callback() {
                     @Override
                     public void onColorPicked(int color, boolean isTransparent) {
+                        userModifiedStyle[0] = true;
                         workPatch.transparentBg = isTransparent;
                         if (!isTransparent) {
                             workPatch.bgColor = color;
@@ -2379,6 +2461,7 @@ public class CopyActivity extends BaseActivity {
                     @Override
                     public void onRequestScreenEyedropper() {
                         launchScreenEyedropperForDialog(dlgRef[0], pickedColor -> {
+                            userModifiedStyle[0] = true;
                             workPatch.transparentBg = false;
                             workPatch.bgColor = pickedColor;
                             workPatch.bgColorEnd = pickedColor;

@@ -166,15 +166,23 @@ public final class TextPatchStyleEstimator {
         }
         boolean hasProtectedIcon = iconColsCount > 0 && iconColsCount < rw * 0.72f;
 
-        // Compute maxDist strictly inside NON-ICON text region so bright orange icons never distort text threshold!
-        int textMaxDist = 0;
+        // Compute robust P75 distance inside NON-ICON text region (completely immune to 5% colorful emoji outliers!)
+        int[] nonBgDists = new int[sampleCols * sampleRows];
+        int nonBgCount = 0;
         for (int ry = 0; ry < sampleRows; ry++) {
             int rowBase = ry * sampleCols;
             for (int rx = 0; rx < sampleCols; rx++) {
                 if (hasProtectedIcon && iconSampleCols[rx]) continue;
                 int d = distGrid[rowBase + rx];
-                if (d > textMaxDist) textMaxDist = d;
+                if (d >= 24) {
+                    nonBgDists[nonBgCount++] = d;
+                }
             }
+        }
+        int textP75Dist = 90;
+        if (nonBgCount > 0) {
+            Arrays.sort(nonBgDists, 0, nonBgCount);
+            textP75Dist = nonBgDists[Math.min(nonBgCount - 1, (int) (nonBgCount * 0.75f))];
         }
 
         // Detect valid horizontal text-column range (excluding icons!)
@@ -206,8 +214,8 @@ public final class TextPatchStyleEstimator {
             }
         }
 
-        // Adaptive stroke threshold inside the text zone (catches BOTH dark titles AND lighter gray subtitles!)
-        int lowBandThresh = Math.max(32, Math.round(textMaxDist * 0.24f));
+        // Robust adaptive stroke threshold (catches pale gray subtitles EVEN when bright colorful emojis sit inline!)
+        int lowBandThresh = clamp(Math.round(textP75Dist * 0.34f), 24, 52);
         int[] rowInkAll = new int[sampleRows];
         int[] colInkAll = new int[sampleCols];
         int maxRowInkAll = 0;
@@ -297,9 +305,10 @@ public final class TextPatchStyleEstimator {
             int r1 = bands.get(bIdx)[1];
             String lineHint = bIdx < origLines.length ? origLines[bIdx] : origLines[origLines.length - 1];
             TextPatch.LineStyle ls = measureSingleBandStyle(
-                    distGrid, colorGrid, sampleCols, r0, r1, textColStart, textColEnd,
+                    bmp, bx0, by0,
+                    distGrid, colorGrid, sampleCols, sampleRows, r0, r1, textColStart, textColEnd,
                     stepX, stepY, sx, sy, rw, rh, boxInView.height(), outPatch.bgColor,
-                    lineHint, density, outPatch.padLeftPx, outPatch.padRightPx);
+                    lowBandThresh, lineHint, density, outPatch.padLeftPx, outPatch.padRightPx);
             if (ls != null) {
                 outPatch.lineStyles.add(ls);
             }
@@ -330,9 +339,9 @@ public final class TextPatchStyleEstimator {
         }
 
         // 6. Build DefuSnap-grade stroke-mask bidirectional inpainted background patch
-        //    (NEVER erases protected icons, preserves diagonal watermarks & subtle textures!)
+        //    (NEVER erases protected icons, cleans pale gray AA halos + emojis, preserves faint watermarks!)
         if (!outPatch.customBgOverride && !outPatch.transparentBg && rw <= 1600 && rh <= 900) {
-            int eraseThresh = Math.max(30, Math.round(textMaxDist * 0.22f));
+            int eraseThresh = clamp(Math.round(textP75Dist * 0.28f), 22, 46);
             outPatch.inpaintedBgPatch = buildInpaintedBgPatch(bmp, bx0, by0, rw, rh,
                     outPatch.bgColor, outPatch.bgColorEnd, outPatch.hasGradientBg,
                     outPatch.horizontalGradient, eraseThresh, hasProtectedIcon ? iconFullCols : null);
@@ -447,95 +456,133 @@ public final class TextPatchStyleEstimator {
     }
 
     private static TextPatch.LineStyle measureSingleBandStyle(
-            int[] distGrid, int[] colorGrid, int sampleCols,
+            Bitmap bmp, int bx0, int by0,
+            int[] distGrid, int[] colorGrid, int sampleCols, int sampleRows,
             int r0, int r1, int c0, int c1,
             int stepX, int stepY, float sx, float sy,
-            int rw, int rh, int boxViewH, int bgColor,
+            int rw, int rh, int boxViewH, int bgColor, int lowBandThresh,
             String lineHint, float density, float defaultPadL, float defaultPadR) {
 
-        int bandMaxDist = 0;
-        for (int ry = r0; ry <= r1; ry++) {
-            int rowBase = ry * sampleCols;
-            for (int rx = c0; rx <= c1; rx++) {
-                int d = distGrid[rowBase + rx];
-                if (d > bandMaxDist) bandMaxDist = d;
-            }
-        }
-        if (bandMaxDist < 26) return null;
-
-        int coreThresh = Math.max(30, Math.round(bandMaxDist * 0.42f));
         int bandRows = r1 - r0 + 1;
-        int[] bRowInk = new int[bandRows];
-        int maxBRowInk = 0;
-        int maxCap = Math.min(4096, bandRows * Math.max(1, c1 - c0 + 1));
-        int[] fgDist = new int[maxCap];
-        int[] fgColor = new int[maxCap];
-        int fgCount = 0;
-        int[] hRuns = new int[1024];
-        int hRunN = 0;
-        int[] vRuns = new int[1024];
-        int vRunN = 0;
-        int firstCol = -1, lastCol = -1;
+        int bandCols = Math.max(1, c1 - c0 + 1);
+        int[] bandDists = new int[bandRows * bandCols];
+        int bandNonBg = 0;
+        int firstAnyCol = -1;
+        int lastAnyCol = -1;
 
         for (int ry = r0; ry <= r1; ry++) {
             int rowBase = ry * sampleCols;
-            int curRun = 0;
             for (int rx = c0; rx <= c1; rx++) {
                 int d = distGrid[rowBase + rx];
-                if (d >= coreThresh) {
-                    bRowInk[ry - r0]++;
-                    if (firstCol < 0 || rx < firstCol) firstCol = rx;
-                    if (rx > lastCol) lastCol = rx;
-                    curRun++;
-                    if (fgCount < maxCap) {
-                        fgDist[fgCount] = d;
-                        fgColor[fgCount] = colorGrid[rowBase + rx];
-                        fgCount++;
-                    }
-                } else if (curRun > 0) {
-                    if (hRunN < hRuns.length) hRuns[hRunN++] = curRun * stepX;
-                    curRun = 0;
+                if (d >= 24) {
+                    bandDists[bandNonBg++] = d;
+                }
+                if (d >= lowBandThresh) {
+                    if (firstAnyCol < 0 || rx < firstAnyCol) firstAnyCol = rx;
+                    if (rx > lastAnyCol) lastAnyCol = rx;
                 }
             }
-            if (curRun > 0 && hRunN < hRuns.length) hRuns[hRunN++] = curRun * stepX;
-            if (bRowInk[ry - r0] > maxBRowInk) maxBRowInk = bRowInk[ry - r0];
+        }
+        if (bandNonBg < 4) return null;
+
+        // 1. Robust P75 band contrast (completely immune to inline colorful emojis like 🎇 / 🎉 / 🔥 / @mentions!)
+        Arrays.sort(bandDists, 0, bandNonBg);
+        int bandP75 = bandDists[Math.min(bandNonBg - 1, (int) (bandNonBg * 0.75f))];
+        if (bandP75 < 24) return null;
+        int coreThresh = clamp(Math.round(bandP75 * 0.50f), 26, 68);
+
+        // 2. Dominant Stroke-Core Color via Ridge-Maximum 3D RGB Histogram Clustering:
+        //    Only local contrast ridges (stroke centers, excluding 50%-alpha AA edge halos) vote into 11x11x11 RGB bins.
+        //    The largest 3x3x3 color cluster ALWAYS wins -> pale gray text (#B2B2B2) beats bright red emoji outliers (🎇)!
+        final int BINS = 11; // 0..255 divided by 24 => 0..10
+        int[] hist = new int[BINS * BINS * BINS];
+        int ridgeCap = Math.min(4096, bandRows * bandCols);
+        int[] ridgeColors = new int[ridgeCap];
+        int ridgeCount = 0;
+
+        for (int ry = r0; ry <= r1; ry++) {
+            int rowBase = ry * sampleCols;
+            int upBase = Math.max(0, ry - 1) * sampleCols;
+            int dnBase = Math.min(sampleRows - 1, ry + 1) * sampleCols;
+            for (int rx = c0; rx <= c1; rx++) {
+                int d = distGrid[rowBase + rx];
+                if (d < coreThresh) continue;
+                int dL = rx > c0 ? distGrid[rowBase + rx - 1] : 0;
+                int dR = rx < c1 ? distGrid[rowBase + rx + 1] : 0;
+                int dU = distGrid[upBase + rx];
+                int dD = distGrid[dnBase + rx];
+                boolean isRidge = (d >= dL && d >= dR) || (d >= dU && d >= dD);
+                if (!isRidge) continue;
+                int c = colorGrid[rowBase + rx];
+                int br = Math.min(BINS - 1, Color.red(c) / 24);
+                int bg = Math.min(BINS - 1, Color.green(c) / 24);
+                int bb = Math.min(BINS - 1, Color.blue(c) / 24);
+                hist[(br * BINS + bg) * BINS + bb]++;
+                if (ridgeCount < ridgeCap) {
+                    ridgeColors[ridgeCount++] = c;
+                }
+            }
         }
 
-        for (int rx = c0; rx <= c1; rx++) {
-            int curRun = 0;
+        // Fallback if tiny box had too few ridge pixels: include all core pixels
+        if (ridgeCount < 6) {
+            Arrays.fill(hist, 0);
+            ridgeCount = 0;
             for (int ry = r0; ry <= r1; ry++) {
-                if (distGrid[ry * sampleCols + rx] >= coreThresh) {
-                    curRun++;
-                } else if (curRun > 0) {
-                    if (vRunN < vRuns.length) vRuns[vRunN++] = curRun * stepY;
-                    curRun = 0;
+                int rowBase = ry * sampleCols;
+                for (int rx = c0; rx <= c1; rx++) {
+                    if (distGrid[rowBase + rx] < coreThresh) continue;
+                    int c = colorGrid[rowBase + rx];
+                    int br = Math.min(BINS - 1, Color.red(c) / 24);
+                    int bg = Math.min(BINS - 1, Color.green(c) / 24);
+                    int bb = Math.min(BINS - 1, Color.blue(c) / 24);
+                    hist[(br * BINS + bg) * BINS + bb]++;
+                    if (ridgeCount < ridgeCap) {
+                        ridgeColors[ridgeCount++] = c;
+                    }
                 }
             }
-            if (curRun > 0 && vRunN < vRuns.length) vRuns[vRunN++] = curRun * stepY;
         }
 
-        // Trim thin AA fringe rows inside this line band
-        int activeMin = Math.max(2, Math.round(maxBRowInk * 0.14f));
-        int tightTop = r0, tightBot = r1;
-        for (int i = 0; i < bandRows; i++) {
-            if (bRowInk[i] >= activeMin) { tightTop = r0 + i; break; }
-        }
-        for (int i = bandRows - 1; i >= 0; i--) {
-            if (bRowInk[i] >= activeMin) { tightBot = r0 + i; break; }
-        }
-        float glyphCoreBmpPx = Math.max(6f, (tightBot - tightTop + 1) * stepY);
-
-        // Extract top-25% stroke-core color for THIS line!
-        int lineColor = Color.parseColor("#1F2329");
-        if (fgCount >= 4) {
-            int[] sorted = Arrays.copyOf(fgDist, fgCount);
-            Arrays.sort(sorted);
-            int cutoff = sorted[Math.max(0, (int) (fgCount * 0.75f))];
-            int[] rs = new int[fgCount], gs = new int[fgCount], bs = new int[fgCount];
+        int lineColor;
+        if (ridgeCount >= 4) {
+            int bestSum = -1, bestR = 0, bestG = 0, bestB = 0;
+            for (int br = 0; br < BINS; br++) {
+                for (int bg = 0; bg < BINS; bg++) {
+                    for (int bb = 0; bb < BINS; bb++) {
+                        int center = hist[(br * BINS + bg) * BINS + bb];
+                        if (center == 0) continue;
+                        int sum = 0;
+                        for (int dr = -1; dr <= 1; dr++) {
+                            int nr = br + dr;
+                            if (nr < 0 || nr >= BINS) continue;
+                            for (int dg = -1; dg <= 1; dg++) {
+                                int ng = bg + dg;
+                                if (ng < 0 || ng >= BINS) continue;
+                                for (int db = -1; db <= 1; db++) {
+                                    int nb = bb + db;
+                                    if (nb < 0 || nb >= BINS) continue;
+                                    sum += hist[(nr * BINS + ng) * BINS + nb];
+                                }
+                            }
+                        }
+                        if (sum > bestSum) {
+                            bestSum = sum;
+                            bestR = br;
+                            bestG = bg;
+                            bestB = bb;
+                        }
+                    }
+                }
+            }
+            int[] rs = new int[ridgeCount], gs = new int[ridgeCount], bs = new int[ridgeCount];
             int cn = 0;
-            for (int i = 0; i < fgCount; i++) {
-                if (fgDist[i] >= cutoff) {
-                    int c = fgColor[i];
+            for (int i = 0; i < ridgeCount; i++) {
+                int c = ridgeColors[i];
+                int br = Math.min(BINS - 1, Color.red(c) / 24);
+                int bg = Math.min(BINS - 1, Color.green(c) / 24);
+                int bb = Math.min(BINS - 1, Color.blue(c) / 24);
+                if (Math.abs(br - bestR) <= 1 && Math.abs(bg - bestG) <= 1 && Math.abs(bb - bestB) <= 1) {
                     rs[cn] = Color.red(c);
                     gs[cn] = Color.green(c);
                     bs[cn] = Color.blue(c);
@@ -547,18 +594,108 @@ public final class TextPatchStyleEstimator {
                 Arrays.sort(gs, 0, cn);
                 Arrays.sort(bs, 0, cn);
                 lineColor = Color.rgb(rs[cn / 2], gs[cn / 2], bs[cn / 2]);
+            } else {
+                int lum = (Color.red(bgColor) * 30 + Color.green(bgColor) * 59 + Color.blue(bgColor) * 11) / 100;
+                lineColor = lum >= 135 ? Color.parseColor("#1F2329") : Color.WHITE;
             }
         } else {
             int lum = (Color.red(bgColor) * 30 + Color.green(bgColor) * 59 + Color.blue(bgColor) * 11) / 100;
             lineColor = lum >= 135 ? Color.parseColor("#1F2329") : Color.WHITE;
         }
 
+        // 3. Exact Native 1:1 Pixel-Resolution Glyph Height, Baseline & Stroke Width (ONLY lineColor-matched pixels!)
+        //    Eliminates BOTH stepX=3 wide-box boldness inflation AND inline colorful emoji interference!
+        int lineDistFromBg = Math.max(30, colorDist(lineColor, bgColor));
+        int matchTol = clamp(Math.round(lineDistFromBg * 0.45f), 48, 125);
+        int minStrokeDist = clamp(Math.round(lineDistFromBg * 0.42f), 22, 65);
+
+        int yStartPx = clamp(r0 * stepY - stepY, 0, rh - 1);
+        int yEndPx = clamp((r1 + 1) * stepY + stepY, yStartPx, rh - 1);
+        int xStartPx = clamp((firstAnyCol >= 0 ? firstAnyCol : c0) * stepX, 0, rw - 1);
+        int xEndPx = clamp(((lastAnyCol >= 0 ? lastAnyCol : c1) + 1) * stepX, xStartPx, rw - 1);
+        int nativeH = Math.max(1, yEndPx - yStartPx + 1);
+        int nativeW = Math.max(1, xEndPx - xStartPx + 1);
+
+        int[] nativeRowInk = new int[nativeH];
+        int maxNativeRowInk = 0;
+        int[] hRuns = new int[1024];
+        int hRunN = 0;
+        int[] vRuns = new int[1024];
+        int vRunN = 0;
+
+        // Horizontal 1:1 scan across every row (or up to 48 rows) for exact glyph top/bottom & native horizontal strokes
+        int yScanStep = Math.max(1, nativeH / 48);
+        int[] rowBuf = new int[nativeW];
+        for (int dy = 0; dy < nativeH; dy += yScanStep) {
+            bmp.getPixels(rowBuf, 0, nativeW, bx0 + xStartPx, by0 + yStartPx + dy, nativeW, 1);
+            int curRun = 0;
+            int inkCnt = 0;
+            for (int dx = 0; dx < nativeW; dx++) {
+                int p = rowBuf[dx];
+                boolean isTextStroke = colorDist(p, bgColor) >= minStrokeDist
+                        && colorDist(p, lineColor) <= matchTol;
+                if (isTextStroke) {
+                    inkCnt++;
+                    curRun++;
+                } else if (curRun > 0) {
+                    if (hRunN < hRuns.length) hRuns[hRunN++] = curRun;
+                    curRun = 0;
+                }
+            }
+            if (curRun > 0 && hRunN < hRuns.length) hRuns[hRunN++] = curRun;
+            nativeRowInk[dy] = inkCnt;
+            if (inkCnt > maxNativeRowInk) maxNativeRowInk = inkCnt;
+        }
+
+        // Vertical 1:1 scan across up to 80 evenly spaced columns for exact vertical stroke thickness
+        int xColStep = Math.max(1, nativeW / 80);
+        int[] colBuf = new int[nativeH];
+        for (int dx = 0; dx < nativeW; dx += xColStep) {
+            bmp.getPixels(colBuf, 0, 1, bx0 + xStartPx + dx, by0 + yStartPx, 1, nativeH);
+            int curRun = 0;
+            for (int dy = 0; dy < nativeH; dy++) {
+                int p = colBuf[dy];
+                boolean isTextStroke = colorDist(p, bgColor) >= minStrokeDist
+                        && colorDist(p, lineColor) <= matchTol;
+                if (isTextStroke) {
+                    curRun++;
+                } else if (curRun > 0) {
+                    if (vRunN < vRuns.length) vRuns[vRunN++] = curRun;
+                    curRun = 0;
+                }
+            }
+            if (curRun > 0 && vRunN < vRuns.length) vRuns[vRunN++] = curRun;
+        }
+
+        // Trim faint AA fringe rows from exact nativeRowInk to get true CJK/Latin glyph core height
+        int tightTopPx = yStartPx;
+        int tightBotPx = yEndPx;
+        if (maxNativeRowInk >= 2) {
+            int activeMin = Math.max(2, Math.round(maxNativeRowInk * 0.14f));
+            for (int dy = 0; dy < nativeH; dy += yScanStep) {
+                if (nativeRowInk[dy] >= activeMin) {
+                    tightTopPx = yStartPx + dy;
+                    break;
+                }
+            }
+            for (int dy = ((nativeH - 1) / yScanStep) * yScanStep; dy >= 0; dy -= yScanStep) {
+                if (nativeRowInk[dy] >= activeMin) {
+                    tightBotPx = yStartPx + dy;
+                    break;
+                }
+            }
+        }
+        float glyphCoreBmpPx = Math.max(6f, (tightBotPx - tightTopPx + 1));
+
         boolean lineBold = false;
-        if (hRunN >= 4 && vRunN >= 4 && glyphCoreBmpPx >= 10f) {
+        if (hRunN >= 6 && vRunN >= 6 && glyphCoreBmpPx >= 12f) {
             Arrays.sort(hRuns, 0, hRunN);
             Arrays.sort(vRuns, 0, vRunN);
-            float ratio = Math.min(hRuns[hRunN / 2], vRuns[vRunN / 2]) / glyphCoreBmpPx;
-            lineBold = ratio >= 0.132f;
+            float medH = hRuns[hRunN / 2];
+            float medV = vRuns[vRunN / 2];
+            float ratio = Math.min(medH, medV) / glyphCoreBmpPx;
+            // Strict dual-axis 1:1 native stroke ratio: regular text ~0.06-0.10, genuine bold >= 0.145!
+            lineBold = (Math.min(medH, medV) >= 4f && ratio >= 0.145f);
         }
 
         float measuredViewH = glyphCoreBmpPx / sy;
@@ -567,9 +704,10 @@ public final class TextPatchStyleEstimator {
         float maxPx = Math.max(14f * density, Math.min(44f * density, boxViewH * 0.72f));
         exactSizePx = Math.max(minPx, Math.min(maxPx, exactSizePx));
 
-        float midRowPx = ((tightTop + tightBot + 1) * 0.5f) * stepY;
+        float midRowPx = (tightTopPx + tightBotPx + 1) * 0.5f;
         float centerYFrac = Math.max(0.12f, Math.min(0.88f, midRowPx / Math.max(1f, (float) rh)));
-        float linePadL = firstCol >= 0 ? Math.max(1f, (firstCol * stepX) / sx) : defaultPadL;
+        // Use true leftmost content column (including leading text/emoji) so replacement stays flush left!
+        float linePadL = firstAnyCol >= 0 ? Math.max(1f, (firstAnyCol * stepX) / sx) : defaultPadL;
         return new TextPatch.LineStyle(exactSizePx, lineColor, lineBold, centerYFrac, linePadL, defaultPadR);
     }
 
