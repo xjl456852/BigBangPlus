@@ -68,9 +68,12 @@ public class TextPatch {
     public boolean isBold = false;
     public int alignment = ALIGN_LEFT;
     public float letterSpacingEm = 0f;
-    // Preserves Android singleLine / maxLines + END ellipsis so editing ellipsized Accessibility TextViews
-    // (whose getText() returns the full 50+ char string!) NEVER wraps onto 2 lines or shrinks the font!
-    public boolean singleLineMode = false;
+    // Preserves Android singleLine / maxLines + END ellipsis:
+    //   - ellipsizeOverflow: true ONLY when original text genuinely overflowed the box (e.g. iHN+ subtitle) -> add "…"
+    //   - compactSingleLine: true for tight 1-line boxes (e.g. ¥3174.01 / 335274.02) -> stay 1 line WITHOUT "…"
+    public boolean ellipsizeOverflow = false;
+    public boolean compactSingleLine = false;
+    public boolean visualTextMismatch = false;
     public boolean origHadNewline = false;
     public int maxVisualLines = 0;
 
@@ -112,7 +115,9 @@ public class TextPatch {
         p.isBold = isBold;
         p.alignment = alignment;
         p.letterSpacingEm = letterSpacingEm;
-        p.singleLineMode = singleLineMode;
+        p.ellipsizeOverflow = ellipsizeOverflow;
+        p.compactSingleLine = compactSingleLine;
+        p.visualTextMismatch = visualTextMismatch;
         p.origHadNewline = origHadNewline;
         p.maxVisualLines = maxVisualLines;
         p.padLeftPx = padLeftPx;

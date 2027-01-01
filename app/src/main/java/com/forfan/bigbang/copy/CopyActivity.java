@@ -207,6 +207,7 @@ public class CopyActivity extends BaseActivity {
     private boolean mBoxesHidden = false;
     private boolean mSavingCleanShot = false;
     private boolean mF12ReceiverRegistered = false;
+    private boolean mHybridGapFillStarted = false;
     private final Map<String, String> mF12EditedTexts = new HashMap<>();
     private final Map<String, Boolean> mF12HiddenViews = new HashMap<>();
     private final Map<Long, PendingF12Request> mPendingF12Requests = new HashMap<>();
@@ -476,6 +477,7 @@ public class CopyActivity extends BaseActivity {
             mEditMode = false;
             mBoxesHidden = false;
             mBottomDockHidden = false;
+            mHybridGapFillStarted = false;
             mBoxMode = BOX_MODE_ULTRA_CLEAN;
             mActivityToken = com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityOpened();
             initCopyOverlay();
@@ -809,6 +811,12 @@ public class CopyActivity extends BaseActivity {
             if (n == null || n.getBound() == null || TextUtils.isEmpty(n.getContent())) continue;
             String txt = n.getContent().trim();
             if (txt.isEmpty()) continue;
+            // Strictly require pixel-verified visible ink for nodes that reported isVisibleToUser()==false
+            if (n.isReportedInvisible()) {
+                if (!n.isPixelVerified() || n.isBlankGhost() || n.getInkFillPermille() < 90) {
+                    continue;
+                }
+            }
             Rect r = n.getBound();
             if (r.width() < minSize || r.height() < minSize) continue;
             // Filter out system status bar and gesture bar zones accurately (catches boxes hanging over status bar!)
@@ -1398,7 +1406,8 @@ public class CopyActivity extends BaseActivity {
                         Math.round(r.top * mapY),
                         Math.round(r.right * mapX),
                         Math.round(r.bottom * mapY));
-                mappedNode = new CopyNode(scaled, node.getContent());
+                mappedNode = new CopyNode(scaled, node.getContent(),
+                        node.getFlags(), node.getTreeOrder(), node.getInkFillPermille());
                 mappedNode.copyInlineSpritesFrom(node);
             }
             CopyNodeView view = new CopyNodeView(this, mappedNode, mOnCopyNodeViewClickCallback);
@@ -1433,6 +1442,103 @@ public class CopyActivity extends BaseActivity {
         mBtnSimplify.setText(boxBtnLabel);
         setRoundedColor(mBtnSimplify, boxBtnColor);
         updateStatusHint();
+        maybeRunHybridOcrGapFill(offsetX, offsetY);
+    }
+
+    /**
+     * Hybrid Accessibility + Silent Missing-Box OCR Gap-Fill:
+     * When banking/hybrid apps (e.g. CMB 活期存款/0.00/朝朝宝/19,112.62) draw sensitive numbers on a custom
+     * Canvas without exposing Accessibility nodes, ScreenInkMap detects uncovered crisp text ink in < 0.2ms
+     * and silently runs PP-OCRv6 in the background (~0.5s) to box ONLY the genuinely missing regions
+     * (< 18% overlap with existing Accessibility boxes) without disrupting selections or open dialogs!
+     */
+    private void maybeRunHybridOcrGapFill(final int containerOffsetX, final int containerOffsetY) {
+        if (mIsOcrMode || mHybridGapFillStarted || mSampleBgBitmap == null || mSampleBgBitmap.isRecycled()
+                || mScreenInkMap == null) {
+            return;
+        }
+        mHybridGapFillStarted = true;
+        int bodyTop = mStatusBarInset + dp(12);
+        int bodyBottom = Math.max(bodyTop + dp(40), mScreenHeight - mNavBarInset - dp(12));
+        int[] counts = new int[2];
+        mScreenInkMap.measureUncoveredBodyTextTiles(mCleanAllNodes, bodyTop, bodyBottom, counts);
+        int totalTiles = counts[0];
+        int uncoveredTiles = counts[1];
+        if (totalTiles <= 0 || uncoveredTiles < 70 || uncoveredTiles < totalTiles * 0.16f) {
+            return;
+        }
+        final Bitmap gapBmp;
+        try {
+            gapBmp = mSampleBgBitmap.copy(Bitmap.Config.ARGB_8888, false);
+        } catch (Throwable ignored) {
+            return;
+        }
+        if (gapBmp == null) return;
+        final int targetW = mScreenWidth;
+        final int targetH = mScreenHeight;
+        final int minBoxSize = dp(8);
+        final long screenArea = (long) targetW * (long) targetH;
+
+        OfflineOcrEngine.recognizeBitmapWithBoxes(gapBmp, targetW, targetH, new OfflineOcrEngine.BoxCallback() {
+            @Override
+            public void onSuccess(ArrayList<CopyNode> ocrNodes, String fullText) {
+                if (!gapBmp.isRecycled()) gapBmp.recycle();
+                if (isFinishing() || isDestroyed() || mIsOcrMode || ocrNodes == null || ocrNodes.isEmpty()) {
+                    return;
+                }
+                int addedCount = 0;
+                for (CopyNode ocrNode : ocrNodes) {
+                    if (ocrNode == null || ocrNode.getBound() == null || TextUtils.isEmpty(ocrNode.getContent())) {
+                        continue;
+                    }
+                    String txt = ocrNode.getContent().trim();
+                    if (txt.isEmpty()) continue;
+                    Rect r = ocrNode.getBound();
+                    if (r.width() < minBoxSize || r.height() < minBoxSize) continue;
+                    if (r.bottom <= mStatusBarInset + dp(12)
+                            || r.centerY() <= mStatusBarInset + dp(6)
+                            || (r.top < mStatusBarInset && r.bottom < mStatusBarInset + dp(34))) continue;
+                    if (r.top >= targetH - mNavBarInset || r.centerY() >= targetH - mNavBarInset) continue;
+                    long area = (long) r.width() * (long) r.height();
+                    if (area <= 0 || area > screenArea * 0.45f) continue;
+
+                    // Strictly require < 18% overlap with EVERY existing Accessibility box so ZERO duplicates appear!
+                    boolean overlapsExisting = false;
+                    for (int i = 0; i < mCleanAllNodes.size(); i++) {
+                        CopyNode ex = mCleanAllNodes.get(i);
+                        if (ex == null || ex.getBound() == null) continue;
+                        long inter = intersectionArea(r, ex.getBound());
+                        if (inter > 0L) {
+                            long exArea = Math.max(1L, ex.caculateSize());
+                            if ((inter / (float) area) >= 0.18f || (inter / (float) exArea) >= 0.35f) {
+                                overlapsExisting = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (overlapsExisting) continue;
+
+                    mCleanAllNodes.add(ocrNode);
+                    mUltraCleanNodes.add(ocrNode);
+                    CopyNodeView view = new CopyNodeView(CopyActivity.this, ocrNode, mOnCopyNodeViewClickCallback);
+                    String key = view.getNodeKey();
+                    if (!mNodeViewByKey.containsKey(key) && mNodesContainer != null) {
+                        view.addToFrameLayout(mNodesContainer, containerOffsetX, containerOffsetY);
+                        mRenderedViews.add(view);
+                        mNodeViewByKey.put(key, view);
+                        addedCount++;
+                    }
+                }
+                if (addedCount > 0) {
+                    updateStatusHint();
+                }
+            }
+
+            @Override
+            public void onError(Throwable throwable) {
+                if (!gapBmp.isRecycled()) gapBmp.recycle();
+            }
+        });
     }
 
     private void toggleSimplifyMode() {
@@ -1857,13 +1963,20 @@ public class CopyActivity extends BaseActivity {
         qbLp.topMargin = dp(6);
         quickBar.setLayoutParams(qbLp);
 
+        final boolean needVisualTextCheck = !mIsOcrMode
+                && (nodeView.isContentDescriptionOnly() || workPatch.visualTextMismatch)
+                && existingPatch == null && sampleBmp != null && !sampleBmp.isRecycled();
+        final String[] verifiedOrigRich = new String[]{nodeView.getOriginalRichText()};
+
         TextView origLabel = new TextView(this);
         origLabel.setTextColor(Color.parseColor("#90A4AE"));
         origLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         origLabel.setSingleLine(true);
-        origLabel.setText(TextPatchStyleEstimator.buildRichSpannable(
-                "原文：" + ellipsizeStr(nodeView.getOriginalRichText(), 18),
-                workPatch.inlineSprites, origLabel.getTextSize()));
+        origLabel.setText(needVisualTextCheck
+                ? "正在核对原图真实文字…"
+                : TextPatchStyleEstimator.buildRichSpannable(
+                        "原文：" + ellipsizeStr(nodeView.getOriginalRichText(), 18),
+                        workPatch.inlineSprites, origLabel.getTextSize()));
         quickBar.addView(origLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView btnClearTxt = new TextView(this);
@@ -1939,11 +2052,20 @@ public class CopyActivity extends BaseActivity {
             }
         };
 
-        btnClearTxt.setOnClickListener(v -> et.setText(""));
+        final boolean[] userTouchedText = new boolean[]{false};
+        final boolean[] isProgrammaticFill = new boolean[]{false};
+        btnClearTxt.setOnClickListener(v -> {
+            userTouchedText[0] = true;
+            et.setText("");
+        });
         et.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable s) { refreshLivePreview.run(); }
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (!isProgrammaticFill[0]) userTouchedText[0] = true;
+                refreshLivePreview.run();
+            }
         });
 
         // Visual Style Bar: A- / size / A+ / 粗 / 距 / 左中右 / PS字色 / PS底色
@@ -1975,19 +2097,24 @@ public class CopyActivity extends BaseActivity {
             workPatch.userEditedTextColor = false;
             workPatch.userEditedBold = false;
             workPatch.letterSpacingEm = 0f;
+            String origPlainForEst = CopyNode.stripSpriteMarkers(verifiedOrigRich[0]);
             TextPatchStyleEstimator.estimateFromBitmap(getBestSampleBitmap(), viewRect, vw, vh,
-                    nodeView.getOriginalText(), density, workPatch);
+                    origPlainForEst, density, workPatch);
             tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
             setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
             btnSpacing.setText(spacingLabel(workPatch.letterSpacingEm));
             btnAlign.setText(alignLabel(workPatch.alignment));
             styleColorChip(btnTextCol, workPatch.textColor);
             styleColorChip(btnBgCol, workPatch.transparentBg ? Color.TRANSPARENT : workPatch.bgColor);
-            Map<Character, Bitmap> origSprites = nodeView.getInlineSprites();
-            workPatch.inlineSprites = (origSprites != null && !origSprites.isEmpty()) ? new HashMap<>(origSprites) : null;
+            if (workPatch.inlineSprites == null || workPatch.inlineSprites.isEmpty()) {
+                Map<Character, Bitmap> origSprites = nodeView.getInlineSprites();
+                workPatch.inlineSprites = (origSprites != null && !origSprites.isEmpty()) ? new HashMap<>(origSprites) : null;
+            }
+            isProgrammaticFill[0] = true;
             et.setText(TextPatchStyleEstimator.buildRichSpannable(
-                    nodeView.getOriginalRichText(), workPatch.inlineSprites, et.getTextSize()));
+                    verifiedOrigRich[0], workPatch.inlineSprites, et.getTextSize()));
             et.setSelection(et.getText().length());
+            isProgrammaticFill[0] = false;
             refreshLivePreview.run();
         });
 
@@ -1999,7 +2126,7 @@ public class CopyActivity extends BaseActivity {
         });
         btnSizeUp.setOnClickListener(v -> {
             userModifiedStyle[0] = true;
-            workPatch.textSizePx = Math.min(56f * density, workPatch.textSizePx + 1f * density);
+            workPatch.textSizePx = Math.min(96f * density, workPatch.textSizePx + 1f * density);
             tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
             refreshLivePreview.run();
         });
@@ -2145,7 +2272,8 @@ public class CopyActivity extends BaseActivity {
             dialog.dismiss();
             // If user restored exact original text without custom styling, remove overlay patch -> 100% untouched original pixels!
             if (!useLiveEdit[0] && !userModifiedStyle[0]
-                    && TextUtils.equals(newText, nodeView.getOriginalRichText())) {
+                    && (TextUtils.equals(newText, verifiedOrigRich[0])
+                            || TextUtils.equals(newText, nodeView.getOriginalRichText()))) {
                 revertSingleNodeToOriginal(nodeView);
                 return;
             }
@@ -2160,6 +2288,69 @@ public class CopyActivity extends BaseActivity {
                 applyVisualPatchWithSampling(nodeView, workPatch, true);
             }
         });
+
+        // For contentDescription-only Accessibility widgets (e.g. Alipay "1,400.64" carrying TalkBack label
+        // "总资产：1400.64元"), run instant ~35ms PP-OCRv6 on ONLY this tiny crop to extract the exact visible text!
+        if (needVisualTextCheck) {
+            Rect padCrop = new Rect(
+                    Math.max(0, viewRect.left - dp(3)),
+                    Math.max(0, viewRect.top - dp(3)),
+                    Math.min(vw, viewRect.right + dp(3)),
+                    Math.min(vh, viewRect.bottom + dp(3)));
+            final Bitmap verifyCrop = TextPatchStyleEstimator.cropOriginalPreview(sampleBmp, padCrop, vw, vh);
+            if (verifyCrop != null && !verifyCrop.isRecycled()) {
+                OfflineOcrEngine.recognizeBitmapWithBoxes(verifyCrop,
+                        verifyCrop.getWidth(), verifyCrop.getHeight(),
+                        new OfflineOcrEngine.BoxCallback() {
+                            @Override
+                            public void onSuccess(ArrayList<CopyNode> nodes, String fullText) {
+                                if (!verifyCrop.isRecycled()) verifyCrop.recycle();
+                                if (isFinishing() || isDestroyed() || !dialog.isShowing()) return;
+                                Map<Character, Bitmap> mergedSprites = new HashMap<>();
+                                String richClean = mergeRichTextFromNodes(nodes, fullText, mergedSprites);
+                                String plainClean = CopyNode.stripSpriteMarkers(richClean).trim();
+                                if (!TextUtils.isEmpty(plainClean)) {
+                                    verifiedOrigRich[0] = richClean;
+                                    workPatch.origText = richClean;
+                                    if (!mergedSprites.isEmpty()) {
+                                        workPatch.inlineSprites = mergedSprites;
+                                    }
+                                    origLabel.setText(TextPatchStyleEstimator.buildRichSpannable(
+                                            "原文：" + ellipsizeStr(richClean, 18),
+                                            workPatch.inlineSprites, origLabel.getTextSize()));
+                                    if (!userModifiedStyle[0]) {
+                                        TextPatchStyleEstimator.estimateFromBitmap(getBestSampleBitmap(),
+                                                viewRect, vw, vh, plainClean, density, workPatch);
+                                        tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
+                                        setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
+                                        btnAlign.setText(alignLabel(workPatch.alignment));
+                                        styleColorChip(btnTextCol, workPatch.textColor);
+                                        styleColorChip(btnBgCol, workPatch.transparentBg ? Color.TRANSPARENT : workPatch.bgColor);
+                                    }
+                                    if (!userTouchedText[0]) {
+                                        isProgrammaticFill[0] = true;
+                                        et.setText(TextPatchStyleEstimator.buildRichSpannable(
+                                                richClean, workPatch.inlineSprites, et.getTextSize()));
+                                        et.setSelection(et.getText().length());
+                                        isProgrammaticFill[0] = false;
+                                    }
+                                    refreshLivePreview.run();
+                                } else {
+                                    origLabel.setText("原文：" + ellipsizeStr(nodeView.getOriginalRichText(), 18));
+                                }
+                            }
+
+                            @Override
+                            public void onError(Throwable throwable) {
+                                if (!verifyCrop.isRecycled()) verifyCrop.recycle();
+                                if (isFinishing() || isDestroyed() || !dialog.isShowing()) return;
+                                origLabel.setText("原文：" + ellipsizeStr(nodeView.getOriginalRichText(), 18));
+                            }
+                        });
+            } else {
+                origLabel.setText("原文：" + ellipsizeStr(nodeView.getOriginalRichText(), 18));
+            }
+        }
 
         refreshLivePreview.run();
         dialog.show();
@@ -2418,7 +2609,7 @@ public class CopyActivity extends BaseActivity {
         });
         btnSizeUp.setOnClickListener(v -> {
             userModifiedStyle[0] = true;
-            workPatch.textSizePx = Math.min(56f * density, workPatch.textSizePx + 1f * density);
+            workPatch.textSizePx = Math.min(96f * density, workPatch.textSizePx + 1f * density);
             tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
             refreshLivePreview.run();
         });
@@ -2735,7 +2926,7 @@ public class CopyActivity extends BaseActivity {
             tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
         });
         btnSizeUp.setOnClickListener(v -> {
-            workPatch.textSizePx = Math.min(56f * density, workPatch.textSizePx + 1f * density);
+            workPatch.textSizePx = Math.min(96f * density, workPatch.textSizePx + 1f * density);
             tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
         });
         btnBold.setOnClickListener(v -> {

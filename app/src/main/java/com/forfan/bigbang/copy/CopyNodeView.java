@@ -24,6 +24,7 @@ public class CopyNodeView extends View {
     private final String originalContent;
     private final String originalRichContent;
     private final Map<Character, Bitmap> inlineSprites;
+    private final boolean contentDescriptionOnly;
     private String content;
     private String richContent;
     private boolean selected = false;
@@ -38,6 +39,7 @@ public class CopyNodeView extends View {
         originalContent = copyNode.getContent();
         originalRichContent = copyNode.getRichContent();
         inlineSprites = copyNode.getInlineSprites();
+        contentDescriptionOnly = copyNode.hasMetadata() && !copyNode.isFromText();
         content = originalContent;
         richContent = originalRichContent;
         setContentDescription(content);
@@ -102,6 +104,10 @@ public class CopyNodeView extends View {
 
     public Map<Character, Bitmap> getInlineSprites() {
         return inlineSprites;
+    }
+
+    public boolean isContentDescriptionOnly() {
+        return contentDescriptionOnly;
     }
 
     public String getText() {

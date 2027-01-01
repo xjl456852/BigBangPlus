@@ -629,7 +629,10 @@ public final class OfflineOcrEngine {
             boolean similarHeight = maxH <= minH * 1.45f;
             boolean sameLine = Math.abs(prevCenterY - curCenterY) <= minH * 0.48f;
             int gap = cr.left - pr.right;
-            if (sameLine && similarHeight && gap >= -minH * 0.6f && gap <= minH * 1.15f) {
+            String cTrim = cur.getContent() == null ? "" : cur.getContent().trim();
+            boolean isTrailingChevron = (">".equals(cTrim) || "›".equals(cTrim) || "»".equals(cTrim) || "〉".equals(cTrim))
+                    && gap >= minH * 0.30f;
+            if (sameLine && similarHeight && !isTrailingChevron && gap >= -minH * 0.6f && gap <= minH * 1.15f) {
                 Rect combinedRect = new Rect(
                         Math.min(pr.left, cr.left),
                         Math.min(pr.top, cr.top),

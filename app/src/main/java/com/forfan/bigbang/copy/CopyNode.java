@@ -25,6 +25,7 @@ public class CopyNode implements Parcelable {
     public static final int FLAG_IS_EDIT_TEXT = 1 << 9;
     public static final int FLAG_BRIGHT_CARD = 1 << 10;
     public static final int FLAG_MODAL_SCRIM_CANDIDATE = 1 << 11;
+    public static final int FLAG_REPORTED_INVISIBLE = 1 << 12;
 
     public static final Creator<CopyNode> CREATOR = new Creator<CopyNode>() {
         @Override
@@ -195,6 +196,10 @@ public class CopyNode implements Parcelable {
 
     public boolean isModalScrimCandidate() {
         return (this.flags & FLAG_MODAL_SCRIM_CANDIDATE) != 0;
+    }
+
+    public boolean isReportedInvisible() {
+        return (this.flags & FLAG_REPORTED_INVISIBLE) != 0;
     }
 
     @Override

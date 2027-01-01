@@ -70,7 +70,9 @@ public final class TextPatchStyleEstimator {
         outPatch.padTopPx = Math.max(1f, density * 2f);
         outPatch.padBottomPx = Math.max(1f, density * 2f);
         outPatch.inkCenterYFrac = 0.5f;
-        outPatch.singleLineMode = false;
+        outPatch.ellipsizeOverflow = false;
+        outPatch.compactSingleLine = false;
+        outPatch.visualTextMismatch = false;
         outPatch.origHadNewline = false;
         outPatch.maxVisualLines = 0;
         outPatch.lineStyles.clear();
@@ -364,8 +366,21 @@ public final class TextPatchStyleEstimator {
             boolean origOverflowsOneLine = outPatch.origHadNewline || (flatWidth > availW * 1.03f);
             if (visualLines == 1) {
                 boolean compactSingleLineBox = boxInView.height() <= outPatch.textSizePx * 2.05f;
-                if (origOverflowsOneLine || compactSingleLineBox) {
-                    outPatch.singleLineMode = true;
+                // Detect TalkBack / screen-reader spoofed text (e.g. Alipay showing "1,400.64" visually on the left
+                // half of the box while Accessibility reports "总资产：1400.64元" — ink stops well short of right edge
+                // yet Accessibility string measures >= 1.38x wider than actual rendered ink!)
+                float actualInkW = (firstCol >= 0 && lastCol > firstCol)
+                        ? (((lastCol - firstCol + 1) * stepX) / sx) : 0f;
+                boolean stopsShortOfRightEdge = actualInkW > 12f && actualInkW < availW * 0.82f;
+                if (stopsShortOfRightEdge && !outPatch.origHadNewline && flatWidth > actualInkW * 1.38f) {
+                    outPatch.visualTextMismatch = true;
+                }
+                if (origOverflowsOneLine && !outPatch.visualTextMismatch) {
+                    outPatch.ellipsizeOverflow = true;
+                    outPatch.compactSingleLine = true;
+                    outPatch.maxVisualLines = 1;
+                } else if (compactSingleLineBox) {
+                    outPatch.compactSingleLine = true;
                     outPatch.maxVisualLines = 1;
                 }
             } else {
@@ -668,6 +683,7 @@ public final class TextPatchStyleEstimator {
 
         // Horizontal 1:1 scan across every row (or up to 48 rows) for exact glyph top/bottom & native horizontal strokes
         int yScanStep = Math.max(1, nativeH / 48);
+        int minValidRun = nativeH >= 28 ? 2 : 1;
         int[] rowBuf = new int[nativeW];
         for (int dy = 0; dy < nativeH; dy += yScanStep) {
             bmp.getPixels(rowBuf, 0, nativeW, bx0 + xStartPx, by0 + yStartPx + dy, nativeW, 1);
@@ -684,11 +700,11 @@ public final class TextPatchStyleEstimator {
                 if (isTextStroke) {
                     curRun++;
                 } else if (curRun > 0) {
-                    if (hRunN < hRuns.length) hRuns[hRunN++] = curRun;
+                    if (curRun >= minValidRun && hRunN < hRuns.length) hRuns[hRunN++] = curRun;
                     curRun = 0;
                 }
             }
-            if (curRun > 0 && hRunN < hRuns.length) hRuns[hRunN++] = curRun;
+            if (curRun >= minValidRun && hRunN < hRuns.length) hRuns[hRunN++] = curRun;
             nativeRowInk[dy] = tipInkCnt;
             if (tipInkCnt > maxNativeRowInk) maxNativeRowInk = tipInkCnt;
         }
@@ -706,11 +722,11 @@ public final class TextPatchStyleEstimator {
                 if (isTextStroke) {
                     curRun++;
                 } else if (curRun > 0) {
-                    if (vRunN < vRuns.length) vRuns[vRunN++] = curRun;
+                    if (curRun >= minValidRun && vRunN < vRuns.length) vRuns[vRunN++] = curRun;
                     curRun = 0;
                 }
             }
-            if (curRun > 0 && vRunN < vRuns.length) vRuns[vRunN++] = curRun;
+            if (curRun >= minValidRun && vRunN < vRuns.length) vRuns[vRunN++] = curRun;
         }
 
         // Preserve real ascender dots & descender tips (4% threshold) while ignoring 1px noise
@@ -739,15 +755,24 @@ public final class TextPatchStyleEstimator {
             Arrays.sort(vRuns, 0, vRunN);
             float medH = hRuns[hRunN / 2];
             float medV = vRuns[vRunN / 2];
-            float ratio = Math.min(medH, medV) / glyphCoreBmpPx;
-            // Strict dual-axis 1:1 native stroke ratio: regular text ~0.06-0.10, genuine bold >= 0.145!
-            lineBold = (Math.min(medH, medV) >= 4f && ratio >= 0.145f);
+            float minStroke = Math.min(medH, medV);
+            float avgStroke = (medH + medV) * 0.5f;
+            if (glyphCoreBmpPx >= 48f) {
+                // Large display numbers/headings (e.g. WeChat ¥3174.01 & Alipay 1,400.64):
+                // Semi-bold/Bold display glyphs average >= 0.138 stroke/height ratio while Regular is <= 0.11!
+                lineBold = (minStroke >= 5f && (avgStroke / glyphCoreBmpPx) >= 0.138f);
+            } else {
+                // Standard body/list text: Regular ~0.06-0.129 (e.g. 335274.02), Bold >= 0.145!
+                lineBold = (minStroke >= 4f && (minStroke / glyphCoreBmpPx) >= 0.145f);
+            }
         }
 
         float measuredViewH = glyphCoreBmpPx / sy;
         float exactSizePx = calibrateTextSizeWithBounds(lineHint, lineBold, measuredViewH);
         float minPx = 9f * density;
-        float maxPx = Math.max(14f * density, Math.min(44f * density, boxViewH * 0.72f));
+        // CRITICAL: For tight OCR boxes and tight numeric TextViews, digit cap-height is ~0.72 * textSize,
+        // meaning true textSizePx is ~1.15-1.39 * boxViewH! Never clamp to 0.72 * boxViewH!
+        float maxPx = Math.max(14f * density, Math.min(84f * density, boxViewH * 1.48f));
         exactSizePx = Math.max(minPx, Math.min(maxPx, exactSizePx));
 
         float midRowPx = (tightTopPx + tightBotPx + 1) * 0.5f;
@@ -757,18 +782,77 @@ public final class TextPatchStyleEstimator {
         return new TextPatch.LineStyle(exactSizePx, lineColor, lineBold, centerYFrac, linePadL, defaultPadR);
     }
 
-    // Cached exact Canvas-rendered ink pixel height at textSize=100f for THIS device's actual system font
-    // (eliminates OEM font Paint.getTextBounds() 15-20% em-box inflation on OPPO Sans / MiSans / NotoSansCJK!)
-    private static final float[] sCachedInkHAt100 = new float[]{-1f, -1f, -1f, -1f};
+    // Cached exact Canvas-rendered ink pixel height at textSize=100f across 5 distinct typography classes
+    // (regular + bold = 10 slots) for THIS device's actual system font:
+    //   0 = CJK ("元旦平安数智" ~83px)
+    //   1 = Pure Digits / Caps / Currency ("0123456789" ~72px -> fixes 23% shrinking on ¥3174.01 / 335274.02!)
+    //   2 = Latin with Descenders g/j/p/q/y ("Hg0A27" ~94px)
+    //   3 = Latin Ascender / Mixed Caps without Descenders ("Hb0A27" ~74px)
+    //   4 = Pure Lowercase x-height ("acemnors" ~54px)
+    private static final float[] sCachedInkHAt100 = new float[]{
+            -1f, -1f, -1f, -1f, -1f, -1f, -1f, -1f, -1f, -1f
+    };
 
-    private static float measureRenderedInkHeightAt100(boolean isCjk, boolean isBold) {
-        int slot = (isCjk ? 2 : 0) + (isBold ? 1 : 0);
+    private static int classifyTypographyHeightClass(String lineText) {
+        if (TextUtils.isEmpty(lineText) || containsCjk(lineText)) {
+            return 0;
+        }
+        boolean hasDescender = false;
+        boolean hasCapOrDigitOrAsc = false;
+        boolean hasDigitOrCurrency = false;
+        boolean hasLowercase = false;
+        for (int i = 0; i < lineText.length(); i++) {
+            char c = lineText.charAt(i);
+            if (c == 'g' || c == 'j' || c == 'p' || c == 'q' || c == 'y') {
+                hasDescender = true;
+                hasLowercase = true;
+            } else if ((c >= '0' && c <= '9') || c == '¥' || c == '￥' || c == '$' || c == '€' || c == '£') {
+                hasDigitOrCurrency = true;
+                hasCapOrDigitOrAsc = true;
+            } else if ((c >= 'A' && c <= 'Z') || c == 'b' || c == 'd' || c == 'f' || c == 'h' || c == 'k' || c == 'l' || c == 't') {
+                hasCapOrDigitOrAsc = true;
+            } else if (c >= 'a' && c <= 'z') {
+                hasLowercase = true;
+            }
+        }
+        if (hasDescender) return 2;
+        if (hasDigitOrCurrency && !hasLowercase) return 1;
+        if (hasCapOrDigitOrAsc) return 3;
+        if (hasLowercase) return 4;
+        return 1;
+    }
+
+    private static float measureRenderedInkHeightAt100(int glyphClass, boolean isBold) {
+        int slot = Math.max(0, Math.min(4, glyphClass)) * 2 + (isBold ? 1 : 0);
         if (sCachedInkHAt100[slot] > 20f) {
             return sCachedInkHAt100[slot];
         }
+        final String sample;
+        final float fallback;
+        switch (glyphClass) {
+            case 0:
+                sample = "元旦平安数智";
+                fallback = 83f;
+                break;
+            case 1:
+                sample = "0123456789";
+                fallback = 72f;
+                break;
+            case 2:
+                sample = "Hg0A27";
+                fallback = 94f;
+                break;
+            case 3:
+                sample = "Hb0A27";
+                fallback = 74f;
+                break;
+            default:
+                sample = "acemnors";
+                fallback = 54f;
+                break;
+        }
         try {
-            String sample = isCjk ? "元旦平安数智" : "Hg0A27";
-            int w = 720, h = 160;
+            int w = 720, h = 180;
             Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
             Canvas c = new Canvas(bmp);
             TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
@@ -776,7 +860,7 @@ public final class TextPatchStyleEstimator {
             tp.setTypeface(isBold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             tp.setFakeBoldText(isBold);
             tp.setTextSize(100f);
-            c.drawText(sample, 16f, 118f, tp);
+            c.drawText(sample, 16f, 126f, tp);
             int[] row = new int[w];
             int[] rowCnt = new int[h];
             int maxCnt = 0;
@@ -799,19 +883,19 @@ public final class TextPatchStyleEstimator {
                 for (int y = h - 1; y >= 0; y--) {
                     if (rowCnt[y] >= minAct) { botY = y; break; }
                 }
-                float inkH = Math.max(40f, botY - topY + 1);
+                float inkH = Math.max(36f, botY - topY + 1);
                 sCachedInkHAt100[slot] = inkH;
                 return inkH;
             }
         } catch (Throwable ignored) {
         }
-        return isCjk ? 83f : 74f;
+        return fallback;
     }
 
     private static float calibrateTextSizeWithBounds(String lineText, boolean isBold, float measuredGlyphViewH) {
-        boolean cjk = containsCjk(lineText);
-        float renderedInkAt100 = measureRenderedInkHeightAt100(cjk, isBold);
-        if (renderedInkAt100 >= 40f) {
+        int glyphClass = classifyTypographyHeightClass(lineText);
+        float renderedInkAt100 = measureRenderedInkHeightAt100(glyphClass, isBold);
+        if (renderedInkAt100 >= 36f) {
             return 100f * (measuredGlyphViewH / renderedInkAt100);
         }
         String sample = pickCalibrationSample(lineText);
@@ -824,7 +908,7 @@ public final class TextPatchStyleEstimator {
         if (b.height() >= 25) {
             return 100f * (measuredGlyphViewH / (float) b.height());
         }
-        return measuredGlyphViewH * (cjk ? 1.18f : 1.32f);
+        return measuredGlyphViewH * (glyphClass == 0 ? 1.18f : 1.38f);
     }
 
     private static String pickCalibrationSample(String text) {
@@ -1058,20 +1142,22 @@ public final class TextPatchStyleEstimator {
                 tp.setTextSize(baseTextSize);
 
                 boolean userTypedNewline = !patch.origHadNewline && patch.newText.indexOf('\n') >= 0;
-                boolean applySingleLine = !patch.isAddedBlock && patch.singleLineMode && !userTypedNewline;
-                int applyMaxLines = (!patch.isAddedBlock && !applySingleLine
+                boolean applyEllipsizeSingle = !patch.isAddedBlock && patch.ellipsizeOverflow && !userTypedNewline;
+                boolean applyCompactSingle = !patch.isAddedBlock && !applyEllipsizeSingle
+                        && patch.compactSingleLine && !userTypedNewline;
+                int applyMaxLines = (!patch.isAddedBlock && !applyEllipsizeSingle && !applyCompactSingle
                         && patch.maxVisualLines >= 2 && !userTypedNewline)
                         ? patch.maxVisualLines : 0;
 
                 int layoutWidth = Math.max(12, Math.round(availW));
                 StaticLayout layout;
-                if (applySingleLine) {
-                    // Use TextUtils.ellipsize() (exact same character-level truncation Android TextView uses for
-                    // singleLine=true!) so unbroken long URLs (https://qq.com/s/...) fill the full line cleanly
-                    // before adding "…" instead of breaking early at a space or shrinking the font!
+                String sampleForCenter = patch.newText;
+                if (applyEllipsizeSingle) {
+                    // Truly ellipsized single-line TextView (e.g. iHN+ subtitles): character-level END "…" at exact 1:1 size!
                     String singleStr = patch.newText.indexOf('\n') >= 0
                             ? patch.newText.replace("\r\n", " ").replace('\n', ' ')
                             : patch.newText;
+                    sampleForCenter = singleStr;
                     CharSequence richSingle = buildRichSpannable(singleStr, patch.inlineSprites, tp.getTextSize());
                     CharSequence ellipsized = TextUtils.ellipsize(
                             richSingle, tp, Math.max(12f, availW - 2f), TextUtils.TruncateAt.END);
@@ -1079,6 +1165,31 @@ public final class TextPatchStyleEstimator {
                             ? Math.max(layoutWidth, (int) Math.ceil(Layout.getDesiredWidth(ellipsized, tp)) + 4)
                             : layoutWidth;
                     layout = buildStaticLayout(ellipsized, tp, singleLayoutW, align, 1);
+                } else if (applyCompactSingle) {
+                    // Compact non-ellipsized 1-line box (e.g. ¥3174.01 / 335274.02 / titles): NEVER add "…" and NEVER wrap!
+                    // If user inserts 1-2 extra digits into a tight box, preserve 100% vertical digit height via textScaleX first!
+                    String singleStr = patch.newText.indexOf('\n') >= 0
+                            ? patch.newText.replace("\r\n", " ").replace('\n', ' ')
+                            : patch.newText;
+                    sampleForCenter = singleStr;
+                    CharSequence richSingle = buildRichSpannable(singleStr, patch.inlineSprites, tp.getTextSize());
+                    float desiredW = Layout.getDesiredWidth(richSingle, tp);
+                    if (desiredW > availW && availW > 16f) {
+                        float ratio = availW / desiredW;
+                        if (ratio >= 0.80f) {
+                            tp.setTextScaleX(ratio);
+                        } else {
+                            tp.setTextScaleX(0.80f);
+                            float neededSize = Math.max(8f, baseTextSize * (ratio / 0.80f));
+                            tp.setTextSize(neededSize);
+                            richSingle = buildRichSpannable(singleStr, patch.inlineSprites, tp.getTextSize());
+                        }
+                        desiredW = Layout.getDesiredWidth(richSingle, tp);
+                    }
+                    int singleLayoutW = (align == Layout.Alignment.ALIGN_NORMAL)
+                            ? Math.max(layoutWidth, (int) Math.ceil(desiredW) + 4)
+                            : layoutWidth;
+                    layout = buildStaticLayout(richSingle, tp, singleLayoutW, align, 1);
                 } else {
                     CharSequence richBody = buildRichSpannable(patch.newText, patch.inlineSprites, tp.getTextSize());
                     layout = buildStaticLayout(richBody, tp, layoutWidth, align, applyMaxLines);
@@ -1096,7 +1207,18 @@ public final class TextPatchStyleEstimator {
 
                 float drawX = left + padL;
                 float drawY;
-                if (layout.getHeight() <= h) {
+                if (layout.getLineCount() == 1) {
+                    // Exact visual-ink vertical centering (works even when invisible descender padding makes
+                    // StaticLayout.getHeight() > tight OCR box height h, e.g. large 44sp ¥3174.01 digits!)
+                    String centerSample = pickCalibrationSample(sampleForCenter);
+                    Rect inkB = new Rect();
+                    tp.getTextBounds(centerSample, 0, centerSample.length(), inkB);
+                    float inkCenterInLayout = (inkB.height() > 2)
+                            ? (layout.getLineBaseline(0) + (inkB.top + inkB.bottom) * 0.5f)
+                            : (layout.getHeight() * 0.5f);
+                    float targetCenterY = top + h * patch.inkCenterYFrac;
+                    drawY = targetCenterY - inkCenterInLayout;
+                } else if (layout.getHeight() <= h) {
                     float targetCenterY = top + h * patch.inkCenterYFrac;
                     drawY = Math.max(top, Math.min(bottom - layout.getHeight(), targetCenterY - layout.getHeight() * 0.5f));
                 } else {
@@ -1105,8 +1227,9 @@ public final class TextPatchStyleEstimator {
 
                 int save = canvas.save();
                 if (!patch.isAddedBlock) {
-                    float clipSlop = 3f * density * Math.min(scaleX, scaleY);
-                    canvas.clipRect(left - clipSlop, top - clipSlop, right + clipSlop, bottom + clipSlop);
+                    float clipSlopX = 3f * density * scaleX;
+                    float clipSlopY = Math.max(4f * density * scaleY, h * 0.16f);
+                    canvas.clipRect(left - clipSlopX, top - clipSlopY, right + clipSlopX, bottom + clipSlopY);
                 }
                 canvas.translate(drawX, drawY);
                 layout.draw(canvas);

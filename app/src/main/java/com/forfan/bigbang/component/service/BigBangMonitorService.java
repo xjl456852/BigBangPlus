@@ -3729,43 +3729,48 @@ public class BigBangMonitorService extends AccessibilityService {
             } catch (Throwable ignored) {
             }
 
-            if (visibleToUser) {
-                String content = null;
-                boolean fromText = false;
-                CharSequence t = nodeInfo.getText();
-                CharSequence d = nodeInfo.getContentDescription();
-                if (t != null && !TextUtils.isEmpty(t.toString().trim())) {
-                    content = t.toString().trim();
-                    fromText = true;
-                } else if (d != null && !TextUtils.isEmpty(d.toString().trim())) {
-                    content = d.toString().trim();
-                }
+            String content = null;
+            boolean fromText = false;
+            CharSequence t = nodeInfo.getText();
+            CharSequence d = nodeInfo.getContentDescription();
+            if (t != null && !TextUtils.isEmpty(t.toString().trim())) {
+                content = t.toString().trim();
+                fromText = true;
+            } else if (visibleToUser && d != null && !TextUtils.isEmpty(d.toString().trim())) {
+                content = d.toString().trim();
+            }
 
-                if (!TextUtils.isEmpty(content)) {
-                    Rect outBounds = new Rect();
-                    nodeInfo.getBoundsInScreen(outBounds);
-                    if (checkBound(outBounds, width, height) && outBounds.width() > 4 && outBounds.height() > 4
-                            && !isOccludedByHigherWindow(outBounds, occludingWindows)) {
-                        String key = outBounds.left + "," + outBounds.top + "," + outBounds.right + "," + outBounds.bottom + "|" + content;
-                        if (seenKeys.add(key)) {
-                            int flags = CopyNode.FLAG_HAS_METADATA;
-                            if (fromText) flags |= CopyNode.FLAG_FROM_TEXT;
-                            if (childCount == 0) flags |= CopyNode.FLAG_IS_LEAF;
-                            CharSequence cls = nodeInfo.getClassName();
-                            if (cls != null) {
-                                String cn = cls.toString();
-                                if (cn.contains("Image")) {
-                                    flags |= CopyNode.FLAG_IS_IMAGE;
-                                }
-                                if (cn.contains("TextView") || cn.contains("EditText") || cn.contains("Button")) {
-                                    flags |= CopyNode.FLAG_IS_TEXT_WIDGET;
-                                }
-                                if (cn.contains("EditText")) {
-                                    flags |= CopyNode.FLAG_IS_EDIT_TEXT;
-                                }
+            // Include strictly on-screen leaf getText() nodes even when custom hybrid/expandable panels
+            // (e.g. banking expandable lists) falsely report isVisibleToUser()==false; CopyActivity verifies
+            // them with ScreenInkMap pixel-truth so genuinely hidden background tabs never leak through!
+            if (!TextUtils.isEmpty(content) && (visibleToUser || (childCount == 0 && fromText))) {
+                Rect outBounds = new Rect();
+                nodeInfo.getBoundsInScreen(outBounds);
+                boolean inScreenBounds = visibleToUser
+                        ? checkBound(outBounds, width, height)
+                        : (outBounds.left >= 0 && outBounds.top >= 0 && outBounds.right <= width && outBounds.bottom <= height);
+                if (inScreenBounds && outBounds.width() > 4 && outBounds.height() > 4
+                        && !isOccludedByHigherWindow(outBounds, occludingWindows)) {
+                    String key = outBounds.left + "," + outBounds.top + "," + outBounds.right + "," + outBounds.bottom + "|" + content;
+                    if (seenKeys.add(key)) {
+                        int flags = CopyNode.FLAG_HAS_METADATA;
+                        if (fromText) flags |= CopyNode.FLAG_FROM_TEXT;
+                        if (!visibleToUser) flags |= CopyNode.FLAG_REPORTED_INVISIBLE;
+                        if (childCount == 0) flags |= CopyNode.FLAG_IS_LEAF;
+                        CharSequence cls = nodeInfo.getClassName();
+                        if (cls != null) {
+                            String cn = cls.toString();
+                            if (cn.contains("Image")) {
+                                flags |= CopyNode.FLAG_IS_IMAGE;
                             }
-                            outNodes.add(new CopyNode(outBounds, content, flags, orderCounter[0]++));
+                            if (cn.contains("TextView") || cn.contains("EditText") || cn.contains("Button")) {
+                                flags |= CopyNode.FLAG_IS_TEXT_WIDGET;
+                            }
+                            if (cn.contains("EditText")) {
+                                flags |= CopyNode.FLAG_IS_EDIT_TEXT;
+                            }
                         }
+                        outNodes.add(new CopyNode(outBounds, content, flags, orderCounter[0]++));
                     }
                 }
             }

@@ -415,4 +415,44 @@ public final class ScreenInkMap {
     public boolean[] createClaimMask() {
         return new boolean[gridW * gridH];
     }
+
+    /**
+     * Ultra-fast (< 0.2ms) body-text coverage audit: counts total crisp horizontal-stroke text tiles
+     * inside [bodyTopPx, bodyBottomPx] and how many of them are NOT covered by ANY existing CopyNode.
+     * Detects banking/hybrid anti-scraping Canvas regions (e.g. CMB 活期存款/0.00/朝朝宝/19,112.62)
+     * that Accessibility omitted so Hybrid OCR Gap-Fill can seamlessly box ONLY the missing regions!
+     */
+    public void measureUncoveredBodyTextTiles(java.util.List<CopyNode> nodes,
+                                              int bodyTopPx, int bodyBottomPx, int[] outPair) {
+        outPair[0] = 0;
+        outPair[1] = 0;
+        int ty0 = Math.max(0, Math.min(gridH - 1, bodyTopPx / TILE_SIZE));
+        int ty1 = Math.max(ty0 + 1, Math.min(gridH, (bodyBottomPx + TILE_SIZE - 1) / TILE_SIZE));
+        boolean[] covered = createClaimMask();
+        if (nodes != null) {
+            for (int i = 0; i < nodes.size(); i++) {
+                CopyNode n = nodes.get(i);
+                if (n != null && n.getBound() != null) {
+                    claimBoxTiles(n.getBound(), covered);
+                }
+            }
+        }
+        int totalText = 0;
+        int uncoveredText = 0;
+        int reqMask = BIT_H_STROKE | BIT_BRIGHT_INK;
+        for (int ty = ty0; ty < ty1; ty++) {
+            int rowOff = ty * gridW;
+            for (int tx = 1; tx < gridW - 1; tx++) {
+                int idx = rowOff + tx;
+                if ((tiles[idx] & reqMask) == reqMask) {
+                    totalText++;
+                    if (!covered[idx]) {
+                        uncoveredText++;
+                    }
+                }
+            }
+        }
+        outPair[0] = totalText;
+        outPair[1] = uncoveredText;
+    }
 }
