@@ -39,6 +39,7 @@ import io.github.hzkitty.RapidOCR;
 import io.github.hzkitty.ch_ppocr_rec.UnicodeSafeCTCLabelDecode;
 import io.github.hzkitty.entity.OcrConfig;
 import io.github.hzkitty.entity.OcrResult;
+import io.github.hzkitty.entity.ParamConfig;
 import io.github.hzkitty.entity.RecResult;
 
 /**
@@ -85,6 +86,16 @@ public final class OfflineOcrEngine {
     private static volatile RapidOCR sPaddleOcr;
     private static volatile int sLoadedMode = -1;
     private static final AtomicBoolean sPrewarmScheduled = new AtomicBoolean(false);
+    private static final ParamConfig REC_ONLY_CROP_PARAM = createRecOnlyCropParam();
+
+    private static ParamConfig createRecOnlyCropParam() {
+        ParamConfig p = new ParamConfig();
+        p.setUseDet(false);
+        p.setUseCls(false);
+        p.setUseRec(true);
+        p.setTextScore(0.30f);
+        return p;
+    }
 
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static final ExecutorService OCR_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
@@ -320,6 +331,137 @@ public final class OfflineOcrEngine {
                 if (callback != null) MAIN_HANDLER.post(() -> callback.onError(e));
             }
         });
+    }
+
+    /**
+     * Ultra-reliable (~15ms) recognizer specifically for tight single-box / freehand crops (e.g. Alipay
+     * "1,400.64" TalkBack verification & "框选改" small boxes where DBNet PP-OCRv6_det often returns 0 boxes):
+     *   1. Pads the crop with generous matching bgColor border (28px on all 4 sides) so DBNet sees clean margins;
+     *   2. For single-line crops (or whenever DBNet returns empty), trims blank horizontal margins around ink
+     *      and runs direct PP-OCRv6_rec (useDet=false, useRec=true) -> 100% immune to small-crop DET misses!
+     */
+    public static void recognizeTightCrop(Bitmap crop, int bgColor, boolean singleLineHint, BoxCallback callback) {
+        if (crop == null || crop.isRecycled()) {
+            if (callback != null) MAIN_HANDLER.post(() -> callback.onError(new IllegalArgumentException("裁剪区域无效")));
+            return;
+        }
+        final long startMs = SystemClock.elapsedRealtime();
+        OCR_EXECUTOR.execute(() -> {
+            Bitmap padded = null;
+            Bitmap tightRec = null;
+            try {
+                RapidOCR paddle = getPaddleOcr(BigBangApp.getInstance());
+                int cw = crop.getWidth();
+                int ch = crop.getHeight();
+                int pad = Math.max(24, Math.min(40, ch / 2));
+                padded = Bitmap.createBitmap(cw + pad * 2, ch + pad * 2, Bitmap.Config.ARGB_8888);
+                Canvas pc = new Canvas(padded);
+                pc.drawColor(bgColor);
+                pc.drawBitmap(crop, pad, pad, null);
+
+                ArrayList<CopyNode> nodes = null;
+                String fullText = "";
+
+                // Fast path for single-line crops: trim empty right/left space & run direct REC_ONLY (~15ms!)
+                if (singleLineHint && cw >= 10 && ch >= 10) {
+                    tightRec = trimTightSingleLineCrop(crop, bgColor);
+                    Bitmap recTarget = tightRec != null ? tightRec : crop;
+                    OcrResult recRes = paddle.run(recTarget, REC_ONLY_CROP_PARAM);
+                    StringBuilder sb = new StringBuilder();
+                    if (recRes != null && recRes.getRecRes() != null && !recRes.getRecRes().isEmpty()) {
+                        for (RecResult r : recRes.getRecRes()) {
+                            if (r != null && !TextUtils.isEmpty(r.getText()) && r.getConfidence() >= 0.30f) {
+                                sb.append(r.getText().trim());
+                            }
+                        }
+                    } else if (recRes != null && !TextUtils.isEmpty(recRes.getStrRes())) {
+                        sb.append(recRes.getStrRes().trim());
+                    }
+                    String recTxt = sb.toString().trim();
+                    if (!TextUtils.isEmpty(recTxt)) {
+                        nodes = new ArrayList<>(1);
+                        nodes.add(new CopyNode(new Rect(0, 0, recTarget.getWidth(), recTarget.getHeight()), recTxt));
+                        OfflineEmojiRecognizer.enhanceLineBoxes(paddle, recTarget, nodes);
+                        fullText = nodes.get(0).getContent();
+                    }
+                }
+
+                // Multi-line or fallback: run full DET + REC on the generously padded canvas!
+                if (nodes == null || nodes.isEmpty()) {
+                    OcrResult detRes = runPaddle(BigBangApp.getInstance(), padded, startMs);
+                    nodes = extractScaledNodes(detRes, padded, 1f, 1f, paddle);
+                    fullText = buildFullTextFromNodes(nodes, detRes, padded, paddle);
+                }
+
+                // Ultimate fallback if DET still missed on a multi-line crop: direct REC_ONLY!
+                if ((nodes == null || nodes.isEmpty()) && !singleLineHint) {
+                    OcrResult recRes = paddle.run(crop, REC_ONLY_CROP_PARAM);
+                    String recTxt = (recRes != null && recRes.getStrRes() != null) ? recRes.getStrRes().trim() : "";
+                    if (!TextUtils.isEmpty(recTxt)) {
+                        nodes = new ArrayList<>(1);
+                        nodes.add(new CopyNode(new Rect(0, 0, cw, ch), recTxt));
+                        fullText = recTxt;
+                    }
+                }
+
+                if (tightRec != null && !tightRec.isRecycled()) tightRec.recycle();
+                if (padded != null && !padded.isRecycled()) padded.recycle();
+
+                if (nodes == null || nodes.isEmpty()) {
+                    if (callback != null) MAIN_HANDLER.post(() -> callback.onError(new IllegalStateException("未识别到文字")));
+                } else {
+                    final ArrayList<CopyNode> outNodes = nodes;
+                    final String outFull = fullText;
+                    if (callback != null) MAIN_HANDLER.post(() -> callback.onSuccess(outNodes, outFull));
+                }
+            } catch (Throwable e) {
+                if (tightRec != null && !tightRec.isRecycled()) tightRec.recycle();
+                if (padded != null && !padded.isRecycled()) padded.recycle();
+                if (callback != null) MAIN_HANDLER.post(() -> callback.onError(e));
+            }
+        });
+    }
+
+    private static Bitmap trimTightSingleLineCrop(Bitmap crop, int bgColor) {
+        try {
+            int w = crop.getWidth();
+            int h = crop.getHeight();
+            if (w < 12 || h < 10) return null;
+            int[] px = new int[w * h];
+            crop.getPixels(px, 0, w, 0, 0, w, h);
+            int bgR = (bgColor >> 16) & 0xFF;
+            int bgG = (bgColor >> 8) & 0xFF;
+            int bgB = bgColor & 0xFF;
+            int minX = w, maxX = -1, minY = h, maxY = -1;
+            for (int y = 0; y < h; y++) {
+                int row = y * w;
+                for (int x = 0; x < w; x++) {
+                    int p = px[row + x];
+                    int dr = ((p >> 16) & 0xFF) - bgR;
+                    int dg = ((p >> 8) & 0xFF) - bgG;
+                    int db = (p & 0xFF) - bgB;
+                    if (dr * dr + dg * dg + db * db >= 1225) { // dist >= 35
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+            if (maxX <= minX + 4 || maxY <= minY + 4) return null;
+            int padX = Math.max(8, Math.min(18, (maxY - minY) / 3));
+            int padY = Math.max(6, Math.min(14, (maxY - minY) / 4));
+            int tw = (maxX - minX + 1) + padX * 2;
+            int th = (maxY - minY + 1) + padY * 2;
+            Bitmap out = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(out);
+            c.drawColor(bgColor);
+            c.drawBitmap(crop, new Rect(minX, minY, maxX + 1, maxY + 1),
+                    new Rect(padX, padY, padX + (maxX - minX + 1), padY + (maxY - minY + 1)), null);
+            return out;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     /**

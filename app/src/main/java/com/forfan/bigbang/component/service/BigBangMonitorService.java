@@ -4078,7 +4078,7 @@ public class BigBangMonitorService extends AccessibilityService {
                 launchCopyActivity(nodes, sourcePackage, false, null, 0, 0, null);
             }
         };
-        handler.postDelayed(timeoutLaunch, 180L);
+        handler.postDelayed(timeoutLaunch, 420L);
         try {
             takeScreenshot(Display.DEFAULT_DISPLAY, mClipboardIoExecutor, new TakeScreenshotCallback() {
                 @Override

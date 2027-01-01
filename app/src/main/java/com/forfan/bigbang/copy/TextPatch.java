@@ -25,22 +25,24 @@ public class TextPatch {
         public float textSizePx;
         public int textColor;
         public boolean isBold;
+        public int fontWeight; // Native variable weight: 400=Regular, 500=Medium, 600=SemiBold, 700=Bold
         public float centerYFrac;
         public float padLeftPx;
         public float padRightPx;
 
-        public LineStyle(float textSizePx, int textColor, boolean isBold,
+        public LineStyle(float textSizePx, int textColor, boolean isBold, int fontWeight,
                          float centerYFrac, float padLeftPx, float padRightPx) {
             this.textSizePx = textSizePx;
             this.textColor = textColor;
             this.isBold = isBold;
+            this.fontWeight = fontWeight;
             this.centerYFrac = centerYFrac;
             this.padLeftPx = padLeftPx;
             this.padRightPx = padRightPx;
         }
 
         public LineStyle copy() {
-            return new LineStyle(textSizePx, textColor, isBold, centerYFrac, padLeftPx, padRightPx);
+            return new LineStyle(textSizePx, textColor, isBold, fontWeight, centerYFrac, padLeftPx, padRightPx);
         }
     }
 
@@ -66,6 +68,7 @@ public class TextPatch {
     public float textSizePx = 42f;
     public float initialPrimaryTextSizePx = 42f;
     public boolean isBold = false;
+    public int fontWeight = 400; // Native variable weight (400..700), eliminates Typeface.BOLD + fakeBold double-bloat!
     public int alignment = ALIGN_LEFT;
     public float letterSpacingEm = 0f;
     // Preserves Android singleLine / maxLines + END ellipsis:
@@ -113,6 +116,7 @@ public class TextPatch {
         p.textSizePx = textSizePx;
         p.initialPrimaryTextSizePx = initialPrimaryTextSizePx;
         p.isBold = isBold;
+        p.fontWeight = fontWeight;
         p.alignment = alignment;
         p.letterSpacingEm = letterSpacingEm;
         p.ellipsizeOverflow = ellipsizeOverflow;

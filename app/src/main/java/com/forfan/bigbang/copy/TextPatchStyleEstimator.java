@@ -64,6 +64,7 @@ public final class TextPatchStyleEstimator {
         outPatch.textSizePx = Math.max(12f * density, Math.min(22f * density, boxInView.height() * 0.42f));
         outPatch.initialPrimaryTextSizePx = outPatch.textSizePx;
         outPatch.isBold = false;
+        outPatch.fontWeight = 400;
         outPatch.alignment = TextPatch.ALIGN_LEFT;
         outPatch.padLeftPx = Math.max(2f, density * 3f);
         outPatch.padRightPx = Math.max(2f, density * 3f);
@@ -331,6 +332,7 @@ public final class TextPatchStyleEstimator {
             outPatch.textSizePx = primary.textSizePx;
             outPatch.initialPrimaryTextSizePx = primary.textSizePx;
             outPatch.isBold = primary.isBold;
+            outPatch.fontWeight = primary.fontWeight;
             if (outPatch.lineStyles.size() == 1) {
                 outPatch.inkCenterYFrac = primary.centerYFrac;
                 outPatch.padLeftPx = primary.padLeftPx;
@@ -358,8 +360,7 @@ public final class TextPatchStyleEstimator {
         if (visualLines >= 1 && !TextUtils.isEmpty(origText)) {
             float availW = Math.max(12f, boxInView.width() - outPatch.padLeftPx - outPatch.padRightPx);
             TextPaint probeTp = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
-            probeTp.setTypeface(outPatch.isBold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            probeTp.setFakeBoldText(outPatch.isBold);
+            applyWeightToPaint(probeTp, outPatch.fontWeight, outPatch.isBold);
             probeTp.setTextSize(outPatch.textSizePx);
             String probeFlat = origText.replace('\r', ' ').replace('\n', ' ');
             float flatWidth = probeTp.measureText(probeFlat);
@@ -659,11 +660,12 @@ public final class TextPatchStyleEstimator {
 
         // 3. Exact Native 1:1 Pixel-Resolution Glyph Height, Baseline & Stroke Width (ONLY lineColor-matched pixels!)
         //    - Tip-preserving soft threshold (0.22 * lineDistFromBg) for glyph height so pale gray subtitles
-        //      keep their exact ascender/descender tips without shrinking from 13.5sp -> 11sp!
-        //    - Strict core threshold (0.42 * lineDistFromBg) for 1:1 stroke runs so boldness never false-triggers!
+        //      keep their exact ascender/descender tips without shrinking!
+        //    - True 50% contrast midpoint (0.50 * lineDistFromBg, up to 210 — NOT clamped down to 65!) for stroke
+        //      runs so anti-aliased edge halos NEVER inflate regular/medium strokes (e.g. CMB 19,112.62) into bold!
         int lineDistFromBg = Math.max(30, colorDist(lineColor, bgColor));
-        int matchTol = clamp(Math.round(lineDistFromBg * 0.45f), 48, 125);
-        int minStrokeDist = clamp(Math.round(lineDistFromBg * 0.42f), 22, 65);
+        int matchTol = clamp(Math.round(lineDistFromBg * 0.44f), 42, 130);
+        int minStrokeDist = clamp(Math.round(lineDistFromBg * 0.50f), 24, 210);
         int tipDistThresh = clamp(Math.round(lineDistFromBg * 0.22f), 20, 56);
         int tipColTol = clamp(Math.round(lineDistFromBg * 0.72f), 65, 160);
 
@@ -749,6 +751,7 @@ public final class TextPatchStyleEstimator {
         }
         float glyphCoreBmpPx = Math.max(6f, (tightBotPx - tightTopPx + 1));
 
+        int fontWeight = 400;
         boolean lineBold = false;
         if (hRunN >= 6 && vRunN >= 6 && glyphCoreBmpPx >= 12f) {
             Arrays.sort(hRuns, 0, hRunN);
@@ -757,18 +760,27 @@ public final class TextPatchStyleEstimator {
             float medV = vRuns[vRunN / 2];
             float minStroke = Math.min(medH, medV);
             float avgStroke = (medH + medV) * 0.5f;
-            if (glyphCoreBmpPx >= 48f) {
-                // Large display numbers/headings (e.g. WeChat ¥3174.01 & Alipay 1,400.64):
-                // Semi-bold/Bold display glyphs average >= 0.138 stroke/height ratio while Regular is <= 0.11!
-                lineBold = (minStroke >= 5f && (avgStroke / glyphCoreBmpPx) >= 0.138f);
-            } else {
-                // Standard body/list text: Regular ~0.06-0.129 (e.g. 335274.02), Bold >= 0.145!
-                lineBold = (minStroke >= 4f && (minStroke / glyphCoreBmpPx) >= 0.145f);
+            float avgRatio = avgStroke / glyphCoreBmpPx;
+            float minRatio = minStroke / glyphCoreBmpPx;
+            // Calibrated against true 50%-contrast stroke widths across WeChat / Alipay / CMB / Brokerage:
+            //   Regular (0.07..0.105): Weight 400
+            //   Medium  (0.105..0.142, e.g. CMB 19,112.62 = 0.106, Brokerage 335274.02 = 0.129): Weight 500
+            //   SemiBold(0.142..0.160, e.g. Alipay 1,400.64 = 0.156): Weight 600 (Bold toggle ON)
+            //   Bold    (>= 0.160,     e.g. WeChat ¥3174.01 = 0.167): Weight 700 (Bold toggle ON)
+            if (minStroke >= 4f && avgRatio >= 0.160f && minRatio >= 0.140f) {
+                fontWeight = 700;
+                lineBold = true;
+            } else if (minStroke >= 4f && avgRatio >= 0.142f && minRatio >= 0.128f) {
+                fontWeight = 600;
+                lineBold = true;
+            } else if (glyphCoreBmpPx >= 24f && minStroke >= 3f && avgRatio >= 0.105f) {
+                fontWeight = 500;
+                lineBold = false;
             }
         }
 
         float measuredViewH = glyphCoreBmpPx / sy;
-        float exactSizePx = calibrateTextSizeWithBounds(lineHint, lineBold, measuredViewH);
+        float exactSizePx = calibrateTextSizeWithBounds(lineHint, fontWeight, lineBold, measuredViewH);
         float minPx = 9f * density;
         // CRITICAL: For tight OCR boxes and tight numeric TextViews, digit cap-height is ~0.72 * textSize,
         // meaning true textSizePx is ~1.15-1.39 * boxViewH! Never clamp to 0.72 * boxViewH!
@@ -779,7 +791,23 @@ public final class TextPatchStyleEstimator {
         float centerYFrac = Math.max(0.12f, Math.min(0.88f, midRowPx / Math.max(1f, (float) rh)));
         // Use true leftmost content column (including leading text/emoji) so replacement stays flush left!
         float linePadL = firstAnyCol >= 0 ? Math.max(1f, (firstAnyCol * stepX) / sx) : defaultPadL;
-        return new TextPatch.LineStyle(exactSizePx, lineColor, lineBold, centerYFrac, linePadL, defaultPadR);
+        return new TextPatch.LineStyle(exactSizePx, lineColor, lineBold, fontWeight, centerYFrac, linePadL, defaultPadR);
+    }
+
+    /**
+     * Applies native variable font weight (400/500/600/700) via API 28+ Typeface.create(DEFAULT, weight, false)
+     * with setFakeBoldText(false) — completely eliminates the Skia double-bolding bloat caused by combining
+     * Typeface.DEFAULT_BOLD + setFakeBoldText(true)!
+     */
+    public static void applyWeightToPaint(Paint paint, int fontWeight, boolean isBoldFallback) {
+        if (paint == null) return;
+        int w = fontWeight >= 100 ? fontWeight : (isBoldFallback ? 700 : 400);
+        paint.setFakeBoldText(false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            paint.setTypeface(Typeface.create(Typeface.DEFAULT, clamp(w, 300, 800), false));
+        } else {
+            paint.setTypeface(w >= 600 ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        }
     }
 
     // Cached exact Canvas-rendered ink pixel height at textSize=100f across 5 distinct typography classes
@@ -857,8 +885,7 @@ public final class TextPatchStyleEstimator {
             Canvas c = new Canvas(bmp);
             TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
             tp.setColor(Color.BLACK);
-            tp.setTypeface(isBold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            tp.setFakeBoldText(isBold);
+            applyWeightToPaint(tp, isBold ? 700 : 400, isBold);
             tp.setTextSize(100f);
             c.drawText(sample, 16f, 126f, tp);
             int[] row = new int[w];
@@ -892,16 +919,15 @@ public final class TextPatchStyleEstimator {
         return fallback;
     }
 
-    private static float calibrateTextSizeWithBounds(String lineText, boolean isBold, float measuredGlyphViewH) {
+    private static float calibrateTextSizeWithBounds(String lineText, int fontWeight, boolean isBold, float measuredGlyphViewH) {
         int glyphClass = classifyTypographyHeightClass(lineText);
-        float renderedInkAt100 = measureRenderedInkHeightAt100(glyphClass, isBold);
+        float renderedInkAt100 = measureRenderedInkHeightAt100(glyphClass, fontWeight >= 600 || isBold);
         if (renderedInkAt100 >= 36f) {
             return 100f * (measuredGlyphViewH / renderedInkAt100);
         }
         String sample = pickCalibrationSample(lineText);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setTypeface(isBold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-        p.setFakeBoldText(isBold);
+        applyWeightToPaint(p, fontWeight, isBold);
         p.setTextSize(100f);
         Rect b = new Rect();
         p.getTextBounds(sample, 0, sample.length(), b);
@@ -1106,9 +1132,9 @@ public final class TextPatchStyleEstimator {
                     TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
                     int col = (i == 0 && patch.userEditedTextColor) ? patch.textColor : ls.textColor;
                     boolean bold = (i == 0 && patch.userEditedBold) ? patch.isBold : ls.isBold;
+                    int weight = (i == 0 && patch.userEditedBold) ? patch.fontWeight : ls.fontWeight;
                     tp.setColor(col);
-                    tp.setTypeface(bold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-                    tp.setFakeBoldText(bold);
+                    applyWeightToPaint(tp, weight, bold);
                     tp.setTextSize(Math.max(8f, ls.textSizePx * userSizeScale * scaleY));
                     if (Math.abs(patch.letterSpacingEm) > 0.001f) {
                         tp.setLetterSpacing(patch.letterSpacingEm);
@@ -1129,8 +1155,7 @@ public final class TextPatchStyleEstimator {
             } else {
                 TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
                 tp.setColor(patch.textColor);
-                tp.setTypeface(patch.isBold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-                tp.setFakeBoldText(patch.isBold);
+                applyWeightToPaint(tp, patch.fontWeight, patch.isBold);
                 if (Math.abs(patch.letterSpacingEm) > 0.001f) {
                     tp.setLetterSpacing(patch.letterSpacingEm);
                 }

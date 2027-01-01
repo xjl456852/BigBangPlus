@@ -1460,11 +1460,13 @@ public class CopyActivity extends BaseActivity {
         mHybridGapFillStarted = true;
         int bodyTop = mStatusBarInset + dp(12);
         int bodyBottom = Math.max(bodyTop + dp(40), mScreenHeight - mNavBarInset - dp(12));
+        // Audit against mUltraCleanNodes (the actual boxes rendered to the user!), NOT giant parent wrappers
+        // in mCleanAllNodes that previously masked uncovered CMB banking cards (活期存款/0.00/朝朝宝/19,112.62)!
         int[] counts = new int[2];
-        mScreenInkMap.measureUncoveredBodyTextTiles(mCleanAllNodes, bodyTop, bodyBottom, counts);
+        mScreenInkMap.measureUncoveredBodyTextTiles(mUltraCleanNodes, bodyTop, bodyBottom, counts);
         int totalTiles = counts[0];
         int uncoveredTiles = counts[1];
-        if (totalTiles <= 0 || uncoveredTiles < 70 || uncoveredTiles < totalTiles * 0.16f) {
+        if (totalTiles <= 0 || uncoveredTiles < 45 || uncoveredTiles < totalTiles * 0.10f) {
             return;
         }
         final Bitmap gapBmp;
@@ -1502,21 +1504,22 @@ public class CopyActivity extends BaseActivity {
                     long area = (long) r.width() * (long) r.height();
                     if (area <= 0 || area > screenArea * 0.45f) continue;
 
-                    // Strictly require < 18% overlap with EVERY existing Accessibility box so ZERO duplicates appear!
-                    boolean overlapsExisting = false;
-                    for (int i = 0; i < mCleanAllNodes.size(); i++) {
-                        CopyNode ex = mCleanAllNodes.get(i);
+                    // Deduplicate strictly against currently displayed mUltraCleanNodes (< 20% overlap) so
+                    // giant stripped parent wrappers never suppress missing Canvas balance rows (活期存款/朝朝宝)!
+                    boolean overlapsDisplayed = false;
+                    for (int i = 0; i < mUltraCleanNodes.size(); i++) {
+                        CopyNode ex = mUltraCleanNodes.get(i);
                         if (ex == null || ex.getBound() == null) continue;
                         long inter = intersectionArea(r, ex.getBound());
                         if (inter > 0L) {
                             long exArea = Math.max(1L, ex.caculateSize());
-                            if ((inter / (float) area) >= 0.18f || (inter / (float) exArea) >= 0.35f) {
-                                overlapsExisting = true;
+                            if ((inter / (float) area) >= 0.20f || (inter / (float) exArea) >= 0.40f) {
+                                overlapsDisplayed = true;
                                 break;
                             }
                         }
                     }
-                    if (overlapsExisting) continue;
+                    if (overlapsDisplayed) continue;
 
                     mCleanAllNodes.add(ocrNode);
                     mUltraCleanNodes.add(ocrNode);
@@ -1963,8 +1966,11 @@ public class CopyActivity extends BaseActivity {
         qbLp.topMargin = dp(6);
         quickBar.setLayoutParams(qbLp);
 
+        final boolean hasTalkBackCue = !workPatch.ellipsizeOverflow
+                && workPatch.lineStyles.size() <= 1
+                && hasTalkBackVerbalWrapper(nodeView.getOriginalText());
         final boolean needVisualTextCheck = !mIsOcrMode
-                && (nodeView.isContentDescriptionOnly() || workPatch.visualTextMismatch)
+                && (nodeView.isContentDescriptionOnly() || workPatch.visualTextMismatch || hasTalkBackCue)
                 && existingPatch == null && sampleBmp != null && !sampleBmp.isRecycled();
         final String[] verifiedOrigRich = new String[]{nodeView.getOriginalRichText()};
 
@@ -2133,6 +2139,7 @@ public class CopyActivity extends BaseActivity {
         btnBold.setOnClickListener(v -> {
             userModifiedStyle[0] = true;
             workPatch.isBold = !workPatch.isBold;
+            workPatch.fontWeight = workPatch.isBold ? 700 : 400;
             workPatch.userEditedBold = true;
             setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
             refreshLivePreview.run();
@@ -2289,18 +2296,13 @@ public class CopyActivity extends BaseActivity {
             }
         });
 
-        // For contentDescription-only Accessibility widgets (e.g. Alipay "1,400.64" carrying TalkBack label
-        // "总资产：1400.64元"), run instant ~35ms PP-OCRv6 on ONLY this tiny crop to extract the exact visible text!
+        // For TalkBack / contentDescription / spoofed Accessibility widgets (e.g. Alipay "1,400.64" reporting
+        // "总资产：1400.64元"), run direct REC_ONLY tight-crop recognition (~15ms, immune to DBNet small-crop misses!)
         if (needVisualTextCheck) {
-            Rect padCrop = new Rect(
-                    Math.max(0, viewRect.left - dp(3)),
-                    Math.max(0, viewRect.top - dp(3)),
-                    Math.min(vw, viewRect.right + dp(3)),
-                    Math.min(vh, viewRect.bottom + dp(3)));
-            final Bitmap verifyCrop = TextPatchStyleEstimator.cropOriginalPreview(sampleBmp, padCrop, vw, vh);
+            final Bitmap verifyCrop = TextPatchStyleEstimator.cropOriginalPreview(sampleBmp, viewRect, vw, vh);
+            final boolean isSingleLineCrop = workPatch.lineStyles.size() <= 1;
             if (verifyCrop != null && !verifyCrop.isRecycled()) {
-                OfflineOcrEngine.recognizeBitmapWithBoxes(verifyCrop,
-                        verifyCrop.getWidth(), verifyCrop.getHeight(),
+                OfflineOcrEngine.recognizeTightCrop(verifyCrop, workPatch.bgColor, isSingleLineCrop,
                         new OfflineOcrEngine.BoxCallback() {
                             @Override
                             public void onSuccess(ArrayList<CopyNode> nodes, String fullText) {
@@ -2309,7 +2311,11 @@ public class CopyActivity extends BaseActivity {
                                 Map<Character, Bitmap> mergedSprites = new HashMap<>();
                                 String richClean = mergeRichTextFromNodes(nodes, fullText, mergedSprites);
                                 String plainClean = CopyNode.stripSpriteMarkers(richClean).trim();
-                                if (!TextUtils.isEmpty(plainClean)) {
+                                boolean shouldAdopt = !TextUtils.isEmpty(plainClean)
+                                        && shouldAdoptVisualOcrOverAccessibility(
+                                                nodeView.getOriginalText(), plainClean,
+                                                nodeView.isContentDescriptionOnly(), workPatch.visualTextMismatch);
+                                if (shouldAdopt) {
                                     verifiedOrigRich[0] = richClean;
                                     workPatch.origText = richClean;
                                     if (!mergedSprites.isEmpty()) {
@@ -2616,6 +2622,7 @@ public class CopyActivity extends BaseActivity {
         btnBold.setOnClickListener(v -> {
             userModifiedStyle[0] = true;
             workPatch.isBold = !workPatch.isBold;
+            workPatch.fontWeight = workPatch.isBold ? 700 : 400;
             workPatch.userEditedBold = true;
             setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
             refreshLivePreview.run();
@@ -2767,10 +2774,10 @@ public class CopyActivity extends BaseActivity {
             }
         });
 
-        // Fast non-blocking PP-OCRv6 pre-fill on ONLY the tiny cropped box (with inline sprite preservation!)
+        // Fast non-blocking PP-OCRv6 tight-crop pre-fill (padded + REC_ONLY fallback + inline sprites!)
         if (ocrCropForAutoFill != null && !ocrCropForAutoFill.isRecycled()) {
-            OfflineOcrEngine.recognizeBitmapWithBoxes(ocrCropForAutoFill,
-                    ocrCropForAutoFill.getWidth(), ocrCropForAutoFill.getHeight(),
+            OfflineOcrEngine.recognizeTightCrop(ocrCropForAutoFill, workPatch.bgColor,
+                    workPatch.lineStyles.size() <= 1,
                     new OfflineOcrEngine.BoxCallback() {
                         @Override
                         public void onSuccess(ArrayList<CopyNode> nodes, String fullText) {
@@ -2931,6 +2938,7 @@ public class CopyActivity extends BaseActivity {
         });
         btnBold.setOnClickListener(v -> {
             workPatch.isBold = !workPatch.isBold;
+            workPatch.fontWeight = workPatch.isBold ? 700 : 400;
             setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
         });
         btnSpacing.setOnClickListener(v -> {
@@ -3609,6 +3617,39 @@ public class CopyActivity extends BaseActivity {
         if (em > 0.08f) return "宽";
         if (em > 0.02f) return "松";
         return "距";
+    }
+
+    private static boolean hasTalkBackVerbalWrapper(String txt) {
+        if (TextUtils.isEmpty(txt)) return false;
+        return txt.contains("：") || txt.contains(":") || txt.endsWith("元") || txt.endsWith("份")
+                || txt.endsWith("笔") || txt.endsWith("按钮") || txt.contains("总资产")
+                || txt.contains("可用") || txt.contains("收益") || txt.contains("余额");
+    }
+
+    private static boolean shouldAdoptVisualOcrOverAccessibility(
+            String accText, String ocrText, boolean contentDescOnly, boolean visualMismatch) {
+        if (TextUtils.isEmpty(ocrText)) return false;
+        String a = accText == null ? "" : accText.trim();
+        String o = ocrText.trim();
+        if (o.isEmpty() || o.equals(a)) return false;
+        if (contentDescOnly) return true;
+        // Compare core alphanumeric/digit skeleton so "总资产：1400.64元" -> "1,400.64" ALWAYS adopts visual OCR,
+        // while exact normal CJK TextViews ("沈英浩") are never overwritten by a 1-char OCR typo!
+        String aDigits = extractDigitsOnly(a);
+        String oDigits = extractDigitsOnly(o);
+        if (oDigits.length() >= 2 && aDigits.contains(oDigits) && o.length() <= a.length() - 2) {
+            return true;
+        }
+        return visualMismatch && o.length() <= Math.max(1, (int) (a.length() * 0.85f));
+    }
+
+    private static String extractDigitsOnly(String s) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= '0' && c <= '9') sb.append(c);
+        }
+        return sb.toString();
     }
 
     private static String mergeRichTextFromNodes(ArrayList<CopyNode> nodes, String fallbackPlain,
