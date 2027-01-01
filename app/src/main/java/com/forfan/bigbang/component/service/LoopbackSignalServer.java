@@ -23,6 +23,8 @@ final class LoopbackSignalServer {
         void onDoubleTap(String pkg, int userId);
 
         void onPasteAck(long reqId, String method);
+
+        void onEditAck(long reqId, boolean success, String method);
     }
 
     private static final String TAG = "LoopbackSignalServer";
@@ -108,6 +110,10 @@ final class LoopbackSignalServer {
             } else if (LoopbackSignal.TYPE_PASTE_ACK.equals(parts[1])) {
                 long reqId = Long.parseLong(parts[2].trim());
                 mCallback.onPasteAck(reqId, parts[3]);
+            } else if (LoopbackSignal.TYPE_EDIT_ACK.equals(parts[1]) && parts.length >= 5) {
+                long reqId = Long.parseLong(parts[2].trim());
+                boolean ok = "1".equals(parts[3].trim());
+                mCallback.onEditAck(reqId, ok, parts[4]);
             }
         } catch (Throwable ignored) {
         }

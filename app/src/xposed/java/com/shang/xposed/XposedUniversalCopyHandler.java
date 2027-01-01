@@ -65,12 +65,15 @@ import static com.shang.xposed.XposedConstant.EXTRA_EDIT_HIDE_VIEW;
 import static com.shang.xposed.XposedConstant.EXTRA_EDIT_LEFT;
 import static com.shang.xposed.XposedConstant.EXTRA_EDIT_METHOD;
 import static com.shang.xposed.XposedConstant.EXTRA_EDIT_NEW_TEXT;
+import static com.shang.xposed.XposedConstant.EXTRA_EDIT_NEW_TEXT_B64;
 import static com.shang.xposed.XposedConstant.EXTRA_EDIT_ORIG_TEXT;
+import static com.shang.xposed.XposedConstant.EXTRA_EDIT_ORIG_TEXT_B64;
 import static com.shang.xposed.XposedConstant.EXTRA_EDIT_REQ_ID;
 import static com.shang.xposed.XposedConstant.EXTRA_EDIT_RIGHT;
 import static com.shang.xposed.XposedConstant.EXTRA_EDIT_SUCCESS;
 import static com.shang.xposed.XposedConstant.EXTRA_EDIT_TARGET_PKG;
 import static com.shang.xposed.XposedConstant.EXTRA_EDIT_TOP;
+import static com.shang.xposed.XposedConstant.SIGNAL_EDIT_ACK_PREFIX;
 import static com.shang.xposed.XposedConstant.EXTRA_PASTE_EXPIRE_AT;
 import static com.shang.xposed.XposedConstant.EXTRA_PASTE_METHOD;
 import static com.shang.xposed.XposedConstant.EXTRA_PASTE_REQ_ID;
@@ -396,8 +399,17 @@ public class XposedUniversalCopyHandler {
                 final long reqId = intent.getLongExtra(EXTRA_EDIT_REQ_ID, 0L);
                 final String targetPkg = intent.getStringExtra(EXTRA_EDIT_TARGET_PKG);
                 final String editAction = intent.getStringExtra(EXTRA_EDIT_ACTION);
-                final String origText = intent.getStringExtra(EXTRA_EDIT_ORIG_TEXT);
-                final String newText = intent.getStringExtra(EXTRA_EDIT_NEW_TEXT);
+                String origText = intent.getStringExtra(EXTRA_EDIT_ORIG_TEXT);
+                if (TextUtils.isEmpty(origText)) {
+                    origText = decodeB64Utf8(intent.getStringExtra(EXTRA_EDIT_ORIG_TEXT_B64));
+                }
+                String newText = intent.getStringExtra(EXTRA_EDIT_NEW_TEXT);
+                if (newText == null) {
+                    String b64New = intent.getStringExtra(EXTRA_EDIT_NEW_TEXT_B64);
+                    newText = b64New != null ? decodeB64Utf8(b64New) : "";
+                }
+                final String finalOrigText = origText == null ? "" : origText;
+                final String finalNewText = newText == null ? "" : newText;
                 final boolean hideView = intent.getBooleanExtra(EXTRA_EDIT_HIDE_VIEW, false);
                 final Rect targetRect = new Rect(
                         intent.getIntExtra(EXTRA_EDIT_LEFT, 0),
@@ -405,7 +417,7 @@ public class XposedUniversalCopyHandler {
                         intent.getIntExtra(EXTRA_EDIT_RIGHT, 0),
                         intent.getIntExtra(EXTRA_EDIT_BOTTOM, 0));
                 handler.post(() -> handleLiveTextEdit(
-                        reqId, targetPkg, editAction, origText, newText, hideView, targetRect));
+                        reqId, targetPkg, editAction, finalOrigText, finalNewText, hideView, targetRect));
             }
         }
     };
@@ -1220,7 +1232,7 @@ public class XposedUniversalCopyHandler {
                 }
             }
             mMutatedWebViews.clear();
-            sendEditAck(realCtx, reqId, restored > 0, "F12已全部还原(" + restored + ")");
+            sendEditAck(realCtx, effectiveHostPkg, reqId, restored > 0, "已全部还原原始文字(" + restored + ")");
             return;
         }
 
@@ -1260,14 +1272,14 @@ public class XposedUniversalCopyHandler {
                     if (bestView.getParent() instanceof View) {
                         ((View) bestView.getParent()).invalidate();
                     }
-                    sendEditAck(realCtx, reqId, true, "原生View真实改字(F12)");
+                    sendEditAck(realCtx, effectiveHostPkg, reqId, true, "原始文字修改成功");
                     return;
                 }
             } catch (Throwable ignored) {
             }
         }
 
-        // 3. No native TextView matched -> Try Real WebView DOM F12 mutation (Android WebView / X5 / UC)!
+        // 3. No native TextView matched -> Try Real WebView DOM mutation (Android WebView / X5 / UC)!
         View targetWebView = findIntersectingWebView(roots, targetRect);
         if (targetWebView != null) {
             int[] loc = new int[2];
@@ -1279,14 +1291,23 @@ public class XposedUniversalCopyHandler {
             mMutatedWebViews.put(targetWebView, Boolean.TRUE);
             boolean dispatched = evaluateJsSafe(targetWebView, js, result -> {
                 boolean ok = result != null && result.contains("OK");
-                sendEditAck(realCtx, reqId, ok, ok ? "WebView-DOM真实改字(F12)" : "WebView未命中文本节点");
+                sendEditAck(realCtx, effectiveHostPkg, reqId, ok, ok ? "网页原始文字修改成功" : "网页未命中文本节点");
             });
             if (dispatched) {
                 return;
             }
         }
 
-        sendEditAck(realCtx, reqId, false, "未匹配可写原生View");
+        sendEditAck(realCtx, effectiveHostPkg, reqId, false, "未匹配可写原生控件");
+    }
+
+    private static String decodeB64Utf8(String b64) {
+        if (TextUtils.isEmpty(b64)) return "";
+        try {
+            return new String(Base64.decode(b64, Base64.DEFAULT), StandardCharsets.UTF_8);
+        } catch (Throwable ignored) {
+            return "";
+        }
     }
 
     private View findBestEditableTextView(List<View> roots, String origText, Rect targetRect) {
@@ -1296,14 +1317,15 @@ public class XposedUniversalCopyHandler {
         View[] bestHolder = new View[1];
         double[] bestScore = new double[]{-1.0};
         Rect tmpRect = new Rect();
+        int[] locBuf = new int[2];
         for (View root : roots) {
-            scanEditableViewTree(root, origTrim, origNorm, targetRect, tmpRect, bestHolder, bestScore);
+            scanEditableViewTree(root, origTrim, origNorm, targetRect, tmpRect, locBuf, bestHolder, bestScore);
         }
         return bestHolder[0];
     }
 
     private void scanEditableViewTree(View v, String origTrim, String origNorm, Rect targetRect,
-                                      Rect tmpRect, View[] bestHolder, double[] bestScore) {
+                                      Rect tmpRect, int[] locBuf, View[] bestHolder, double[] bestScore) {
         if (v == null) return;
         boolean alreadyMutated = mMutatedViews.containsKey(v);
         if (!alreadyMutated && (!v.isShown() || v.getAlpha() < 0.05f)) {
@@ -1313,11 +1335,18 @@ public class XposedUniversalCopyHandler {
                 || isCustomFilterView(v)
                 || (findMethod(v.getClass(), "setText", CharSequence.class) != null
                         && findMethod(v.getClass(), "getText") != null);
-        if (isCandidate && v.getGlobalVisibleRect(tmpRect) && !tmpRect.isEmpty()) {
+        if (isCandidate && v.getWidth() > 0 && v.getHeight() > 0) {
+            // Use exact physical screen coordinates (getLocationOnScreen) so non-Edge-to-Edge apps
+            // match AccessibilityNodeInfo.getBoundsInScreen() to 0.0px without status-bar shift!
+            v.getLocationOnScreen(locBuf);
+            tmpRect.set(locBuf[0], locBuf[1], locBuf[0] + v.getWidth(), locBuf[1] + v.getHeight());
             double iou = computeRectIoU(tmpRect, targetRect);
             boolean centerHit = tmpRect.contains(targetRect.centerX(), targetRect.centerY())
                     || targetRect.contains(tmpRect.centerX(), tmpRect.centerY());
-            if (iou >= 0.12 || centerHit) {
+            double centerDist = Math.hypot(
+                    tmpRect.centerX() - targetRect.centerX(),
+                    tmpRect.centerY() - targetRect.centerY());
+            if (iou >= 0.08 || centerHit || centerDist <= 280.0) {
                 String curStr = readTextSafeForF12(v);
                 String curTrim = curStr == null ? "" : curStr.trim();
                 String curNorm = curTrim.replaceAll("\\s+", "");
@@ -1328,15 +1357,15 @@ public class XposedUniversalCopyHandler {
 
                 double score = -1.0;
                 if (!origTrim.isEmpty() && (origTrim.equals(curTrim) || origTrim.equals(savedTrim))) {
-                    score = 1000.0 + iou * 200.0 + (centerHit ? 60.0 : 0.0);
+                    score = 1000.0 + iou * 250.0 + (centerHit ? 80.0 : 0.0) - Math.min(220.0, centerDist * 0.6);
                 } else if (!origNorm.isEmpty()
                         && (origNorm.equals(curNorm) || origNorm.equals(savedNorm))) {
-                    score = 900.0 + iou * 200.0 + (centerHit ? 50.0 : 0.0);
+                    score = 900.0 + iou * 250.0 + (centerHit ? 70.0 : 0.0) - Math.min(220.0, centerDist * 0.6);
                 } else if (!origNorm.isEmpty() && !curNorm.isEmpty()
                         && (curNorm.contains(origNorm) || origNorm.contains(curNorm))
-                        && (iou >= 0.30 || centerHit)) {
+                        && (iou >= 0.25 || centerHit)) {
                     score = 600.0 + iou * 180.0;
-                } else if (alreadyMutated && iou >= 0.55) {
+                } else if (alreadyMutated && (iou >= 0.45 || centerHit)) {
                     score = 500.0 + iou * 180.0;
                 }
 
@@ -1353,7 +1382,7 @@ public class XposedUniversalCopyHandler {
         if (v instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) v;
             for (int i = 0; i < vg.getChildCount(); i++) {
-                scanEditableViewTree(vg.getChildAt(i), origTrim, origNorm, targetRect, tmpRect, bestHolder, bestScore);
+                scanEditableViewTree(vg.getChildAt(i), origTrim, origNorm, targetRect, tmpRect, locBuf, bestHolder, bestScore);
             }
         }
     }
@@ -1558,14 +1587,33 @@ public class XposedUniversalCopyHandler {
         return inter / Math.max(1.0, areaA + areaB - inter);
     }
 
-    private void sendEditAck(Context ctx, long reqId, boolean success, String method) {
+    private void sendEditAck(Context ctx, String hostPkg, long reqId, boolean success, String method) {
+        String safeMethod = method == null ? "" : method;
+        // Channel 0: Localhost UDP loopback (immune to HMA-OSS, package visibility & USER 999 isolation!)
+        LoopbackSignal.sendEditAck(reqId, success, safeMethod);
         if (ctx == null) return;
+        // Channel 1: Direct AccessibilityEvent IPC (also immune to HMA-OSS & package visibility!)
+        try {
+            AccessibilityManager am = (AccessibilityManager) ctx.getSystemService(Context.ACCESSIBILITY_SERVICE);
+            if (am != null && am.isEnabled()) {
+                AccessibilityEvent aev = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_VIEW_CLICKED);
+                aev.setPackageName(TextUtils.isEmpty(hostPkg) ? ctx.getPackageName() : hostPkg);
+                aev.setClassName(SIGNAL_A11Y_IPC_CLASS);
+                String payload = SIGNAL_EDIT_ACK_PREFIX + reqId + "|" + (success ? "1" : "0") + "|" + safeMethod;
+                aev.setContentDescription(payload);
+                aev.getText().add(payload);
+                am.sendAccessibilityEvent(aev);
+            }
+        } catch (Throwable ignored) {
+        }
+        // Channel 2: Direct foreground broadcast
         try {
             Intent ack = new Intent(XPOSED_EDIT_TEXT_ACK_BROADCAST);
             ack.setPackage(PACKAGE_NAME);
+            ack.addFlags(Intent.FLAG_RECEIVER_FOREGROUND | Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
             ack.putExtra(EXTRA_EDIT_REQ_ID, reqId);
             ack.putExtra(EXTRA_EDIT_SUCCESS, success);
-            ack.putExtra(EXTRA_EDIT_METHOD, method == null ? "" : method);
+            ack.putExtra(EXTRA_EDIT_METHOD, safeMethod);
             ctx.sendBroadcast(ack);
         } catch (Throwable ignored) {
         }

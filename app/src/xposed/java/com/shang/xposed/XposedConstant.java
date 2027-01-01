@@ -51,14 +51,17 @@ public class XposedConstant {
     public static final String EXTRA_CAPTURE_JPEG_BYTES = "capture_jpeg_bytes";
     public static final String EXTRA_CAPTURE_METHOD = "capture_method";
 
-    // Vector / Xposed 手机版 F12 实时改字（直接修改目标软件原生 View 与 WebView DOM 文字内容）
+    // Vector / Xposed 原始文字修改（直接修改目标软件原生 View 与 WebView DOM 文字内容）
     public static final String XPOSED_EDIT_TEXT_BROADCAST = "com.xjl.bigbangplus.XPOSED_EDIT_TEXT";
     public static final String XPOSED_EDIT_TEXT_ACK_BROADCAST = "com.xjl.bigbangplus.XPOSED_EDIT_TEXT_ACK";
+    public static final String SIGNAL_EDIT_ACK_PREFIX = "__BB_EACK__|";
     public static final String EXTRA_EDIT_REQ_ID = "edit_req_id";
     public static final String EXTRA_EDIT_TARGET_PKG = "edit_target_pkg";
     public static final String EXTRA_EDIT_ACTION = "edit_action"; // "modify" | "delete" | "restore" | "restore_all"
     public static final String EXTRA_EDIT_ORIG_TEXT = "edit_orig_text";
+    public static final String EXTRA_EDIT_ORIG_TEXT_B64 = "edit_orig_text_b64";
     public static final String EXTRA_EDIT_NEW_TEXT = "edit_new_text";
+    public static final String EXTRA_EDIT_NEW_TEXT_B64 = "edit_new_text_b64";
     public static final String EXTRA_EDIT_HIDE_VIEW = "edit_hide_view";
     public static final String EXTRA_EDIT_LEFT = "edit_left";
     public static final String EXTRA_EDIT_TOP = "edit_top";

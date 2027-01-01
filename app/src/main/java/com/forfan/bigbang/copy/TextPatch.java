@@ -1,5 +1,6 @@
 package com.forfan.bigbang.copy;
 
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Rect;
 
@@ -20,22 +21,27 @@ public class TextPatch {
     public boolean isDeleted;
     public boolean isAddedBlock;
     public boolean transparentBg;
+    public boolean customBgOverride = false; // true when user manually picks a solid custom background color
 
     public int bgColor = Color.WHITE;
     public int bgColorEnd = Color.WHITE;
     public boolean hasGradientBg = false;
     public boolean horizontalGradient = false;
+    // Cached stroke-mask bidirectional inpainted background patch (preserves watermarks & textures!)
+    public Bitmap inpaintedBgPatch = null;
 
     public int textColor = Color.parseColor("#1F2329");
     public float textSizePx = 42f;
     public boolean isBold = false;
     public int alignment = ALIGN_LEFT;
+    public float letterSpacingEm = 0f;
 
-    // Detected inner text padding inside screenRect so replacement matches original baseline/offset
+    // Detected inner text ink bounds inside screenRect so replacement aligns to exact original baseline!
     public float padLeftPx = 4f;
     public float padTopPx = 2f;
     public float padRightPx = 4f;
     public float padBottomPx = 2f;
+    public float inkCenterYFrac = 0.5f;
 
     public TextPatch(String id, Rect screenRect, String origText, String newText) {
         this.id = id;
@@ -49,18 +55,22 @@ public class TextPatch {
         p.isDeleted = isDeleted;
         p.isAddedBlock = isAddedBlock;
         p.transparentBg = transparentBg;
+        p.customBgOverride = customBgOverride;
         p.bgColor = bgColor;
         p.bgColorEnd = bgColorEnd;
         p.hasGradientBg = hasGradientBg;
         p.horizontalGradient = horizontalGradient;
+        p.inpaintedBgPatch = inpaintedBgPatch; // shared immutable clean background patch
         p.textColor = textColor;
         p.textSizePx = textSizePx;
         p.isBold = isBold;
         p.alignment = alignment;
+        p.letterSpacingEm = letterSpacingEm;
         p.padLeftPx = padLeftPx;
         p.padTopPx = padTopPx;
         p.padRightPx = padRightPx;
         p.padBottomPx = padBottomPx;
+        p.inkCenterYFrac = inkCenterYFrac;
         return p;
     }
 }

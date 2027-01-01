@@ -128,8 +128,14 @@ public class XposedBigBang implements IXposedHookLoadPackage {
         mUniversalCopyHandler.setHostPackageName(pkg);
         mUniversalCopyHandler.setFilters(mFilters);
 
-        // Hook Activity lifecycle for direct in-process Universal Copy
+        // Hook Activity lifecycle for direct in-process Universal Copy & Live Text Edit
         try {
+            findAndHookMethod(Activity.class, "onCreate", android.os.Bundle.class, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    mUniversalCopyHandler.onStart((Activity) param.thisObject);
+                }
+            });
             findAndHookMethod(Activity.class, "onStart", new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {

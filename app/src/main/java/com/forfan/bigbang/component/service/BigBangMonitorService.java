@@ -486,6 +486,17 @@ public class BigBangMonitorService extends AccessibilityService {
                 }
             });
         }
+
+        @Override
+        public void onEditAck(long reqId, boolean success, String method) {
+            if (handler == null) return;
+            handler.post(() -> {
+                try {
+                    CopyActivity.deliverEditAckFromIpc(reqId, success, method);
+                } catch (Throwable ignored) {
+                }
+            });
+        }
     };
     private volatile boolean mFocusPeekActive = false;
     private volatile long mLastFocusPeekMs = 0L;
@@ -853,7 +864,8 @@ public class BigBangMonitorService extends AccessibilityService {
             String descStr = evDesc == null ? "" : evDesc.toString();
             if (ConstantUtil.SIGNAL_A11Y_IPC_CLASS.equals(clsStr)
                     || descStr.startsWith(ConstantUtil.SIGNAL_DOUBLE_TAP_PREFIX)
-                    || descStr.startsWith(ConstantUtil.SIGNAL_PASTE_ACK_PREFIX)) {
+                    || descStr.startsWith(ConstantUtil.SIGNAL_PASTE_ACK_PREFIX)
+                    || descStr.startsWith(ConstantUtil.SIGNAL_EDIT_ACK_PREFIX)) {
                 handleAccessibilitySignalEvent(event, descStr);
                 return;
             }
@@ -1659,6 +1671,18 @@ public class BigBangMonitorService extends AccessibilityService {
                     onDirectPasteAckReceived(ackId);
                 }
             } catch (Throwable ignored) {
+            }
+        } else if (payload.startsWith(ConstantUtil.SIGNAL_EDIT_ACK_PREFIX)) {
+            String rest = payload.substring(ConstantUtil.SIGNAL_EDIT_ACK_PREFIX.length());
+            String[] parts = rest.split("\\|", 3);
+            if (parts.length >= 2) {
+                try {
+                    long reqId = Long.parseLong(parts[0].trim());
+                    boolean ok = "1".equals(parts[1].trim());
+                    String methodPart = parts.length >= 3 ? parts[2] : "";
+                    CopyActivity.deliverEditAckFromIpc(reqId, ok, methodPart);
+                } catch (Throwable ignored) {
+                }
             }
         }
     }
@@ -3141,7 +3165,7 @@ public class BigBangMonitorService extends AccessibilityService {
                     ToastUtil.exitCaptureQuietWindow();
                     cb.onFailed(reason);
                 }
-            }), 120);
+            }), 220);
         });
     }
 

@@ -150,6 +150,7 @@ public class ArcTipViewController implements View.OnTouchListener {
     private WindowManager.LayoutParams mArcLayoutParams;
     private final AtomicInteger mOverlaySeq = new AtomicInteger(0);
     private volatile boolean mTemporarilyHidden = false;
+    private volatile boolean mHiddenByOverlayActivity = false;
     private final Runnable mTempUnhideFailsafe = () -> {
         mTemporarilyHidden = false;
         synchronized (ArcTipViewController.this) {
@@ -728,15 +729,61 @@ public class ArcTipViewController implements View.OnTouchListener {
         }
         mainHandler.post(() -> {
             synchronized (ArcTipViewController.this) {
-                if (iconFloatView != null && !isRemoved && iconFloatView.isAttachedToWindow()) {
-                    iconFloatView.setVisibility(hidden ? View.INVISIBLE : View.VISIBLE);
-                    if (!hidden) {
+                if (hidden || mHiddenByOverlayActivity) {
+                    dismissModePicker();
+                    if (acrFloatView != null && acrFloatView.isAttachedToWindow()) {
+                        acrFloatView.setVisibility(View.INVISIBLE);
+                        acrFloatView.setAlpha(0f);
+                    }
+                    if (iconFloatView != null && !isRemoved && iconFloatView.isAttachedToWindow()) {
+                        iconFloatView.setVisibility(View.INVISIBLE);
+                        iconFloatView.setAlpha(0f);
+                    }
+                } else {
+                    if (acrFloatView != null && acrFloatView.isAttachedToWindow() && !isShowIcon) {
+                        acrFloatView.setVisibility(View.VISIBLE);
+                        acrFloatView.setAlpha(1f);
+                    }
+                    if (iconFloatView != null && !isRemoved && iconFloatView.isAttachedToWindow()) {
+                        iconFloatView.setVisibility(View.VISIBLE);
                         iconFloatView.setAlpha(mIsCollecting ? 0.95f : mCurrentIconAlpha);
                         iconFloatView.setScaleX(1f);
                         iconFloatView.setScaleY(1f);
+                    } else if (SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
+                        ensureAttachedAndVisible();
                     }
-                } else if (!hidden && SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
-                    ensureAttachedAndVisible();
+                }
+            }
+        });
+    }
+
+    /**
+     * Hides the floating ball & edge sidebar cleanly while CopyActivity is on screen so neither
+     * one-tap clean save nor manual system screenshots ever capture the sidebar!
+     */
+    public void setHiddenByOverlayActivity(final boolean hidden) {
+        mHiddenByOverlayActivity = hidden;
+        mainHandler.post(() -> {
+            synchronized (ArcTipViewController.this) {
+                if (hidden || mTemporarilyHidden) {
+                    dismissModePicker();
+                    if (acrFloatView != null && acrFloatView.isAttachedToWindow()) {
+                        acrFloatView.setVisibility(View.INVISIBLE);
+                        acrFloatView.setAlpha(0f);
+                    }
+                    if (iconFloatView != null && !isRemoved && iconFloatView.isAttachedToWindow()) {
+                        iconFloatView.setVisibility(View.INVISIBLE);
+                        iconFloatView.setAlpha(0f);
+                    }
+                } else {
+                    if (iconFloatView != null && !isRemoved && iconFloatView.isAttachedToWindow()) {
+                        iconFloatView.setVisibility(View.VISIBLE);
+                        iconFloatView.setAlpha(mIsCollecting ? 0.95f : mCurrentIconAlpha);
+                        iconFloatView.setScaleX(1f);
+                        iconFloatView.setScaleY(1f);
+                    } else if (SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)) {
+                        ensureAttachedAndVisible();
+                    }
                 }
             }
         });

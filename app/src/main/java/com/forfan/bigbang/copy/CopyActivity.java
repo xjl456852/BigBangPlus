@@ -16,7 +16,10 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.util.Base64;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -42,6 +45,7 @@ import com.forfan.bigbang.R;
 import com.forfan.bigbang.component.activity.BigBangActivity;
 import com.forfan.bigbang.component.base.BaseActivity;
 import com.forfan.bigbang.component.service.BigBangMonitorService;
+import com.forfan.bigbang.shizuku.ShizukuBridge;
 import com.forfan.bigbang.util.ArcTipViewController;
 import com.forfan.bigbang.util.ConstantUtil;
 import com.forfan.bigbang.util.ToastUtil;
@@ -49,6 +53,8 @@ import com.forfan.bigbang.util.UrlCountUtil;
 import com.forfan.bigbang.util.XposedEnableUtil;
 import com.forfan.bigbang.vault.TextVaultManager;
 
+import java.lang.ref.WeakReference;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -82,6 +88,14 @@ public class CopyActivity extends BaseActivity {
     private static volatile ScreenInkMap sBridgeInkMap = null;
     private static volatile Bitmap sBridgeBgBitmap = null;
     private static volatile long sLastAutoOcrUpgradeMs = 0L;
+    private static volatile WeakReference<CopyActivity> sActiveCopyActivity = new WeakReference<>(null);
+
+    public static void deliverEditAckFromIpc(final long reqId, final boolean success, final String method) {
+        CopyActivity act = sActiveCopyActivity.get();
+        if (act != null && !act.isFinishing() && !act.isDestroyed()) {
+            act.mUiHandler.post(() -> act.handleF12EditAck(reqId, success, method));
+        }
+    }
 
     public static int stashNodesForIntent(ArrayList<CopyNode> nodes) {
         return stashNodesForIntent(nodes, null, null);
@@ -137,6 +151,7 @@ public class CopyActivity extends BaseActivity {
     private FrameLayout mRootOverlay;
     private SwipeSelectContainer mNodesContainer;
     private VisualPatchLayerView mPatchLayerView;
+    private ScreenEyedropperOverlayView mEyedropperView;
     private ImageView mOcrBgImage;
     private View mOcrBgScrim;
     private Bitmap mFrozenBgBitmap;
@@ -200,12 +215,13 @@ public class CopyActivity extends BaseActivity {
         final String newText;
         final boolean hideView;
         final TextPatch fallbackPatchTemplate;
+        final Runnable wave2ShellRunnable;
         final Runnable timeoutRunnable;
 
         PendingF12Request(long reqId, CopyNodeView nodeView, String action, String origText,
                           String prevText, boolean prevWasF12, TextPatch prevVisualPatch,
                           String newText, boolean hideView, TextPatch fallbackPatchTemplate,
-                          Runnable timeoutRunnable) {
+                          Runnable wave2ShellRunnable, Runnable timeoutRunnable) {
             this.reqId = reqId;
             this.nodeView = nodeView;
             this.action = action;
@@ -216,6 +232,7 @@ public class CopyActivity extends BaseActivity {
             this.newText = newText;
             this.hideView = hideView;
             this.fallbackPatchTemplate = fallbackPatchTemplate;
+            this.wave2ShellRunnable = wave2ShellRunnable;
             this.timeoutRunnable = timeoutRunnable;
         }
     }
@@ -279,6 +296,7 @@ public class CopyActivity extends BaseActivity {
         super.onCreate(savedInstanceState);
         // Immediately dismiss any lingering status Toast so it never covers bottom text boxes!
         ToastUtil.cancelCurrent();
+        sActiveCopyActivity = new WeakReference<>(this);
         mActivityToken = com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityOpened();
         try {
             initCopyOverlay();
@@ -1428,15 +1446,15 @@ public class CopyActivity extends BaseActivity {
             } else if (totalEdits == 0) {
                 mTvHint.setText(mIsOcrMode
                         ? "🎨 改字模式 · 点任意框修改/删除，或「+ 加字」"
-                        : "⚡ F12改字 · 点任意框改目标软件文字或删/加字");
+                        : "✏️ 改字模式 · 点框修改原始文字或删/加字");
             } else {
                 StringBuilder sb = new StringBuilder("已改 ").append(totalEdits).append(" 处");
                 if (f12Count > 0 && visualCount > 0) {
-                    sb.append("（F12实改").append(f12Count).append(" + 融合").append(visualCount).append("）");
+                    sb.append("（原字修改").append(f12Count).append(" + 覆盖").append(visualCount).append("）");
                 } else if (f12Count > 0) {
-                    sb.append("（⚡F12真实生效）");
+                    sb.append("（⚡已改原始文字）");
                 } else {
-                    sb.append("（🎨像素无痕融合）");
+                    sb.append("（🎨画面无痕覆盖）");
                 }
                 mTvHint.setText(sb.toString());
             }
@@ -1572,8 +1590,9 @@ public class CopyActivity extends BaseActivity {
 
     private void cancelAllPendingF12() {
         for (PendingF12Request req : mPendingF12Requests.values()) {
-            if (req != null && req.timeoutRunnable != null) {
-                mUiHandler.removeCallbacks(req.timeoutRunnable);
+            if (req != null) {
+                if (req.wave2ShellRunnable != null) mUiHandler.removeCallbacks(req.wave2ShellRunnable);
+                if (req.timeoutRunnable != null) mUiHandler.removeCallbacks(req.timeoutRunnable);
             }
         }
         mPendingF12Requests.clear();
@@ -1614,7 +1633,7 @@ public class CopyActivity extends BaseActivity {
         } else {
             ToastUtil.show(mIsOcrMode
                     ? "已进入改字模式：点击文字框可无痕改/删，支持加字与去框保存"
-                    : "已进入手机 F12 改字模式：点击文字框可直接修改目标软件显示内容");
+                    : "已进入改字模式：点击文字框可修改原始文字或画面无痕覆盖");
         }
     }
 
@@ -1688,38 +1707,26 @@ public class CopyActivity extends BaseActivity {
         final Rect viewRect = getViewRelativeRect(nodeView);
         final Bitmap sampleBmp = getBestSampleBitmap();
         final float density = getResources().getDisplayMetrics().density;
+        final int vw = mPatchLayerView != null && mPatchLayerView.getWidth() > 0 ? mPatchLayerView.getWidth() : mScreenWidth;
+        final int vh = mPatchLayerView != null && mPatchLayerView.getHeight() > 0 ? mPatchLayerView.getHeight() : mScreenHeight;
 
         TextPatch existingPatch = mPatchLayerView != null ? mPatchLayerView.findPatchById(nodeKey) : null;
         final TextPatch workPatch = existingPatch != null
                 ? existingPatch.copy()
                 : new TextPatch(nodeKey, viewRect, nodeView.getOriginalText(), nodeView.getText());
         if (existingPatch == null) {
-            int vw = mPatchLayerView != null && mPatchLayerView.getWidth() > 0 ? mPatchLayerView.getWidth() : mScreenWidth;
-            int vh = mPatchLayerView != null && mPatchLayerView.getHeight() > 0 ? mPatchLayerView.getHeight() : mScreenHeight;
             TextPatchStyleEstimator.estimateFromBitmap(sampleBmp, viewRect, vw, vh,
                     nodeView.getOriginalText(), density, workPatch);
         }
 
-        final boolean canTryF12 = !mIsOcrMode && XposedEnableUtil.isEnable();
-        final boolean[] useF12 = new boolean[]{canTryF12 && existingPatch == null};
+        final boolean canTryLiveEdit = !mIsOcrMode && XposedEnableUtil.isEnable();
+        final boolean[] useLiveEdit = new boolean[]{canTryLiveEdit && existingPatch == null};
         final int sampledTextColor = workPatch.textColor;
         final int sampledBgColor = workPatch.bgColor;
-        final int[] textColorPalette = new int[]{
-                sampledTextColor, Color.parseColor("#1F2329"), Color.BLACK, Color.WHITE,
-                Color.parseColor("#E53935"), Color.parseColor("#1E88E5"),
-                Color.parseColor("#2E7D32"), Color.parseColor("#FF6F00"), Color.parseColor("#757575")
-        };
-        final int[] bgColorPalette = new int[]{
-                sampledBgColor, Color.TRANSPARENT, Color.WHITE, Color.parseColor("#F5F5F5"),
-                Color.parseColor("#121212"), Color.parseColor("#95EC69"),
-                Color.parseColor("#C9E1F8"), Color.parseColor("#4CAF50")
-        };
-        final int[] tcIdx = new int[]{0};
-        final int[] bcIdx = new int[]{workPatch.transparentBg ? 1 : 0};
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(14), dp(16), dp(12));
+        root.setPadding(dp(14), dp(12), dp(14), dp(12));
         GradientDrawable dlgBg = new GradientDrawable();
         dlgBg.setColor(Color.parseColor("#1C2430"));
         dlgBg.setCornerRadius(dp(16));
@@ -1728,13 +1735,13 @@ public class CopyActivity extends BaseActivity {
 
         // Header
         TextView titleTv = new TextView(this);
-        titleTv.setText(mIsOcrMode ? "🎨 无痕改字（视觉融合）" : "⚡ 手机 F12 改字 / 无痕融合");
+        titleTv.setText(mIsOcrMode ? "🎨 画面无痕改字" : "✏️ 原始文字修改 / 无痕覆盖");
         titleTv.setTextColor(Color.WHITE);
-        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         titleTv.getPaint().setFakeBoldText(true);
         root.addView(titleTv);
 
-        // Mode Toggle Pills (F12 Live vs Visual Fusion)
+        // Mode Toggle Pills (原始文字修改 vs 画面无痕覆盖)
         final LinearLayout visualStyleRow = new LinearLayout(this);
         final CheckBox cbHideViewOnDelete = new CheckBox(this);
         if (!mIsOcrMode) {
@@ -1745,23 +1752,43 @@ public class CopyActivity extends BaseActivity {
             mrLp.topMargin = dp(8);
             modeRow.setLayoutParams(mrLp);
 
-            final TextView btnModeF12 = makeSmallPillBtn("⚡ 真实改目标软件(F12)", useF12[0] ? "#00897B" : "#37474F");
-            final TextView btnModeVisual = makeSmallPillBtn("🎨 画面无痕融合", useF12[0] ? "#37474F" : "#FF8F00");
-            btnModeF12.setOnClickListener(v -> {
-                useF12[0] = true;
-                setRoundedColor(btnModeF12, "#00897B");
+            final TextView btnModeLive = makeSmallPillBtn("⚡ 原始文字修改", useLiveEdit[0] ? "#00897B" : "#37474F");
+            final TextView btnModeVisual = makeSmallPillBtn("🎨 画面无痕覆盖", useLiveEdit[0] ? "#37474F" : "#FF8F00");
+            btnModeLive.setOnClickListener(v -> {
+                useLiveEdit[0] = true;
+                setRoundedColor(btnModeLive, "#00897B");
                 setRoundedColor(btnModeVisual, "#37474F");
                 cbHideViewOnDelete.setVisibility(View.VISIBLE);
             });
             btnModeVisual.setOnClickListener(v -> {
-                useF12[0] = false;
-                setRoundedColor(btnModeF12, "#37474F");
+                useLiveEdit[0] = false;
+                setRoundedColor(btnModeLive, "#37474F");
                 setRoundedColor(btnModeVisual, "#FF8F00");
                 cbHideViewOnDelete.setVisibility(View.GONE);
             });
-            modeRow.addView(btnModeF12);
+            modeRow.addView(btnModeLive);
             modeRow.addView(btnModeVisual);
             root.addView(modeRow);
+        }
+
+        // DefuSnap-inspired Before vs After live WYSIWYG preview strip!
+        final Bitmap[] origPreviewBmp = new Bitmap[]{
+                sampleBmp != null ? TextPatchStyleEstimator.cropOriginalPreview(sampleBmp, viewRect, vw, vh) : null
+        };
+        final Bitmap[] livePreviewBmp = new Bitmap[]{null};
+        final ImageView ivLivePreview = new ImageView(this);
+        if (origPreviewBmp[0] != null) {
+            LinearLayout cmpRow = new LinearLayout(this);
+            cmpRow.setOrientation(LinearLayout.HORIZONTAL);
+            cmpRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams crLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
+            crLp.topMargin = dp(8);
+            cmpRow.setLayoutParams(crLp);
+
+            cmpRow.addView(buildPreviewTile("原图", origPreviewBmp[0], null));
+            cmpRow.addView(buildPreviewTile("实时预览", null, ivLivePreview));
+            root.addView(cmpRow);
         }
 
         // Quick helper bar above EditText
@@ -1770,7 +1797,7 @@ public class CopyActivity extends BaseActivity {
         quickBar.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams qbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        qbLp.topMargin = dp(8);
+        qbLp.topMargin = dp(6);
         quickBar.setLayoutParams(qbLp);
 
         TextView origLabel = new TextView(this);
@@ -1804,9 +1831,9 @@ public class CopyActivity extends BaseActivity {
         et.setHintTextColor(Color.parseColor("#78909C"));
         et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
         et.setMinLines(2);
-        et.setMaxLines(6);
+        et.setMaxLines(5);
         et.setGravity(Gravity.TOP | Gravity.START);
-        et.setPadding(dp(10), dp(8), dp(10), dp(8));
+        et.setPadding(dp(10), dp(7), dp(10), dp(7));
         GradientDrawable etBg = new GradientDrawable();
         etBg.setColor(Color.parseColor("#263244"));
         etBg.setCornerRadius(dp(10));
@@ -1814,24 +1841,46 @@ public class CopyActivity extends BaseActivity {
         et.setBackground(etBg);
         LinearLayout.LayoutParams etLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        etLp.topMargin = dp(6);
+        etLp.topMargin = dp(4);
         root.addView(et, etLp);
+
+        // Delete hide-bubble checkbox (for 原始文字修改)
+        cbHideViewOnDelete.setText("删除时同时隐藏控件/气泡（避免留空背景）");
+        cbHideViewOnDelete.setTextColor(Color.parseColor("#CFD8DC"));
+        cbHideViewOnDelete.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        cbHideViewOnDelete.setChecked(Boolean.TRUE.equals(mF12HiddenViews.get(nodeKey)));
+        cbHideViewOnDelete.setVisibility(!mIsOcrMode && useLiveEdit[0] ? View.VISIBLE : View.GONE);
+        root.addView(cbHideViewOnDelete);
+
+        // Live preview refresh lambda
+        final Runnable refreshLivePreview = () -> {
+            if (origPreviewBmp[0] == null) return;
+            String curTxt = et.getText() != null ? et.getText().toString() : "";
+            workPatch.newText = curTxt;
+            workPatch.isDeleted = curTxt.isEmpty();
+            Bitmap next = TextPatchStyleEstimator.renderPatchPreview(
+                    getBestSampleBitmap(), workPatch, vw, vh, density);
+            if (next != null) {
+                ivLivePreview.setImageBitmap(next);
+                if (livePreviewBmp[0] != null && !livePreviewBmp[0].isRecycled()) {
+                    livePreviewBmp[0].recycle();
+                }
+                livePreviewBmp[0] = next;
+            }
+        };
 
         btnClearTxt.setOnClickListener(v -> et.setText(""));
         btnResetOrig.setOnClickListener(v -> {
             et.setText(nodeView.getOriginalText());
             et.setSelection(et.getText().length());
         });
+        et.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { refreshLivePreview.run(); }
+        });
 
-        // F12 delete checkbox
-        cbHideViewOnDelete.setText("删除时同时隐藏控件/气泡（避免留空背景）");
-        cbHideViewOnDelete.setTextColor(Color.parseColor("#CFD8DC"));
-        cbHideViewOnDelete.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        cbHideViewOnDelete.setChecked(Boolean.TRUE.equals(mF12HiddenViews.get(nodeKey)));
-        cbHideViewOnDelete.setVisibility(!mIsOcrMode && useF12[0] ? View.VISIBLE : View.GONE);
-        root.addView(cbHideViewOnDelete);
-
-        // Compact Visual Fusion Style Bar (auto-sampled, customizable anytime)
+        // Visual Style Bar: A- / size / A+ / 粗 / 距 / 左中右 / PS字色 / PS底色
         visualStyleRow.setOrientation(LinearLayout.HORIZONTAL);
         visualStyleRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams vsLp = new LinearLayout.LayoutParams(
@@ -1843,49 +1892,96 @@ public class CopyActivity extends BaseActivity {
         final TextView tvSizeInfo = makeMiniStyleBtn(Math.round(workPatch.textSizePx / density) + "", "#263238");
         final TextView btnSizeUp = makeMiniStyleBtn("A+", "#37474F");
         final TextView btnBold = makeMiniStyleBtn("粗", workPatch.isBold ? "#1E88E5" : "#37474F");
+        final TextView btnSpacing = makeMiniStyleBtn(spacingLabel(workPatch.letterSpacingEm), "#37474F");
         final TextView btnAlign = makeMiniStyleBtn(alignLabel(workPatch.alignment), "#37474F");
         final TextView btnTextCol = makeMiniStyleBtn("字色", "#37474F");
         final TextView btnBgCol = makeMiniStyleBtn("底色", "#37474F");
         styleColorChip(btnTextCol, workPatch.textColor);
         styleColorChip(btnBgCol, workPatch.transparentBg ? Color.TRANSPARENT : workPatch.bgColor);
 
+        final AlertDialog[] dlgRef = new AlertDialog[1];
+
         btnSizeDown.setOnClickListener(v -> {
-            workPatch.textSizePx = Math.max(9f * density, workPatch.textSizePx - 1.5f * density);
+            workPatch.textSizePx = Math.max(9f * density, workPatch.textSizePx - 1f * density);
             tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
+            refreshLivePreview.run();
         });
         btnSizeUp.setOnClickListener(v -> {
-            workPatch.textSizePx = Math.min(56f * density, workPatch.textSizePx + 1.5f * density);
+            workPatch.textSizePx = Math.min(56f * density, workPatch.textSizePx + 1f * density);
             tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
+            refreshLivePreview.run();
         });
         btnBold.setOnClickListener(v -> {
             workPatch.isBold = !workPatch.isBold;
             setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
+            refreshLivePreview.run();
+        });
+        btnSpacing.setOnClickListener(v -> {
+            workPatch.letterSpacingEm = nextLetterSpacing(workPatch.letterSpacingEm);
+            btnSpacing.setText(spacingLabel(workPatch.letterSpacingEm));
+            refreshLivePreview.run();
         });
         btnAlign.setOnClickListener(v -> {
             workPatch.alignment = (workPatch.alignment + 1) % 3;
             btnAlign.setText(alignLabel(workPatch.alignment));
+            refreshLivePreview.run();
         });
-        btnTextCol.setOnClickListener(v -> {
-            tcIdx[0] = (tcIdx[0] + 1) % textColorPalette.length;
-            workPatch.textColor = textColorPalette[tcIdx[0]];
-            styleColorChip(btnTextCol, workPatch.textColor);
-        });
-        btnBgCol.setOnClickListener(v -> {
-            bcIdx[0] = (bcIdx[0] + 1) % bgColorPalette.length;
-            int c = bgColorPalette[bcIdx[0]];
-            workPatch.transparentBg = (c == Color.TRANSPARENT);
-            if (!workPatch.transparentBg) {
-                workPatch.bgColor = c;
-                workPatch.bgColorEnd = c;
-                workPatch.hasGradientBg = false;
-            }
-            styleColorChip(btnBgCol, c);
-        });
+        btnTextCol.setOnClickListener(v -> ProColorPickerDialog.show(
+                CopyActivity.this, "🎨 选择文字颜色（支持色板 / 16进制 / 点屏取色）",
+                workPatch.textColor, false, sampledTextColor, false, true,
+                new ProColorPickerDialog.Callback() {
+                    @Override
+                    public void onColorPicked(int color, boolean isTransparent) {
+                        workPatch.textColor = color;
+                        styleColorChip(btnTextCol, color);
+                        refreshLivePreview.run();
+                    }
+
+                    @Override
+                    public void onRequestScreenEyedropper() {
+                        launchScreenEyedropperForDialog(dlgRef[0], pickedColor -> {
+                            workPatch.textColor = pickedColor;
+                            styleColorChip(btnTextCol, pickedColor);
+                            refreshLivePreview.run();
+                        });
+                    }
+                }));
+        btnBgCol.setOnClickListener(v -> ProColorPickerDialog.show(
+                CopyActivity.this, "🎨 选择背景颜色（支持色板 / 16进制 / 点屏取色）",
+                workPatch.bgColor, workPatch.transparentBg, sampledBgColor, true, true,
+                new ProColorPickerDialog.Callback() {
+                    @Override
+                    public void onColorPicked(int color, boolean isTransparent) {
+                        workPatch.transparentBg = isTransparent;
+                        if (!isTransparent) {
+                            workPatch.bgColor = color;
+                            workPatch.bgColorEnd = color;
+                            workPatch.hasGradientBg = false;
+                            workPatch.customBgOverride = (color != sampledBgColor);
+                        }
+                        styleColorChip(btnBgCol, isTransparent ? Color.TRANSPARENT : color);
+                        refreshLivePreview.run();
+                    }
+
+                    @Override
+                    public void onRequestScreenEyedropper() {
+                        launchScreenEyedropperForDialog(dlgRef[0], pickedColor -> {
+                            workPatch.transparentBg = false;
+                            workPatch.bgColor = pickedColor;
+                            workPatch.bgColorEnd = pickedColor;
+                            workPatch.hasGradientBg = false;
+                            workPatch.customBgOverride = true;
+                            styleColorChip(btnBgCol, pickedColor);
+                            refreshLivePreview.run();
+                        });
+                    }
+                }));
 
         visualStyleRow.addView(btnSizeDown);
         visualStyleRow.addView(tvSizeInfo);
         visualStyleRow.addView(btnSizeUp);
         visualStyleRow.addView(btnBold);
+        visualStyleRow.addView(btnSpacing);
         visualStyleRow.addView(btnAlign);
         visualStyleRow.addView(btnTextCol);
         visualStyleRow.addView(btnBgCol);
@@ -1911,6 +2007,17 @@ public class CopyActivity extends BaseActivity {
                 .setView(root)
                 .setCancelable(true)
                 .create();
+        dlgRef[0] = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (origPreviewBmp[0] != null && !origPreviewBmp[0].isRecycled()) {
+                origPreviewBmp[0].recycle();
+                origPreviewBmp[0] = null;
+            }
+            if (livePreviewBmp[0] != null && !livePreviewBmp[0].isRecycled()) {
+                livePreviewBmp[0].recycle();
+                livePreviewBmp[0] = null;
+            }
+        });
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
             dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
@@ -1921,7 +2028,7 @@ public class CopyActivity extends BaseActivity {
             dialog.dismiss();
             workPatch.newText = "";
             workPatch.isDeleted = true;
-            if (useF12[0]) {
+            if (useLiveEdit[0]) {
                 dispatchF12Edit(nodeView, "delete", "", cbHideViewOnDelete.isChecked(), workPatch);
             } else {
                 applyVisualPatchWithSampling(nodeView, workPatch, true);
@@ -1933,7 +2040,7 @@ public class CopyActivity extends BaseActivity {
             boolean isDelete = newText.isEmpty();
             workPatch.newText = newText;
             workPatch.isDeleted = isDelete;
-            if (useF12[0]) {
+            if (useLiveEdit[0]) {
                 dispatchF12Edit(nodeView, isDelete ? "delete" : "modify", newText,
                         isDelete && cbHideViewOnDelete.isChecked(), workPatch);
             } else {
@@ -1941,6 +2048,7 @@ public class CopyActivity extends BaseActivity {
             }
         });
 
+        refreshLivePreview.run();
         dialog.show();
     }
 
@@ -1966,7 +2074,6 @@ public class CopyActivity extends BaseActivity {
             workPatch.alignment = TextPatch.ALIGN_LEFT;
             workPatch.padLeftPx = dp(6);
             workPatch.padRightPx = dp(6);
-            // Auto-sample contrast color at center of screen if bitmap is available
             Bitmap bmp = getBestSampleBitmap();
             if (bmp != null && !bmp.isRecycled()) {
                 try {
@@ -1982,23 +2089,12 @@ public class CopyActivity extends BaseActivity {
         } else {
             workPatch = existing.copy();
         }
-
-        final int[] textColorPalette = new int[]{
-                workPatch.textColor, Color.parseColor("#1F2329"), Color.BLACK, Color.WHITE,
-                Color.parseColor("#E53935"), Color.parseColor("#1E88E5"),
-                Color.parseColor("#2E7D32"), Color.parseColor("#FF6F00")
-        };
-        final int[] bgColorPalette = new int[]{
-                Color.TRANSPARENT, Color.WHITE, Color.parseColor("#F5F5F5"),
-                Color.parseColor("#121212"), Color.parseColor("#95EC69"),
-                Color.parseColor("#C9E1F8"), Color.parseColor("#4CAF50")
-        };
-        final int[] tcIdx = new int[]{0};
-        final int[] bcIdx = new int[]{workPatch.transparentBg ? 0 : 1};
+        final int initTextCol = workPatch.textColor;
+        final int initBgCol = workPatch.bgColor;
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(14), dp(16), dp(12));
+        root.setPadding(dp(14), dp(12), dp(14), dp(12));
         GradientDrawable dlgBg = new GradientDrawable();
         dlgBg.setColor(Color.parseColor("#1C2430"));
         dlgBg.setCornerRadius(dp(16));
@@ -2045,48 +2141,86 @@ public class CopyActivity extends BaseActivity {
         final TextView tvSizeInfo = makeMiniStyleBtn(Math.round(workPatch.textSizePx / density) + "", "#263238");
         final TextView btnSizeUp = makeMiniStyleBtn("A+", "#37474F");
         final TextView btnBold = makeMiniStyleBtn("粗", workPatch.isBold ? "#1E88E5" : "#37474F");
+        final TextView btnSpacing = makeMiniStyleBtn(spacingLabel(workPatch.letterSpacingEm), "#37474F");
         final TextView btnAlign = makeMiniStyleBtn(alignLabel(workPatch.alignment), "#37474F");
         final TextView btnTextCol = makeMiniStyleBtn("字色", "#37474F");
         final TextView btnBgCol = makeMiniStyleBtn("底色", "#37474F");
         styleColorChip(btnTextCol, workPatch.textColor);
         styleColorChip(btnBgCol, workPatch.transparentBg ? Color.TRANSPARENT : workPatch.bgColor);
 
+        final AlertDialog[] dlgRef = new AlertDialog[1];
+
         btnSizeDown.setOnClickListener(v -> {
-            workPatch.textSizePx = Math.max(10f * density, workPatch.textSizePx - 1.5f * density);
+            workPatch.textSizePx = Math.max(10f * density, workPatch.textSizePx - 1f * density);
             tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
         });
         btnSizeUp.setOnClickListener(v -> {
-            workPatch.textSizePx = Math.min(56f * density, workPatch.textSizePx + 1.5f * density);
+            workPatch.textSizePx = Math.min(56f * density, workPatch.textSizePx + 1f * density);
             tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
         });
         btnBold.setOnClickListener(v -> {
             workPatch.isBold = !workPatch.isBold;
             setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
         });
+        btnSpacing.setOnClickListener(v -> {
+            workPatch.letterSpacingEm = nextLetterSpacing(workPatch.letterSpacingEm);
+            btnSpacing.setText(spacingLabel(workPatch.letterSpacingEm));
+        });
         btnAlign.setOnClickListener(v -> {
             workPatch.alignment = (workPatch.alignment + 1) % 3;
             btnAlign.setText(alignLabel(workPatch.alignment));
         });
-        btnTextCol.setOnClickListener(v -> {
-            tcIdx[0] = (tcIdx[0] + 1) % textColorPalette.length;
-            workPatch.textColor = textColorPalette[tcIdx[0]];
-            styleColorChip(btnTextCol, workPatch.textColor);
-        });
-        btnBgCol.setOnClickListener(v -> {
-            bcIdx[0] = (bcIdx[0] + 1) % bgColorPalette.length;
-            int c = bgColorPalette[bcIdx[0]];
-            workPatch.transparentBg = (c == Color.TRANSPARENT);
-            if (!workPatch.transparentBg) {
-                workPatch.bgColor = c;
-                workPatch.bgColorEnd = c;
-                workPatch.hasGradientBg = false;
-            }
-            styleColorChip(btnBgCol, c);
-        });
+        btnTextCol.setOnClickListener(v -> ProColorPickerDialog.show(
+                CopyActivity.this, "🎨 选择新增文字颜色",
+                workPatch.textColor, false, initTextCol, false, true,
+                new ProColorPickerDialog.Callback() {
+                    @Override
+                    public void onColorPicked(int color, boolean isTransparent) {
+                        workPatch.textColor = color;
+                        styleColorChip(btnTextCol, color);
+                    }
+
+                    @Override
+                    public void onRequestScreenEyedropper() {
+                        launchScreenEyedropperForDialog(dlgRef[0], pickedColor -> {
+                            workPatch.textColor = pickedColor;
+                            styleColorChip(btnTextCol, pickedColor);
+                        });
+                    }
+                }));
+        btnBgCol.setOnClickListener(v -> ProColorPickerDialog.show(
+                CopyActivity.this, "🎨 选择背景颜色",
+                workPatch.bgColor, workPatch.transparentBg, initBgCol, true, true,
+                new ProColorPickerDialog.Callback() {
+                    @Override
+                    public void onColorPicked(int color, boolean isTransparent) {
+                        workPatch.transparentBg = isTransparent;
+                        if (!isTransparent) {
+                            workPatch.bgColor = color;
+                            workPatch.bgColorEnd = color;
+                            workPatch.hasGradientBg = false;
+                            workPatch.customBgOverride = true;
+                        }
+                        styleColorChip(btnBgCol, isTransparent ? Color.TRANSPARENT : color);
+                    }
+
+                    @Override
+                    public void onRequestScreenEyedropper() {
+                        launchScreenEyedropperForDialog(dlgRef[0], pickedColor -> {
+                            workPatch.transparentBg = false;
+                            workPatch.bgColor = pickedColor;
+                            workPatch.bgColorEnd = pickedColor;
+                            workPatch.hasGradientBg = false;
+                            workPatch.customBgOverride = true;
+                            styleColorChip(btnBgCol, pickedColor);
+                        });
+                    }
+                }));
         styleRow.addView(btnSizeDown);
         styleRow.addView(tvSizeInfo);
         styleRow.addView(btnSizeUp);
         styleRow.addView(btnBold);
+        styleRow.addView(btnSpacing);
         styleRow.addView(btnAlign);
         styleRow.addView(btnTextCol);
         styleRow.addView(btnBgCol);
@@ -2109,6 +2243,7 @@ public class CopyActivity extends BaseActivity {
                 .setView(root)
                 .setCancelable(true)
                 .create();
+        dlgRef[0] = dialog;
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
             dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
@@ -2132,10 +2267,12 @@ public class CopyActivity extends BaseActivity {
             dialog.dismiss();
             workPatch.newText = txt;
             workPatch.isDeleted = false;
-            // Measure comfortable width/height for newly added text so it never clips
             android.text.TextPaint measurePaint = new android.text.TextPaint();
             measurePaint.setTextSize(workPatch.textSizePx);
             measurePaint.setFakeBoldText(workPatch.isBold);
+            if (Math.abs(workPatch.letterSpacingEm) > 0.001f) {
+                measurePaint.setLetterSpacing(workPatch.letterSpacingEm);
+            }
             String[] lines = txt.split("\n");
             float maxLineW = 0f;
             for (String line : lines) {
@@ -2162,6 +2299,81 @@ public class CopyActivity extends BaseActivity {
         dialog.show();
     }
 
+    private LinearLayout buildPreviewTile(String label, Bitmap staticBmp, ImageView externalIv) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(dp(4), dp(3), dp(4), dp(3));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor("#263244"));
+        bg.setCornerRadius(dp(8));
+        bg.setStroke(dp(1), Color.parseColor("#33FFFFFF"));
+        box.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        lp.leftMargin = dp(3);
+        lp.rightMargin = dp(3);
+        box.setLayoutParams(lp);
+
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(Color.parseColor("#90A4AE"));
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        box.addView(tv);
+
+        ImageView iv = externalIv != null ? externalIv : new ImageView(this);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        if (staticBmp != null) iv.setImageBitmap(staticBmp);
+        box.addView(iv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        return box;
+    }
+
+    private interface OnEyedropperColor {
+        void onPicked(int color);
+    }
+
+    private void launchScreenEyedropperForDialog(final AlertDialog parentDialog, final OnEyedropperColor onPicked) {
+        if (parentDialog != null) parentDialog.hide();
+        final int prevTopVis = mTopPill != null ? mTopPill.getVisibility() : View.VISIBLE;
+        final int prevBotVis = mBottomDock != null ? mBottomDock.getVisibility() : View.VISIBLE;
+        final int prevNodesVis = mNodesContainer != null ? mNodesContainer.getVisibility() : View.VISIBLE;
+        if (mTopPill != null) mTopPill.setVisibility(View.INVISIBLE);
+        if (mBottomDock != null) mBottomDock.setVisibility(View.INVISIBLE);
+        if (mNodesContainer != null) mNodesContainer.setVisibility(View.INVISIBLE);
+        if (mOcrBgScrim != null) mOcrBgScrim.setVisibility(View.GONE);
+        if (mRootOverlay != null) mRootOverlay.setBackgroundColor(Color.TRANSPARENT);
+        if (mPatchLayerView != null) mPatchLayerView.setShowOutlines(false);
+
+        ensureSampleBitmapThen(() -> {
+            Bitmap bmp = getBestSampleBitmap();
+            if (bmp == null || bmp.isRecycled() || mRootOverlay == null) {
+                restoreOverlayChromeAfterGrab(prevTopVis, prevBotVis, prevNodesVis);
+                if (parentDialog != null && !isFinishing()) parentDialog.show();
+                ToastUtil.show("无法获取屏幕画面进行取色");
+                return;
+            }
+            if (mEyedropperView == null) {
+                mEyedropperView = new ScreenEyedropperOverlayView(CopyActivity.this);
+                mRootOverlay.addView(mEyedropperView, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+            mEyedropperView.bringToFront();
+            mEyedropperView.start(bmp, new ScreenEyedropperOverlayView.OnPickListener() {
+                @Override
+                public void onColorPicked(int color) {
+                    restoreOverlayChromeAfterGrab(prevTopVis, prevBotVis, prevNodesVis);
+                    if (onPicked != null) onPicked.onPicked(color);
+                    if (parentDialog != null && !isFinishing()) parentDialog.show();
+                }
+
+                @Override
+                public void onCancelled() {
+                    restoreOverlayChromeAfterGrab(prevTopVis, prevBotVis, prevNodesVis);
+                    if (parentDialog != null && !isFinishing()) parentDialog.show();
+                }
+            });
+        });
+    }
+
     private void dispatchF12Edit(final CopyNodeView nodeView, final String action, final String newText,
                                  final boolean hideView, final TextPatch fallbackPatchTemplate) {
         final long reqId = sEditReqSeq.incrementAndGet();
@@ -2170,33 +2382,96 @@ public class CopyActivity extends BaseActivity {
         final String prevText = nodeView.getText();
         final boolean prevWasF12 = mF12EditedTexts.containsKey(nodeKey);
         final TextPatch prevVisualPatch = mPatchLayerView != null ? mPatchLayerView.findPatchById(nodeKey) : null;
+        final String origText = nodeView.getOriginalText();
+        final String safeNew = newText == null ? "" : newText;
 
-        final Runnable timeout = () -> handleF12EditAck(reqId, false, "响应超时，自动切换无痕融合");
+        // Wave 2 backup (160ms): if direct broadcast was throttled by ColorOS/HMA-OSS, fire UID 0/2000 `am broadcast`!
+        final Runnable wave2Shell = () -> {
+            if (!mPendingF12Requests.containsKey(reqId)) return;
+            sendEditViaShellAsync(reqId, mSourcePackage, action, origText, safeNew, hideView, screenRect);
+        };
+        final Runnable timeout = () -> handleF12EditAck(reqId, false, "响应超时，已切换画面无痕覆盖");
         PendingF12Request pending = new PendingF12Request(
-                reqId, nodeView, action, nodeView.getOriginalText(), prevText,
+                reqId, nodeView, action, origText, prevText,
                 prevWasF12, prevVisualPatch == null ? null : prevVisualPatch.copy(),
-                newText, hideView, fallbackPatchTemplate.copy(), timeout);
+                safeNew, hideView, fallbackPatchTemplate.copy(), wave2Shell, timeout);
         mPendingF12Requests.put(reqId, pending);
-        mUiHandler.postDelayed(timeout, 450L);
+        mUiHandler.postDelayed(wave2Shell, 160L);
+        mUiHandler.postDelayed(timeout, 900L);
 
-        Intent intent = new Intent(ConstantUtil.XPOSED_EDIT_TEXT_BROADCAST);
-        intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-        intent.putExtra(ConstantUtil.EXTRA_EDIT_REQ_ID, reqId);
-        intent.putExtra(ConstantUtil.EXTRA_EDIT_TARGET_PKG, mSourcePackage == null ? "" : mSourcePackage);
-        intent.putExtra(ConstantUtil.EXTRA_EDIT_ACTION, action);
-        intent.putExtra(ConstantUtil.EXTRA_EDIT_ORIG_TEXT, nodeView.getOriginalText());
-        intent.putExtra(ConstantUtil.EXTRA_EDIT_NEW_TEXT, newText == null ? "" : newText);
-        intent.putExtra(ConstantUtil.EXTRA_EDIT_HIDE_VIEW, hideView);
-        intent.putExtra(ConstantUtil.EXTRA_EDIT_LEFT, screenRect.left);
-        intent.putExtra(ConstantUtil.EXTRA_EDIT_TOP, screenRect.top);
-        intent.putExtra(ConstantUtil.EXTRA_EDIT_RIGHT, screenRect.right);
-        intent.putExtra(ConstantUtil.EXTRA_EDIT_BOTTOM, screenRect.bottom);
-        sendBroadcast(intent);
+        // Wave 1 (0ms): Explicit-package foreground broadcast (delivers in < 3ms on Android 14-17!)
+        sendEditBroadcastDirect(reqId, mSourcePackage, action, origText, safeNew, hideView, screenRect);
+    }
+
+    private void sendEditBroadcastDirect(long reqId, String targetPkg, String action,
+                                         String origText, String newText, boolean hideView, Rect screenRect) {
+        try {
+            Intent intent = new Intent(ConstantUtil.XPOSED_EDIT_TEXT_BROADCAST);
+            intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND | Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+            if (!TextUtils.isEmpty(targetPkg)) {
+                intent.setPackage(targetPkg);
+                intent.putExtra(ConstantUtil.EXTRA_EDIT_TARGET_PKG, targetPkg);
+            }
+            intent.putExtra(ConstantUtil.EXTRA_EDIT_REQ_ID, reqId);
+            intent.putExtra(ConstantUtil.EXTRA_EDIT_ACTION, action);
+            intent.putExtra(ConstantUtil.EXTRA_EDIT_ORIG_TEXT, origText == null ? "" : origText);
+            intent.putExtra(ConstantUtil.EXTRA_EDIT_ORIG_TEXT_B64, b64Utf8(origText));
+            intent.putExtra(ConstantUtil.EXTRA_EDIT_NEW_TEXT, newText == null ? "" : newText);
+            intent.putExtra(ConstantUtil.EXTRA_EDIT_NEW_TEXT_B64, b64Utf8(newText));
+            intent.putExtra(ConstantUtil.EXTRA_EDIT_HIDE_VIEW, hideView);
+            if (screenRect != null) {
+                intent.putExtra(ConstantUtil.EXTRA_EDIT_LEFT, screenRect.left);
+                intent.putExtra(ConstantUtil.EXTRA_EDIT_TOP, screenRect.top);
+                intent.putExtra(ConstantUtil.EXTRA_EDIT_RIGHT, screenRect.right);
+                intent.putExtra(ConstantUtil.EXTRA_EDIT_BOTTOM, screenRect.bottom);
+            }
+            sendBroadcast(intent);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void sendEditViaShellAsync(final long reqId, final String targetPkg, final String action,
+                                       final String origText, final String newText, final boolean hideView,
+                                       final Rect screenRect) {
+        if (!ShizukuBridge.isPermissionGranted()) return;
+        new Thread(() -> {
+            try {
+                StringBuilder cmd = new StringBuilder();
+                cmd.append("am broadcast -a ").append(ConstantUtil.XPOSED_EDIT_TEXT_BROADCAST)
+                        .append(" -f 0x10000000");
+                if (!TextUtils.isEmpty(targetPkg)) {
+                    String safePkg = targetPkg.replace("'", "");
+                    cmd.append(" -p '").append(safePkg).append("'")
+                            .append(" --es ").append(ConstantUtil.EXTRA_EDIT_TARGET_PKG)
+                            .append(" '").append(safePkg).append("'");
+                }
+                cmd.append(" --el ").append(ConstantUtil.EXTRA_EDIT_REQ_ID).append(" ").append(reqId)
+                        .append(" --es ").append(ConstantUtil.EXTRA_EDIT_ACTION).append(" '").append(action).append("'")
+                        .append(" --es ").append(ConstantUtil.EXTRA_EDIT_ORIG_TEXT_B64).append(" '").append(b64Utf8(origText)).append("'")
+                        .append(" --es ").append(ConstantUtil.EXTRA_EDIT_NEW_TEXT_B64).append(" '").append(b64Utf8(newText)).append("'")
+                        .append(" --ez ").append(ConstantUtil.EXTRA_EDIT_HIDE_VIEW).append(" ").append(hideView ? "true" : "false");
+                if (screenRect != null) {
+                    cmd.append(" --ei ").append(ConstantUtil.EXTRA_EDIT_LEFT).append(" ").append(screenRect.left)
+                            .append(" --ei ").append(ConstantUtil.EXTRA_EDIT_TOP).append(" ").append(screenRect.top)
+                            .append(" --ei ").append(ConstantUtil.EXTRA_EDIT_RIGHT).append(" ").append(screenRect.right)
+                            .append(" --ei ").append(ConstantUtil.EXTRA_EDIT_BOTTOM).append(" ").append(screenRect.bottom);
+                }
+                ShizukuBridge.runShellForText(cmd.toString());
+            } catch (Throwable ignored) {
+            }
+        }, "BigBang-LiveEditShell").start();
+    }
+
+    private static String b64Utf8(String s) {
+        return Base64.encodeToString((s == null ? "" : s).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
     }
 
     private void handleF12EditAck(long reqId, boolean success, String method) {
         PendingF12Request req = mPendingF12Requests.remove(reqId);
         if (req == null) return;
+        if (req.wave2ShellRunnable != null) {
+            mUiHandler.removeCallbacks(req.wave2ShellRunnable);
+        }
         if (req.timeoutRunnable != null) {
             mUiHandler.removeCallbacks(req.timeoutRunnable);
         }
@@ -2205,7 +2480,6 @@ public class CopyActivity extends BaseActivity {
         CopyNodeView nv = req.nodeView;
         String nodeKey = nv.getNodeKey();
         if (success) {
-            // Real F12 mutation succeeded directly inside the target app!
             if (mPatchLayerView != null) {
                 mPatchLayerView.removePatchById(nodeKey);
             }
@@ -2220,11 +2494,10 @@ public class CopyActivity extends BaseActivity {
             mUndoStack.add(new EditUndoRecord(EditUndoRecord.TYPE_F12, nodeKey, getScreenRectForNode(nv),
                     req.origText, req.prevText, req.prevWasF12, req.prevVisualPatch, null));
             updateStatusHint();
-            ToastUtil.show("⚡ " + (TextUtils.isEmpty(method) ? "F12真实改字成功" : method) + "（关闭后仍保留显示）");
+            ToastUtil.show("⚡ " + (TextUtils.isEmpty(method) ? "原始文字修改成功" : method) + "（关闭后仍保留显示）");
         } else {
-            // Target app not hooked in Vector or custom Canvas/Flutter view -> Seamless Pixel Visual Fusion!
             applyVisualPatchWithSampling(nv, req.fallbackPatchTemplate, true);
-            ToastUtil.show("已自动切换像素无痕融合（当前页面未启用 Vector F12 注入）");
+            ToastUtil.show("当前控件不支持直接改原字，已自动切换画面无痕覆盖");
         }
     }
 
@@ -2350,20 +2623,10 @@ public class CopyActivity extends BaseActivity {
                         : (rec.prevWasF12 ? CopyNodeView.EDIT_STATE_F12 : CopyNodeView.EDIT_STATE_NONE));
             }
         } else if (rec.type == EditUndoRecord.TYPE_F12) {
-            Intent intent = new Intent(ConstantUtil.XPOSED_EDIT_TEXT_BROADCAST);
-            intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-            intent.putExtra(ConstantUtil.EXTRA_EDIT_REQ_ID, sEditReqSeq.incrementAndGet());
-            intent.putExtra(ConstantUtil.EXTRA_EDIT_TARGET_PKG, mSourcePackage == null ? "" : mSourcePackage);
-            intent.putExtra(ConstantUtil.EXTRA_EDIT_ACTION, rec.prevWasF12 ? "modify" : "restore");
-            intent.putExtra(ConstantUtil.EXTRA_EDIT_ORIG_TEXT, rec.origText);
-            intent.putExtra(ConstantUtil.EXTRA_EDIT_NEW_TEXT, rec.prevText == null ? "" : rec.prevText);
-            if (rec.screenRect != null) {
-                intent.putExtra(ConstantUtil.EXTRA_EDIT_LEFT, rec.screenRect.left);
-                intent.putExtra(ConstantUtil.EXTRA_EDIT_TOP, rec.screenRect.top);
-                intent.putExtra(ConstantUtil.EXTRA_EDIT_RIGHT, rec.screenRect.right);
-                intent.putExtra(ConstantUtil.EXTRA_EDIT_BOTTOM, rec.screenRect.bottom);
-            }
-            sendBroadcast(intent);
+            long undoReqId = sEditReqSeq.incrementAndGet();
+            String undoAct = rec.prevWasF12 ? "modify" : "restore";
+            sendEditBroadcastDirect(undoReqId, mSourcePackage, undoAct, rec.origText, rec.prevText, false, rec.screenRect);
+            sendEditViaShellAsync(undoReqId, mSourcePackage, undoAct, rec.origText, rec.prevText, false, rec.screenRect);
             if (!rec.prevWasF12) {
                 mF12EditedTexts.remove(rec.nodeKey);
                 mF12HiddenViews.remove(rec.nodeKey);
@@ -2388,12 +2651,9 @@ public class CopyActivity extends BaseActivity {
             return;
         }
         if (hadF12) {
-            Intent intent = new Intent(ConstantUtil.XPOSED_EDIT_TEXT_BROADCAST);
-            intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-            intent.putExtra(ConstantUtil.EXTRA_EDIT_REQ_ID, sEditReqSeq.incrementAndGet());
-            intent.putExtra(ConstantUtil.EXTRA_EDIT_TARGET_PKG, mSourcePackage == null ? "" : mSourcePackage);
-            intent.putExtra(ConstantUtil.EXTRA_EDIT_ACTION, "restore_all");
-            sendBroadcast(intent);
+            long restoreReqId = sEditReqSeq.incrementAndGet();
+            sendEditBroadcastDirect(restoreReqId, mSourcePackage, "restore_all", "", "", false, null);
+            sendEditViaShellAsync(restoreReqId, mSourcePackage, "restore_all", "", "", false, null);
         }
         mF12EditedTexts.clear();
         mF12HiddenViews.clear();
@@ -2418,22 +2678,23 @@ public class CopyActivity extends BaseActivity {
         final int f12Count = mF12EditedTexts.size();
         final List<TextPatch> patches = mPatchLayerView != null
                 ? mPatchLayerView.getPatchesSnapshot() : new ArrayList<>();
-        final String summary = "F12无痕改字截图（共改 " + (f12Count + patches.size()) + " 处）";
-        final Bitmap baseBmp = getBestSampleBitmap();
+        final String summary = "无痕改字截图（共改 " + (f12Count + patches.size()) + " 处）";
         final int viewW = mPatchLayerView != null && mPatchLayerView.getWidth() > 0
                 ? mPatchLayerView.getWidth() : mScreenWidth;
         final int viewH = mPatchLayerView != null && mPatchLayerView.getHeight() > 0
                 ? mPatchLayerView.getHeight() : mScreenHeight;
         final float density = getResources().getDisplayMetrics().density;
 
-        // Fast zero-flicker full-resolution composite when NO live F12 mutations exist and we have the source bitmap!
-        if (f12Count == 0 && baseBmp != null && !baseBmp.isRecycled()) {
+        // ONLY composite from mFrozenBgBitmap in OCR mode (which was captured AFTER hiding floating ball for 280ms!).
+        // In Node mode, ALWAYS take a live clean capture with floating ball, edge sidebar, boxes & toolbars hidden!
+        if (mIsOcrMode && f12Count == 0 && mFrozenBgBitmap != null && !mFrozenBgBitmap.isRecycled()) {
+            final Bitmap ocrBase = mFrozenBgBitmap;
             ToastUtil.show("正在合成无痕高清图…");
             new Thread(() -> {
                 Bitmap merged = null;
                 String savedName = null;
                 try {
-                    merged = TextPatchStyleEstimator.compositeFullResolution(baseBmp, patches, viewW, viewH, density);
+                    merged = TextPatchStyleEstimator.compositeFullResolution(ocrBase, patches, viewW, viewH, density);
                     if (merged != null) {
                         savedName = TextPatchStyleEstimator.saveToGalleryAndVault(
                                 getApplicationContext(), merged, mSourcePackage, summary);
@@ -2454,11 +2715,13 @@ public class CopyActivity extends BaseActivity {
             return;
         }
 
-        // Live capture path (for F12 live mutations on target app, or hybrid F12 + added visual text!)
+        // Clean Live Capture Path: hides CopyActivity chrome + floating ball/sidebar completely before grabbing!
         final int prevTopVis = mTopPill != null ? mTopPill.getVisibility() : View.VISIBLE;
         final int prevBotVis = mBottomDock != null ? mBottomDock.getVisibility() : View.VISIBLE;
         final int prevNodesVis = mNodesContainer != null ? mNodesContainer.getVisibility() : View.VISIBLE;
 
+        ToastUtil.enterCaptureQuietWindow();
+        ArcTipViewController.getInstance().setTemporarilyHidden(true);
         if (mTopPill != null) mTopPill.setVisibility(View.INVISIBLE);
         if (mBottomDock != null) mBottomDock.setVisibility(View.INVISIBLE);
         if (mNodesContainer != null) mNodesContainer.setVisibility(View.INVISIBLE);
@@ -2501,7 +2764,7 @@ public class CopyActivity extends BaseActivity {
                             ToastUtil.show("截屏失败（" + reason + "），可先点「隐藏框」再用系统截屏");
                         });
                     }
-                }), 140);
+                }), 180);
     }
 
     private TextView makeSmallPillBtn(String text, String colorHex) {
@@ -2563,6 +2826,20 @@ public class CopyActivity extends BaseActivity {
         return "左";
     }
 
+    private static float nextLetterSpacing(float cur) {
+        if (cur < -0.02f) return 0f;
+        if (cur < 0.02f) return 0.05f;
+        if (cur < 0.08f) return 0.12f;
+        return -0.04f;
+    }
+
+    private static String spacingLabel(float em) {
+        if (em < -0.02f) return "紧";
+        if (em > 0.08f) return "宽";
+        if (em > 0.02f) return "松";
+        return "距";
+    }
+
     private static String ellipsizeStr(String s, int maxLen) {
         if (TextUtils.isEmpty(s)) return "";
         String clean = s.replace("\n", " ").trim();
@@ -2570,7 +2847,26 @@ public class CopyActivity extends BaseActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        sActiveCopyActivity = new WeakReference<>(this);
+        ArcTipViewController.getInstance().setHiddenByOverlayActivity(true);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (!mSavingCleanShot) {
+            ArcTipViewController.getInstance().setHiddenByOverlayActivity(false);
+        }
+    }
+
+    @Override
     protected void onDestroy() {
+        ArcTipViewController.getInstance().setHiddenByOverlayActivity(false);
+        if (sActiveCopyActivity.get() == this) {
+            sActiveCopyActivity = new WeakReference<>(null);
+        }
         cancelAllPendingF12();
         unregisterF12AckReceiverSafe();
         com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityClosed(mActivityToken);

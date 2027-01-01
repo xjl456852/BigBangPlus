@@ -24,6 +24,7 @@ public final class LoopbackSignal {
     public static final String MAGIC = "BBP1";
     public static final String TYPE_DOUBLE_TAP = "DTAP";
     public static final String TYPE_PASTE_ACK = "PACK";
+    public static final String TYPE_EDIT_ACK = "EACK";
 
     private static final ExecutorService SENDER = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "BBP-LoopbackSignal");
@@ -41,6 +42,11 @@ public final class LoopbackSignal {
     public static void sendPasteAck(long reqId, String method) {
         if (reqId <= 0L) return;
         send(MAGIC + "|" + TYPE_PASTE_ACK + "|" + reqId + "|" + safe(method));
+    }
+
+    public static void sendEditAck(long reqId, boolean success, String method) {
+        if (reqId <= 0L) return;
+        send(MAGIC + "|" + TYPE_EDIT_ACK + "|" + reqId + "|" + (success ? "1" : "0") + "|" + safe(method));
     }
 
     private static String safe(String s) {
