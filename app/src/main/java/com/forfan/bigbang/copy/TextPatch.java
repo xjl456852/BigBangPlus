@@ -100,6 +100,13 @@ public class TextPatch {
     public float padBottomPx = 2f;
     public float inkCenterYFrac = 0.5f;
 
+    // Pixel-verified safe uniform-background runway (in view px) around compact single-line boxes so adding
+    // extra digits (e.g. ¥3174.01 -> ¥319724.01 / ¥3799974.01) expands cleanly into empty space at 1.0x
+    // authentic proportions instead of squashing every digit horizontally via textScaleX!
+    public float safeExpandLeftPx = 0f;
+    public float safeExpandRightPx = 0f;
+    public boolean isHorizontallyCentered = false;
+
     // Per-line independent style profiles (for composite cards with title + subtitle in different sizes/colors!)
     public final List<LineStyle> lineStyles = new ArrayList<>();
     // Optional inline original cropped transparent sprites mapped to \uE001..\uE01F markers (WeChat [庆祝]/[烟花]/etc.)
@@ -149,6 +156,9 @@ public class TextPatch {
         p.padRightPx = padRightPx;
         p.padBottomPx = padBottomPx;
         p.inkCenterYFrac = inkCenterYFrac;
+        p.safeExpandLeftPx = safeExpandLeftPx;
+        p.safeExpandRightPx = safeExpandRightPx;
+        p.isHorizontallyCentered = isHorizontallyCentered;
         for (LineStyle ls : lineStyles) {
             p.lineStyles.add(ls.copy());
         }

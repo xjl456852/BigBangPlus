@@ -441,6 +441,96 @@ public final class TextPatchStyleEstimator {
                     outPatch.bgColor, outPatch.bgColorEnd, outPatch.hasGradientBg,
                     outPatch.horizontalGradient, eraseThresh, hasProtectedIcon ? iconFullCols : null);
         }
+
+        // 7. Measure pixel-verified safe uniform-background runways on left & right of compact single-line boxes
+        //    so adding extra digits expands smoothly at 1.0x native proportions without squashing digits!
+        if (outPatch.compactSingleLine && !outPatch.ellipsizeOverflow && !outPatch.transparentBg) {
+            measureSafeHorizontalRunways(bmp, bx0, by0, bx1, by1, sx, boxInView, viewW, density, outPatch);
+        }
+    }
+
+    private static void measureSafeHorizontalRunways(Bitmap bmp, int bx0, int by0, int bx1, int by1,
+                                                     float sx, Rect boxInView, int viewW,
+                                                     float density, TextPatch outPatch) {
+        if (bmp == null || bmp.isRecycled() || outPatch == null || sx <= 0.01f) return;
+        int bw = bmp.getWidth();
+        int bh = bmp.getHeight();
+        int rh = by1 - by0;
+        if (bw < 32 || rh < 8) return;
+
+        int scanTop = Math.max(0, by0 + 1);
+        int scanBot = Math.min(bh - 1, by1 - 2);
+        if (scanBot <= scanTop) {
+            scanTop = Math.max(0, by0);
+            scanBot = Math.min(bh - 1, by1 - 1);
+        }
+        int stepY = Math.max(1, (scanBot - scanTop) / 14);
+        int edgeMargin = Math.max(4, Math.round(8f * density * sx));
+        int safetyBuffer = Math.max(6, Math.round(10f * density * sx));
+        int maxScanPx = Math.round(bw * 0.52f);
+        int colStepTol = 26;
+        int globalTol = outPatch.hasGradientBg ? 68 : 44;
+
+        // Left runway scan
+        int refLeftBg = sampleVerticalStripMedian(bmp, Math.max(0, bx0 - 2), Math.min(bw - 1, bx0 + 1), scanTop, scanBot);
+        if (colorDist(refLeftBg, outPatch.bgColor) <= globalTol) {
+            int cleanLeft = 0;
+            int prevColBg = refLeftBg;
+            int minX = Math.max(edgeMargin, bx0 - maxScanPx);
+            for (int x = bx0 - 1; x >= minX; x--) {
+                boolean colClean = true;
+                int sumR = 0, sumG = 0, sumB = 0, cnt = 0;
+                for (int y = scanTop; y <= scanBot; y += stepY) {
+                    int p = bmp.getPixel(x, y);
+                    if (colorDist(p, prevColBg) > colStepTol || colorDist(p, outPatch.bgColor) > globalTol) {
+                        colClean = false;
+                        break;
+                    }
+                    sumR += Color.red(p);
+                    sumG += Color.green(p);
+                    sumB += Color.blue(p);
+                    cnt++;
+                }
+                if (!colClean) break;
+                cleanLeft++;
+                if (cnt > 0) prevColBg = Color.rgb(sumR / cnt, sumG / cnt, sumB / cnt);
+            }
+            outPatch.safeExpandLeftPx = Math.max(0f, (cleanLeft - safetyBuffer) / sx);
+        }
+
+        // Right runway scan
+        int refRightBg = sampleVerticalStripMedian(bmp, Math.max(0, bx1 - 2), Math.min(bw - 1, bx1 + 1), scanTop, scanBot);
+        int rightRefGlobal = outPatch.hasGradientBg ? outPatch.bgColorEnd : outPatch.bgColor;
+        if (colorDist(refRightBg, rightRefGlobal) <= globalTol) {
+            int cleanRight = 0;
+            int prevColBg = refRightBg;
+            int maxX = Math.min(bw - 1 - edgeMargin, bx1 + maxScanPx);
+            for (int x = bx1; x <= maxX; x++) {
+                boolean colClean = true;
+                int sumR = 0, sumG = 0, sumB = 0, cnt = 0;
+                for (int y = scanTop; y <= scanBot; y += stepY) {
+                    int p = bmp.getPixel(x, y);
+                    if (colorDist(p, prevColBg) > colStepTol || colorDist(p, rightRefGlobal) > globalTol) {
+                        colClean = false;
+                        break;
+                    }
+                    sumR += Color.red(p);
+                    sumG += Color.green(p);
+                    sumB += Color.blue(p);
+                    cnt++;
+                }
+                if (!colClean) break;
+                cleanRight++;
+                if (cnt > 0) prevColBg = Color.rgb(sumR / cnt, sumG / cnt, sumB / cnt);
+            }
+            outPatch.safeExpandRightPx = Math.max(0f, (cleanRight - safetyBuffer) / sx);
+        }
+
+        float boxCenterX = (boxInView.left + boxInView.right) * 0.5f;
+        float screenCenterX = viewW * 0.5f;
+        outPatch.isHorizontallyCentered = Math.abs(boxCenterX - screenCenterX) <= viewW * 0.08f
+                && outPatch.safeExpandLeftPx >= 24f * density
+                && outPatch.safeExpandRightPx >= 24f * density;
     }
 
     /**
@@ -1650,22 +1740,133 @@ public final class TextPatchStyleEstimator {
         }
     }
 
+    /**
+     * Computes safe horizontal expansion (in view pixels: outExp[0] = left, outExp[1] = right) when
+     * a compact single-line edit (e.g. ¥3174.01 -> ¥319724.01 / ¥3799974.01) grows wider than its
+     * original bounding box AND has pixel-verified empty background runway alongside it!
+     * Keeps same-length/shorter edits at {0, 0} (100% untouched!).
+     */
+    private static void computeCompactSingleExpansion(TextPatch patch, float scaleX, float scaleY,
+                                                      float density, float[] outExp) {
+        outExp[0] = 0f;
+        outExp[1] = 0f;
+        if (patch == null || patch.isDeleted || patch.isAddedBlock || !patch.compactSingleLine
+                || patch.ellipsizeOverflow || TextUtils.isEmpty(patch.newText)) {
+            return;
+        }
+        if (patch.safeExpandLeftPx <= 1f && patch.safeExpandRightPx <= 1f) {
+            return;
+        }
+        if (!patch.origHadNewline && patch.newText.indexOf('\n') >= 0) {
+            return;
+        }
+        if (patch.lineStyles.size() >= 2) {
+            return;
+        }
+
+        float origAvailW = Math.max(12f, (patch.screenRect.width() - patch.padLeftPx - patch.padRightPx) * scaleX);
+        TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
+        applyWeightToPaint(tp, patch.fontWeight, patch.isBold, patch.fontStyle);
+        if (Math.abs(patch.letterSpacingEm) > 0.001f) {
+            tp.setLetterSpacing(patch.letterSpacingEm);
+        }
+        boolean useNativeGlyphs = patch.isUsingNativeGlyphs();
+        float baseScaleX = (!useNativeGlyphs && patch.baseTextScaleX >= 0.70f && patch.baseTextScaleX <= 1.10f)
+                ? patch.baseTextScaleX : 1.0f;
+        if (Math.abs(baseScaleX - 1.0f) > 0.01f) {
+            tp.setTextScaleX(baseScaleX);
+        }
+        float baseTextSize = Math.max(8f, patch.textSizePx * scaleY);
+        tp.setTextSize(baseTextSize);
+        float userSizeScale = patch.initialPrimaryTextSizePx > 1f
+                ? (patch.textSizePx / patch.initialPrimaryTextSizePx) : 1f;
+        float refDigitHPx = (useNativeGlyphs && patch.nativeGlyphBank != null
+                && patch.nativeGlyphBank.refDigitHeightViewPx > 4f)
+                ? (patch.nativeGlyphBank.refDigitHeightViewPx * userSizeScale * scaleY)
+                : (baseTextSize * 0.72f);
+
+        String singleStr = patch.newText.indexOf('\n') >= 0
+                ? patch.newText.replace("\r\n", " ").replace('\n', ' ')
+                : patch.newText;
+        CharSequence richSingle = buildRichSpannable(singleStr, patch.inlineSprites, tp.getTextSize(),
+                patch.decimalScale, patch.currencyPrefixScale,
+                useNativeGlyphs ? patch.nativeGlyphBank : null, refDigitHPx, patch.letterSpacingEm,
+                patch.fontStyle, patch.fontWeight, patch.isBold);
+        float desiredW = Layout.getDesiredWidth(richSingle, tp);
+        if (desiredW <= origAvailW + 1f) {
+            return;
+        }
+
+        float extraView = (desiredW - origAvailW) / Math.max(0.01f, scaleX) + 2f;
+        float safeL = Math.max(0f, patch.safeExpandLeftPx);
+        float safeR = Math.max(0f, patch.safeExpandRightPx);
+        float expL, expR;
+        if (patch.isHorizontallyCentered || patch.alignment == TextPatch.ALIGN_CENTER) {
+            float half = extraView * 0.5f;
+            expL = Math.min(half, safeL);
+            expR = Math.min(half, safeR);
+            float rem = extraView - expL - expR;
+            if (rem > 0.5f) {
+                float addL = Math.min(rem, Math.max(0f, safeL - expL));
+                expL += addL;
+                rem -= addL;
+                float addR = Math.min(rem, Math.max(0f, safeR - expR));
+                expR += addR;
+            }
+        } else if (patch.alignment == TextPatch.ALIGN_RIGHT
+                || (safeL > safeR * 1.8f && safeR < 36f * density)) {
+            // Right-anchored row (e.g. WeChat Wallet "零钱 ....... ¥3174.01 >"): expand LEFTWARD!
+            expL = Math.min(extraView, safeL);
+            expR = Math.min(Math.max(0f, extraView - expL), safeR);
+        } else {
+            // Left-anchored card (e.g. Alipay "1,400.64" / CMB "19,112.62"): expand RIGHTWARD!
+            expR = Math.min(extraView, safeR);
+            expL = Math.min(Math.max(0f, extraView - expR), safeL);
+        }
+        outExp[0] = expL;
+        outExp[1] = expR;
+    }
+
     public static void drawPatchOnCanvas(Canvas canvas, TextPatch patch, float scaleX, float scaleY,
                                          float density, boolean drawEditOutline) {
         if (canvas == null || patch == null || patch.screenRect == null) return;
 
-        float left = patch.screenRect.left * scaleX;
+        float origLeft = patch.screenRect.left * scaleX;
         float top = patch.screenRect.top * scaleY;
-        float right = patch.screenRect.right * scaleX;
+        float origRight = patch.screenRect.right * scaleX;
         float bottom = patch.screenRect.bottom * scaleY;
+
+        float[] exp = new float[2];
+        computeCompactSingleExpansion(patch, scaleX, scaleY, density, exp);
+        float left = origLeft - exp[0] * scaleX;
+        float right = origRight + exp[1] * scaleX;
         float w = Math.max(4f, right - left);
         float h = Math.max(4f, bottom - top);
+        boolean hasExpanded = (exp[0] > 0.5f || exp[1] > 0.5f);
 
         // 1. Seamless Background Inpainting
         if (!patch.transparentBg) {
             if (!patch.customBgOverride && patch.inpaintedBgPatch != null && !patch.inpaintedBgPatch.isRecycled()) {
+                if (hasExpanded) {
+                    // Fill verified uniform wings seamlessly first, then overlay original inpainted patch
+                    float bleed = Math.max(1.5f, 1.2f * density * Math.min(scaleX, scaleY));
+                    RectF wingRect = new RectF(left - bleed, top - bleed, right + bleed, bottom + bleed);
+                    Paint wingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    wingPaint.setStyle(Paint.Style.FILL);
+                    if (patch.hasGradientBg) {
+                        Shader shader = patch.horizontalGradient
+                                ? new LinearGradient(wingRect.left, wingRect.top, wingRect.right, wingRect.top,
+                                        patch.bgColor, patch.bgColorEnd, Shader.TileMode.CLAMP)
+                                : new LinearGradient(wingRect.left, wingRect.top, wingRect.left, wingRect.bottom,
+                                        patch.bgColor, patch.bgColorEnd, Shader.TileMode.CLAMP);
+                        wingPaint.setShader(shader);
+                    } else {
+                        wingPaint.setColor(patch.bgColor);
+                    }
+                    canvas.drawRect(wingRect, wingPaint);
+                }
                 Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-                canvas.drawBitmap(patch.inpaintedBgPatch, null, new RectF(left, top, right, bottom), bmpPaint);
+                canvas.drawBitmap(patch.inpaintedBgPatch, null, new RectF(origLeft, top, origRight, bottom), bmpPaint);
             } else {
                 float bleed = Math.max(1.5f, 1.2f * density * Math.min(scaleX, scaleY));
                 RectF eraseRect = new RectF(left - bleed, top - bleed, right + bleed, bottom + bleed);
@@ -1916,15 +2117,26 @@ public final class TextPatchStyleEstimator {
 
     public static Bitmap renderPatchPreview(Bitmap baseBmp, TextPatch patch, int viewW, int viewH, float density) {
         if (patch == null || patch.screenRect == null) return null;
-        Bitmap crop = cropOriginalPreview(baseBmp, patch.screenRect, viewW, viewH);
+        float[] exp = new float[2];
+        computeCompactSingleExpansion(patch, 1f, 1f, density, exp);
+        int expL = Math.round(exp[0]);
+        int expR = Math.round(exp[1]);
+        Rect previewViewRect = new Rect(
+                Math.max(0, patch.screenRect.left - expL),
+                patch.screenRect.top,
+                Math.min(Math.max(patch.screenRect.right, viewW), patch.screenRect.right + expR),
+                patch.screenRect.bottom);
+        Bitmap crop = cropOriginalPreview(baseBmp, previewViewRect, viewW, viewH);
         if (crop == null) {
-            int w = Math.max(80, Math.min(480, patch.screenRect.width()));
-            int h = Math.max(40, Math.min(180, patch.screenRect.height()));
+            int w = Math.max(80, Math.min(480, previewViewRect.width()));
+            int h = Math.max(40, Math.min(180, previewViewRect.height()));
             Bitmap fallback = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
             Canvas c = new Canvas(fallback);
             c.drawColor(patch.transparentBg ? Color.parseColor("#2A3444") : patch.bgColor);
             TextPatch shifted = patch.copy();
             shifted.screenRect.set(0, 0, w, h);
+            shifted.safeExpandLeftPx = 0f;
+            shifted.safeExpandRightPx = 0f;
             drawPatchOnCanvas(c, shifted, 1f, 1f, density, false);
             return fallback;
         }
@@ -1932,10 +2144,14 @@ public final class TextPatchStyleEstimator {
         crop.recycle();
         if (out == null) return null;
         Canvas c = new Canvas(out);
-        float sx = out.getWidth() / (float) Math.max(1, patch.screenRect.width());
-        float sy = out.getHeight() / (float) Math.max(1, patch.screenRect.height());
+        float sx = out.getWidth() / (float) Math.max(1, previewViewRect.width());
+        float sy = out.getHeight() / (float) Math.max(1, previewViewRect.height());
         TextPatch local = patch.copy();
-        local.screenRect.set(0, 0, patch.screenRect.width(), patch.screenRect.height());
+        int localL = patch.screenRect.left - previewViewRect.left;
+        int localR = patch.screenRect.right - previewViewRect.left;
+        local.screenRect.set(localL, 0, localR, patch.screenRect.height());
+        local.safeExpandLeftPx = Math.min(patch.safeExpandLeftPx, localL);
+        local.safeExpandRightPx = Math.min(patch.safeExpandRightPx, Math.max(0, previewViewRect.width() - localR));
         drawPatchOnCanvas(c, local, sx, sy, density, false);
         return out;
     }
