@@ -1,6 +1,7 @@
 package com.forfan.bigbang.copy;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
@@ -11,6 +12,8 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.FrameLayout.LayoutParams;
 
+import java.util.Map;
+
 public class CopyNodeView extends View {
 
     public static final int EDIT_STATE_NONE = 0;
@@ -19,7 +22,10 @@ public class CopyNodeView extends View {
 
     private final Rect bound;
     private final String originalContent;
+    private final String originalRichContent;
+    private final Map<Character, Bitmap> inlineSprites;
     private String content;
+    private String richContent;
     private boolean selected = false;
     private int editState = EDIT_STATE_NONE;
     private final GradientDrawable mNormalBg;
@@ -30,7 +36,10 @@ public class CopyNodeView extends View {
         super(context);
         bound = new Rect(copyNode.getBound());
         originalContent = copyNode.getContent();
+        originalRichContent = copyNode.getRichContent();
+        inlineSprites = copyNode.getInlineSprites();
         content = originalContent;
+        richContent = originalRichContent;
         setContentDescription(content);
 
         float radius = TypedValue.applyDimension(
@@ -87,12 +96,26 @@ public class CopyNodeView extends View {
         return originalContent;
     }
 
+    public String getOriginalRichText() {
+        return originalRichContent;
+    }
+
+    public Map<Character, Bitmap> getInlineSprites() {
+        return inlineSprites;
+    }
+
     public String getText() {
         return content;
     }
 
+    public String getRichText() {
+        return richContent;
+    }
+
     public void setEditedText(String newText) {
-        this.content = newText == null ? "" : newText;
+        String safe = newText == null ? "" : newText;
+        this.richContent = safe;
+        this.content = CopyNode.stripSpriteMarkers(safe);
         setContentDescription(this.content);
     }
 

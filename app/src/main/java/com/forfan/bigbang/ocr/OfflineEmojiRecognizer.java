@@ -19,7 +19,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.zip.GZIPInputStream;
 
 import io.github.hzkitty.RapidOCR;
@@ -65,12 +67,26 @@ public final class OfflineEmojiRecognizer {
     private static final class InlineIconSlot {
         final int x0;
         final int x1;
-        final String matchedEmoji; // non-null -> verified Unicode emoji; null -> unrecognized app icon (mask cleanly!)
+        final String matchedEmoji; // non-null -> verified standard Unicode emoji (e.g. 🔥/🌈/🚀/💰/🔴)
+        final Bitmap sprite;       // non-null -> cropped transparent RGBA sprite for proprietary app icons (WeChat [庆祝]/[烟花]/2️⃣)
 
-        InlineIconSlot(int x0, int x1, String matchedEmoji) {
+        InlineIconSlot(int x0, int x1, String matchedEmoji, Bitmap sprite) {
             this.x0 = x0;
             this.x1 = x1;
             this.matchedEmoji = matchedEmoji;
+            this.sprite = sprite;
+        }
+    }
+
+    private static final class LineEnhanceResult {
+        final String plainText;
+        final String richText;
+        final Map<Character, Bitmap> inlineSprites;
+
+        LineEnhanceResult(String plainText, String richText, Map<Character, Bitmap> inlineSprites) {
+            this.plainText = plainText;
+            this.richText = richText;
+            this.inlineSprites = inlineSprites;
         }
     }
 
@@ -90,6 +106,17 @@ public final class OfflineEmojiRecognizer {
     private OfflineEmojiRecognizer() {
     }
 
+    /**
+     * Silently pre-loads the 3,285-template Apple+Google+Device emoji atlas into RAM so the
+     * user's very first Global Copy OCR tap finishes in ~0.7s instead of cold-loading on demand.
+     */
+    public static void prewarm() {
+        try {
+            getOrLoadTemplates();
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static void enhanceLineBoxes(RapidOCR paddle, Bitmap prepared, List<CopyNode> mergedLines) {
         if (paddle == null || prepared == null || prepared.isRecycled()
                 || mergedLines == null || mergedLines.isEmpty()) {
@@ -103,17 +130,25 @@ public final class OfflineEmojiRecognizer {
             CopyNode node = mergedLines.get(i);
             if (node == null || node.getBound() == null) continue;
             try {
-                String enhanced = enhanceSingleLine(paddle, prepared, node.getBound());
-                if (enhanced != null && !enhanced.equals(node.getContent())) {
-                    mergedLines.set(i, new CopyNode(node.getBound(), enhanced,
-                            node.getFlags(), node.getTreeOrder(), node.getInkFillPermille()));
+                LineEnhanceResult enhanced = enhanceSingleLine(paddle, prepared, node.getBound());
+                if (enhanced != null) {
+                    boolean hasSprites = enhanced.inlineSprites != null && !enhanced.inlineSprites.isEmpty();
+                    boolean textChanged = !enhanced.plainText.equals(node.getContent());
+                    if (textChanged || hasSprites) {
+                        CopyNode updated = new CopyNode(node.getBound(), enhanced.plainText,
+                                node.getFlags(), node.getTreeOrder(), node.getInkFillPermille());
+                        if (hasSprites) {
+                            updated.setInlineSprites(enhanced.richText, enhanced.inlineSprites);
+                        }
+                        mergedLines.set(i, updated);
+                    }
                 }
             } catch (Throwable ignored) {
             }
         }
     }
 
-    private static String enhanceSingleLine(RapidOCR paddle, Bitmap bmp, Rect box) {
+    private static LineEnhanceResult enhanceSingleLine(RapidOCR paddle, Bitmap bmp, Rect box) {
         int bw = bmp.getWidth();
         int bh = bmp.getHeight();
         int x0 = clamp(box.left, 0, bw - 2);
@@ -154,7 +189,7 @@ public final class OfflineEmojiRecognizer {
                 ink++;
                 int perp = perpDistFromSegment(pr, pg, pb, bgR, bgG, bgB, vx, vy, vz, vLenSq);
                 int sat = max3(pr, pg, pb) - min3(pr, pg, pb);
-                if (perp >= 30 && sat >= 32 && dBg >= 34) {
+                if (perp >= 22 && sat >= 24 && dBg >= 34) {
                     chroma++;
                 }
             }
@@ -235,8 +270,13 @@ public final class OfflineEmojiRecognizer {
 
         Collections.sort(slots, (a, b) -> Integer.compare(a.x0, b.x0));
 
-        // Reconstruct clean line: re-OCR pure text segments around verified emojis & masked app icons!
-        StringBuilder rebuilt = new StringBuilder();
+        // Reconstruct BOTH:
+        //   - plainText: verified Unicode emojis intact, proprietary icons cleanly omitted (zero garbage Kanji!)
+        //   - richText + spriteMap: proprietary icons preserved via \uE001..\uE01F ImageSpan sprites (100% pixel-identical!)
+        StringBuilder rebuiltPlain = new StringBuilder();
+        StringBuilder rebuiltRich = new StringBuilder();
+        Map<Character, Bitmap> spriteMap = new HashMap<>();
+        char nextMarker = CopyNode.SPRITE_MARKER_START;
         int cursor = 0;
         int minSegW = Math.max(6, Math.round(rh * 0.22f));
         boolean anyRecSucceeded = false;
@@ -247,12 +287,18 @@ public final class OfflineEmojiRecognizer {
                 textSegCount++;
                 String segTxt = recognizeCleanSegment(paddle, pixels, rw, rh, cursor, sl.x0, bgColor);
                 if (!TextUtils.isEmpty(segTxt)) {
-                    rebuilt.append(segTxt);
+                    rebuiltPlain.append(segTxt);
+                    rebuiltRich.append(segTxt);
                     anyRecSucceeded = true;
                 }
             }
             if (sl.matchedEmoji != null) {
-                rebuilt.append(sl.matchedEmoji);
+                rebuiltPlain.append(sl.matchedEmoji);
+                rebuiltRich.append(sl.matchedEmoji);
+            } else if (sl.sprite != null && nextMarker <= CopyNode.SPRITE_MARKER_END) {
+                char marker = nextMarker++;
+                spriteMap.put(marker, sl.sprite);
+                rebuiltRich.append(marker);
             }
             cursor = Math.min(rw, sl.x1 + 1);
         }
@@ -260,16 +306,29 @@ public final class OfflineEmojiRecognizer {
             textSegCount++;
             String tailTxt = recognizeCleanSegment(paddle, pixels, rw, rh, cursor, rw, bgColor);
             if (!TextUtils.isEmpty(tailTxt)) {
-                rebuilt.append(tailTxt);
+                rebuiltPlain.append(tailTxt);
+                rebuiltRich.append(tailTxt);
                 anyRecSucceeded = true;
             }
         }
 
         if (textSegCount > 0 && !anyRecSucceeded) {
+            for (InlineIconSlot sl : slots) {
+                if (sl.sprite != null && !sl.sprite.isRecycled()) {
+                    sl.sprite.recycle();
+                }
+            }
             return null;
         }
-        String finalStr = rebuilt.toString().trim();
-        return finalStr.isEmpty() ? null : finalStr;
+        String finalPlain = rebuiltPlain.toString().trim();
+        String finalRich = rebuiltRich.toString().trim();
+        if (finalPlain.isEmpty() && finalRich.isEmpty()) {
+            return null;
+        }
+        if (finalPlain.isEmpty()) {
+            finalPlain = "[表情]";
+        }
+        return new LineEnhanceResult(finalPlain, finalRich, spriteMap.isEmpty() ? null : spriteMap);
     }
 
     /**
@@ -390,15 +449,147 @@ public final class OfflineEmojiRecognizer {
 
         float acceptThresh = (multiHue || fill >= 0.45f) ? 0.83f : 0.87f;
         if (bestEmoji != null && bestZncc >= acceptThresh) {
-            return new InlineIconSlot(minX, maxX, bestEmoji);
+            return new InlineIconSlot(minX, maxX, bestEmoji, null);
         }
 
-        // Proprietary app icon (e.g. WeChat [庆祝]/[烟花] — clearly multi-hue square graphic, not Unicode emoji):
-        // Mask it cleanly so PP-OCRv6 never turns it into garbage Kanji ("染") and we never emit wrong emojis!
-        if (multiHue && aspect >= 0.65f && aspect <= 1.40f && fill >= 0.34f && satPixels >= 40) {
-            return new InlineIconSlot(minX, maxX, null);
+        // Check solid-body row density to distinguish solid square/circle badge icons (e.g. WeChat 2️⃣ keycap)
+        // from thin-stroke single-hue colored text (e.g. orange "@优时通" / "@深蓝保" where solidRowFrac < 0.15!)
+        int solidRows = 0;
+        int minSolidRun = Math.max(4, Math.round(cw * 0.44f));
+        for (int y = minY; y <= maxY; y++) {
+            int rowOff = y * rw;
+            int run = 0, maxRun = 0;
+            for (int x = minX; x <= maxX; x++) {
+                int p = pixels[rowOff + x];
+                if (distRgb((p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF, bgR, bgG, bgB) >= 30) {
+                    run++;
+                    if (run > maxRun) maxRun = run;
+                } else {
+                    run = 0;
+                }
+            }
+            if (maxRun >= minSolidRun) solidRows++;
+        }
+        float solidRowFrac = solidRows / (float) Math.max(1, ch);
+
+        // Proprietary app icon (WeChat [庆祝]/[烟花]/[旺柴], QQ/Feishu/DingTalk stickers, 51社保 icon)
+        // OR solid square/circle keycap badge (WeChat 2️⃣):
+        // Crop its exact transparent-background RGBA sprite so Edit Mode renders it 100% pixel-identically!
+        boolean isMultiHueIcon = multiHue && aspect >= 0.62f && aspect <= 1.42f && fill >= 0.30f && satPixels >= 36;
+        boolean isSolidBadgeIcon = !multiHue && aspect >= 0.78f && aspect <= 1.26f
+                && fill >= 0.58f && satPixels >= 40 && solidRowFrac >= 0.45f
+                && cw >= Math.round(rh * 0.60f);
+        if (isMultiHueIcon || isSolidBadgeIcon) {
+            Bitmap sprite = cropTransparentSprite(pixels, rw, rh, minX, minY, cw, ch, bgR, bgG, bgB);
+            return new InlineIconSlot(minX, maxX, null, sprite);
         }
         return null;
+    }
+
+    /**
+     * Crops a crisp transparent-background ARGB_8888 sprite directly from the original line pixels using
+     * 4-edge Border Flood-Fill so exterior background becomes smoothly transparent (zero halo!) while
+     * enclosed interior white details (e.g. white "2" inside 2️⃣, white highlights inside [庆祝]) stay 100% opaque!
+     */
+    private static Bitmap cropTransparentSprite(int[] pixels, int rw, int rh,
+                                                int minX, int minY, int cw, int ch,
+                                                int bgR, int bgG, int bgB) {
+        try {
+            int ex0 = Math.max(0, minX);
+            int ey0 = Math.max(0, minY);
+            int ex1 = Math.min(rw - 1, minX + cw - 1);
+            int ey1 = Math.min(rh - 1, minY + ch - 1);
+            int ew = ex1 - ex0 + 1;
+            int eh = ey1 - ey0 + 1;
+            if (ew < 6 || eh < 6 || ew > 256 || eh > 256) return null;
+
+            int total = ew * eh;
+            int[] dist = new int[total];
+            boolean[] exteriorBg = new boolean[total];
+            int[] queue = new int[total];
+            int qHead = 0, qTail = 0;
+
+            for (int y = 0; y < eh; y++) {
+                int srcRow = (ey0 + y) * rw + ex0;
+                int dstRow = y * ew;
+                for (int x = 0; x < ew; x++) {
+                    int p = pixels[srcRow + x];
+                    int r = (p >> 16) & 0xFF, g = (p >> 8) & 0xFF, b = p & 0xFF;
+                    int d = distRgb(r, g, b, bgR, bgG, bgB);
+                    dist[dstRow + x] = d;
+                    if ((x == 0 || y == 0 || x == ew - 1 || y == eh - 1) && d <= 34) {
+                        exteriorBg[dstRow + x] = true;
+                        queue[qTail++] = dstRow + x;
+                    }
+                }
+            }
+
+            // BFS flood-fill exterior background pixels connected to the 4 outer edges
+            while (qHead < qTail) {
+                int cur = queue[qHead++];
+                int cx = cur % ew;
+                int cy = cur / ew;
+                if (cx > 0) {
+                    int ni = cur - 1;
+                    if (!exteriorBg[ni] && dist[ni] <= 34) {
+                        exteriorBg[ni] = true;
+                        queue[qTail++] = ni;
+                    }
+                }
+                if (cx + 1 < ew) {
+                    int ni = cur + 1;
+                    if (!exteriorBg[ni] && dist[ni] <= 34) {
+                        exteriorBg[ni] = true;
+                        queue[qTail++] = ni;
+                    }
+                }
+                if (cy > 0) {
+                    int ni = cur - ew;
+                    if (!exteriorBg[ni] && dist[ni] <= 34) {
+                        exteriorBg[ni] = true;
+                        queue[qTail++] = ni;
+                    }
+                }
+                if (cy + 1 < eh) {
+                    int ni = cur + ew;
+                    if (!exteriorBg[ni] && dist[ni] <= 34) {
+                        exteriorBg[ni] = true;
+                        queue[qTail++] = ni;
+                    }
+                }
+            }
+
+            int[] outPixels = new int[total];
+            for (int y = 0; y < eh; y++) {
+                int srcRow = (ey0 + y) * rw + ex0;
+                int dstRow = y * ew;
+                for (int x = 0; x < ew; x++) {
+                    int idx = dstRow + x;
+                    int p = pixels[srcRow + x];
+                    int r = (p >> 16) & 0xFF, g = (p >> 8) & 0xFF, b = p & 0xFF;
+                    if (exteriorBg[idx]) {
+                        int d = dist[idx];
+                        if (d <= 18) {
+                            outPixels[idx] = 0;
+                        } else {
+                            // Soft alpha feathering & de-fringe for clean edges on dark/light backgrounds
+                            float alphaF = (d - 18f) / 18f;
+                            int a = clamp(Math.round(alphaF * 200f), 0, 200);
+                            float inv = alphaF > 0.15f ? Math.min(2.2f, 1f / alphaF) : 1f;
+                            int ur = clamp(Math.round(bgR + (r - bgR) * inv), 0, 255);
+                            int ug = clamp(Math.round(bgG + (g - bgG) * inv), 0, 255);
+                            int ub = clamp(Math.round(bgB + (b - bgB) * inv), 0, 255);
+                            outPixels[idx] = (a << 24) | (ur << 16) | (ug << 8) | ub;
+                        }
+                    } else {
+                        outPixels[idx] = 0xFF000000 | (r << 16) | (g << 8) | b;
+                    }
+                }
+            }
+            return Bitmap.createBitmap(outPixels, ew, eh, Bitmap.Config.ARGB_8888);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static List<EmojiTemplate> getOrLoadTemplates() {

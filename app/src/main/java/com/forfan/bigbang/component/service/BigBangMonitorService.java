@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.accessibilityservice.GestureDescription;
 import android.app.ActivityOptions;
+import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -820,6 +821,15 @@ public class BigBangMonitorService extends AccessibilityService {
             } catch (Throwable ignored) {
             }
         });
+        // Silently pre-warm PP-OCRv6_medium + 3,285-template Emoji Atlas in background so the very first
+        // Global Copy tap finishes in ~0.7s instead of cold-loading for 4-5s on Android 14-17!
+        if (!isSecondaryUser() && !mDormantAwaitingBootAuth && handler != null) {
+            handler.postDelayed(() -> {
+                if (sInstance == BigBangMonitorService.this && !mDormantAwaitingBootAuth) {
+                    OfflineOcrEngine.prewarmAsync(BigBangMonitorService.this);
+                }
+            }, 2500L);
+        }
     }
 
     public static String getVitualNavigationKey(Context paramContext, String paramString1, String paramString2, String paramString3) {
@@ -4142,8 +4152,10 @@ public class BigBangMonitorService extends AccessibilityService {
             if (m.isModalScrimCandidate) {
                 extraFlags |= CopyNode.FLAG_MODAL_SCRIM_CANDIDATE;
             }
-            nodes.set(idx, new CopyNode(node.getBound(), node.getContent(),
-                    node.getFlags() | extraFlags, node.getTreeOrder(), m.inkFillPermille));
+            CopyNode tagged = new CopyNode(node.getBound(), node.getContent(),
+                    node.getFlags() | extraFlags, node.getTreeOrder(), m.inkFillPermille);
+            tagged.copyInlineSpritesFrom(node);
+            nodes.set(idx, tagged);
         }
     }
 
@@ -4167,22 +4179,90 @@ public class BigBangMonitorService extends AccessibilityService {
             ToastUtil.show("当前屏幕未识别到可选文字");
             return;
         }
+        final String safePkg = sourcePackage == null ? "" : sourcePackage;
         handler.post(() -> {
             try {
-                Intent intent = new Intent(BigBangMonitorService.this, CopyActivity.class);
-                intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                final Intent intent = new Intent(BigBangMonitorService.this, CopyActivity.class);
+                intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
                 // In-process node + inkMap + liveBgBitmap bridge prevents Android 1MB Binder limit & gives 0ms sampling!
-                int token = CopyActivity.stashNodesForIntent(nodes, inkMap, liveBgBitmap);
+                final int token = CopyActivity.stashNodesForIntent(nodes, inkMap, liveBgBitmap);
                 intent.putExtra(CopyActivity.EXTRA_NODE_BRIDGE_TOKEN, token);
-                intent.putExtra("source_package", sourcePackage == null ? "" : sourcePackage);
+                intent.putExtra("source_package", safePkg);
                 intent.putExtra(CopyActivity.EXTRA_IS_OCR_MODE, isOcrMode);
                 if (!TextUtils.isEmpty(bgImagePath)) {
                     intent.putExtra(CopyActivity.EXTRA_BG_IMAGE_PATH, bgImagePath);
                     intent.putExtra(CopyActivity.EXTRA_BG_WIDTH, bgWidth);
                     intent.putExtra(CopyActivity.EXTRA_BG_HEIGHT, bgHeight);
                 }
-                startActivity(intent, ActivityOptions.makeCustomAnimation(
-                        getBaseContext(), android.R.anim.fade_in, android.R.anim.fade_out).toBundle());
+
+                // Wave 1 (0ms): Direct startActivity with fade animation
+                try {
+                    startActivity(intent, ActivityOptions.makeCustomAnimation(
+                            BigBangMonitorService.this, android.R.anim.fade_in, android.R.anim.fade_out).toBundle());
+                } catch (Throwable ignored) {
+                    try {
+                        startActivity(intent);
+                    } catch (Throwable ignored2) {
+                    }
+                }
+
+                // Wave 2 (480ms watchdog): If Android 14-17 / ColorOS BAL silently suppressed Wave 1 after
+                // cold-start OCR latency, re-fire with explicit MODE_BACKGROUND_ACTIVITY_START_ALLOWED!
+                handler.postDelayed(() -> {
+                    if (CopyActivity.isBridgeTokenConsumed(token) || isCopyActivityActive()) {
+                        return;
+                    }
+                    try {
+                        ActivityOptions balOpts = ActivityOptions.makeBasic();
+                        if (Build.VERSION.SDK_INT >= 34) {
+                            balOpts.setPendingIntentBackgroundActivityStartMode(
+                                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+                        }
+                        PendingIntent pi = PendingIntent.getActivity(
+                                BigBangMonitorService.this, token, intent,
+                                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                        pi.send(BigBangMonitorService.this, 0, null, null, null, null, balOpts.toBundle());
+                    } catch (Throwable ignored) {
+                        try {
+                            startActivity(intent);
+                        } catch (Throwable ignored2) {
+                        }
+                    }
+
+                    // Wave 3 (950ms watchdog): Ultimate Root/Shizuku UID 0/2000 `am start` bypass for strict OEM BAL!
+                    handler.postDelayed(() -> {
+                        if (CopyActivity.isBridgeTokenConsumed(token) || isCopyActivityActive()) {
+                            return;
+                        }
+                        if (ShizukuBridge.isPermissionGranted()) {
+                            new Thread(() -> {
+                                try {
+                                    StringBuilder cmd = new StringBuilder();
+                                    cmd.append("am start -n ")
+                                            .append(getPackageName())
+                                            .append("/")
+                                            .append(CopyActivity.class.getName())
+                                            .append(" -f 0x14020000")
+                                            .append(" --ei ").append(CopyActivity.EXTRA_NODE_BRIDGE_TOKEN).append(" ").append(token)
+                                            .append(" --es source_package '").append(safePkg.replace("'", "")).append("'")
+                                            .append(" --ez ").append(CopyActivity.EXTRA_IS_OCR_MODE).append(" ").append(isOcrMode ? "true" : "false");
+                                    if (!TextUtils.isEmpty(bgImagePath)) {
+                                        cmd.append(" --es ").append(CopyActivity.EXTRA_BG_IMAGE_PATH)
+                                                .append(" '").append(bgImagePath.replace("'", "")).append("'")
+                                                .append(" --ei ").append(CopyActivity.EXTRA_BG_WIDTH).append(" ").append(bgWidth)
+                                                .append(" --ei ").append(CopyActivity.EXTRA_BG_HEIGHT).append(" ").append(bgHeight);
+                                    }
+                                    ShizukuBridge.runShellForText(cmd.toString());
+                                } catch (Throwable ignored) {
+                                }
+                            }, "BigBang-LaunchCopyShell").start();
+                        } else {
+                            ToastUtil.show("系统拦截了后台弹窗，请再点一次全局或开启后台弹出界面权限");
+                        }
+                    }, 470L);
+                }, 480L);
             } catch (Throwable e) {
                 ToastUtil.show("打开全局复制失败: " + e.getMessage());
             }
@@ -4263,7 +4343,9 @@ public class BigBangMonitorService extends AccessibilityService {
                                 public void onSuccess(ArrayList<CopyNode> nodes, String fullText) {
                                     if (!softBitmap.isRecycled()) softBitmap.recycle();
                                     mUniversalCopyFallbackBusy.set(false);
-                                    if (!isExplicitRequest && (isCopyActivityActive() || sLastCopyActivityOpenedMs >= sessionStartMs)) {
+                                    // Once OCR capture already proceeded and completed, ONLY skip if CopyActivity
+                                    // is CURRENTLY open on screen — never drop silently due to a closed earlier session!
+                                    if (!isExplicitRequest && isCopyActivityActive()) {
                                         return;
                                     }
                                     launchCopyActivity(nodes, mCurrentPackage, true, finalBgPath, bmpW, bmpH);

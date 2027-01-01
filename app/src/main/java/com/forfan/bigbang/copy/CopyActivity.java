@@ -85,6 +85,7 @@ public class CopyActivity extends BaseActivity {
     private static final java.util.concurrent.atomic.AtomicInteger sBridgeSeq = new java.util.concurrent.atomic.AtomicInteger(1);
     private static final AtomicLong sEditReqSeq = new AtomicLong(1L);
     private static volatile int sBridgeToken = 0;
+    private static volatile int sLastConsumedBridgeToken = 0;
     private static volatile ArrayList<CopyNode> sBridgeNodes = null;
     private static volatile ScreenInkMap sBridgeInkMap = null;
     private static volatile Bitmap sBridgeBgBitmap = null;
@@ -124,11 +125,16 @@ public class CopyActivity extends BaseActivity {
 
     private static ArrayList<CopyNode> takeStashedNodes(int token) {
         if (token != 0 && token == sBridgeToken && sBridgeNodes != null) {
+            sLastConsumedBridgeToken = token;
             ArrayList<CopyNode> out = sBridgeNodes;
             sBridgeNodes = null;
             return out;
         }
         return null;
+    }
+
+    public static boolean isBridgeTokenConsumed(int token) {
+        return token != 0 && sLastConsumedBridgeToken == token;
     }
 
     private static ScreenInkMap takeStashedInkMap(int token) {
@@ -1393,6 +1399,7 @@ public class CopyActivity extends BaseActivity {
                         Math.round(r.right * mapX),
                         Math.round(r.bottom * mapY));
                 mappedNode = new CopyNode(scaled, node.getContent());
+                mappedNode.copyInlineSpritesFrom(node);
             }
             CopyNodeView view = new CopyNodeView(this, mappedNode, mOnCopyNodeViewClickCallback);
             String key = view.getNodeKey();
@@ -1754,10 +1761,17 @@ public class CopyActivity extends BaseActivity {
         TextPatch existingPatch = mPatchLayerView != null ? mPatchLayerView.findPatchById(nodeKey) : null;
         final TextPatch workPatch = existingPatch != null
                 ? existingPatch.copy()
-                : new TextPatch(nodeKey, viewRect, nodeView.getOriginalText(), nodeView.getText());
+                : new TextPatch(nodeKey, viewRect, nodeView.getOriginalRichText(), nodeView.getRichText());
         if (existingPatch == null) {
             TextPatchStyleEstimator.estimateFromBitmap(sampleBmp, viewRect, vw, vh,
                     nodeView.getOriginalText(), density, workPatch);
+            Map<Character, Bitmap> nodeSprites = nodeView.getInlineSprites();
+            if (nodeSprites != null && !nodeSprites.isEmpty()) {
+                workPatch.inlineSprites = new HashMap<>(nodeSprites);
+            }
+        } else if ((workPatch.inlineSprites == null || workPatch.inlineSprites.isEmpty())
+                && nodeView.getInlineSprites() != null && !nodeView.getInlineSprites().isEmpty()) {
+            workPatch.inlineSprites = new HashMap<>(nodeView.getInlineSprites());
         }
 
         // Zero-Vector Safe Default: ALWAYS default to 画面无痕覆盖 (zero injection, 100% HMA-OSS safe for enterprise/bank apps!)
@@ -1843,10 +1857,12 @@ public class CopyActivity extends BaseActivity {
         quickBar.setLayoutParams(qbLp);
 
         TextView origLabel = new TextView(this);
-        origLabel.setText("原文：" + ellipsizeStr(nodeView.getOriginalText(), 18));
         origLabel.setTextColor(Color.parseColor("#90A4AE"));
         origLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         origLabel.setSingleLine(true);
+        origLabel.setText(TextPatchStyleEstimator.buildRichSpannable(
+                "原文：" + ellipsizeStr(nodeView.getOriginalRichText(), 18),
+                workPatch.inlineSprites, origLabel.getTextSize()));
         quickBar.addView(origLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView btnClearTxt = new TextView(this);
@@ -1876,12 +1892,13 @@ public class CopyActivity extends BaseActivity {
 
         // Multi-line EditText
         final EditText et = new EditText(this);
-        et.setText(nodeView.getText());
-        et.setSelection(et.getText().length());
         et.setTextColor(Color.WHITE);
         et.setHint("输入修改后的文字（留空即删除）");
         et.setHintTextColor(Color.parseColor("#78909C"));
         et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        et.setText(TextPatchStyleEstimator.buildRichSpannable(
+                workPatch.newText, workPatch.inlineSprites, et.getTextSize()));
+        et.setSelection(et.getText().length());
         et.setMinLines(2);
         et.setMaxLines(5);
         et.setGravity(Gravity.TOP | Gravity.START);
@@ -1965,7 +1982,10 @@ public class CopyActivity extends BaseActivity {
             btnAlign.setText(alignLabel(workPatch.alignment));
             styleColorChip(btnTextCol, workPatch.textColor);
             styleColorChip(btnBgCol, workPatch.transparentBg ? Color.TRANSPARENT : workPatch.bgColor);
-            et.setText(nodeView.getOriginalText());
+            Map<Character, Bitmap> origSprites = nodeView.getInlineSprites();
+            workPatch.inlineSprites = (origSprites != null && !origSprites.isEmpty()) ? new HashMap<>(origSprites) : null;
+            et.setText(TextPatchStyleEstimator.buildRichSpannable(
+                    nodeView.getOriginalRichText(), workPatch.inlineSprites, et.getTextSize()));
             et.setSelection(et.getText().length());
             refreshLivePreview.run();
         });
@@ -2124,7 +2144,7 @@ public class CopyActivity extends BaseActivity {
             dialog.dismiss();
             // If user restored exact original text without custom styling, remove overlay patch -> 100% untouched original pixels!
             if (!useLiveEdit[0] && !userModifiedStyle[0]
-                    && TextUtils.equals(newText, nodeView.getOriginalText())) {
+                    && TextUtils.equals(newText, nodeView.getOriginalRichText())) {
                 revertSingleNodeToOriginal(nodeView);
                 return;
             }
@@ -2132,7 +2152,8 @@ public class CopyActivity extends BaseActivity {
             workPatch.newText = newText;
             workPatch.isDeleted = isDelete;
             if (useLiveEdit[0]) {
-                dispatchF12Edit(nodeView, isDelete ? "delete" : "modify", newText,
+                String cleanForLive = CopyNode.stripSpriteMarkers(newText);
+                dispatchF12Edit(nodeView, isDelete ? "delete" : "modify", cleanForLive,
                         isDelete && cbHideViewOnDelete.isChecked(), workPatch);
             } else {
                 applyVisualPatchWithSampling(nodeView, workPatch, true);
@@ -2164,7 +2185,7 @@ public class CopyActivity extends BaseActivity {
             mF12EditedTexts.remove(nodeKey);
             mF12HiddenViews.remove(nodeKey);
         }
-        nodeView.setEditedText(nodeView.getOriginalText());
+        nodeView.setEditedText(nodeView.getOriginalRichText());
         nodeView.setEditState(CopyNodeView.EDIT_STATE_NONE);
         updateStatusHint();
         ToastUtil.show("已还原为原图原始效果");
@@ -2294,12 +2315,14 @@ public class CopyActivity extends BaseActivity {
         quickBar.setLayoutParams(qbLp);
 
         final TextView statusLabel = new TextView(this);
-        statusLabel.setText(ocrCropForAutoFill != null
-                ? "正在离线识别框内文字…"
-                : ("原文：" + ellipsizeStr(workPatch.origText, 18)));
         statusLabel.setTextColor(Color.parseColor("#90A4AE"));
         statusLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         statusLabel.setSingleLine(true);
+        statusLabel.setText(ocrCropForAutoFill != null
+                ? "正在离线识别框内文字…"
+                : TextPatchStyleEstimator.buildRichSpannable(
+                        "原文：" + ellipsizeStr(workPatch.origText, 18),
+                        workPatch.inlineSprites, statusLabel.getTextSize()));
         quickBar.addView(statusLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView btnClearTxt = new TextView(this);
@@ -2311,12 +2334,13 @@ public class CopyActivity extends BaseActivity {
         root.addView(quickBar);
 
         final EditText et = new EditText(this);
-        et.setText(workPatch.newText);
-        et.setSelection(et.getText().length());
         et.setTextColor(Color.WHITE);
         et.setHint(ocrCropForAutoFill != null ? "正在识别原文字，也可直接输入（留空即擦除）" : "输入修改后的文字（留空即擦除）");
         et.setHintTextColor(Color.parseColor("#78909C"));
         et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        et.setText(TextPatchStyleEstimator.buildRichSpannable(
+                workPatch.newText, workPatch.inlineSprites, et.getTextSize()));
+        et.setSelection(et.getText().length());
         et.setMinLines(2);
         et.setMaxLines(4);
         et.setGravity(Gravity.TOP | Gravity.START);
@@ -2551,44 +2575,56 @@ public class CopyActivity extends BaseActivity {
             }
         });
 
-        // Fast non-blocking PP-OCRv6 pre-fill on ONLY the tiny cropped box!
+        // Fast non-blocking PP-OCRv6 pre-fill on ONLY the tiny cropped box (with inline sprite preservation!)
         if (ocrCropForAutoFill != null && !ocrCropForAutoFill.isRecycled()) {
-            OfflineOcrEngine.recognizeBitmap(ocrCropForAutoFill, new OfflineOcrEngine.Callback() {
-                @Override
-                public void onSuccess(String recognizedText) {
-                    if (!ocrCropForAutoFill.isRecycled()) ocrCropForAutoFill.recycle();
-                    if (isFinishing() || isDestroyed() || !dialog.isShowing()) return;
-                    String clean = recognizedText == null ? "" : recognizedText.trim();
-                    workPatch.origText = clean;
-                    statusLabel.setText(TextUtils.isEmpty(clean) ? "未检测到框内文字，可直接输入" : ("已识别：" + ellipsizeStr(clean, 18)));
-                    if (!TextUtils.isEmpty(clean)) {
-                        // Re-calibrate font size with exact CJK/Latin character hint!
-                        if (!workPatch.userEditedTextColor && !workPatch.userEditedBold) {
-                            TextPatchStyleEstimator.estimateFromBitmap(getBestSampleBitmap(),
-                                    workPatch.screenRect, vw, vh, clean, density, workPatch);
-                            tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
-                            setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
-                            btnAlign.setText(alignLabel(workPatch.alignment));
-                            styleColorChip(btnTextCol, workPatch.textColor);
-                            styleColorChip(btnBgCol, workPatch.transparentBg ? Color.TRANSPARENT : workPatch.bgColor);
+            OfflineOcrEngine.recognizeBitmapWithBoxes(ocrCropForAutoFill,
+                    ocrCropForAutoFill.getWidth(), ocrCropForAutoFill.getHeight(),
+                    new OfflineOcrEngine.BoxCallback() {
+                        @Override
+                        public void onSuccess(ArrayList<CopyNode> nodes, String fullText) {
+                            if (!ocrCropForAutoFill.isRecycled()) ocrCropForAutoFill.recycle();
+                            if (isFinishing() || isDestroyed() || !dialog.isShowing()) return;
+                            Map<Character, Bitmap> mergedSprites = new HashMap<>();
+                            String richClean = mergeRichTextFromNodes(nodes, fullText, mergedSprites);
+                            String plainClean = CopyNode.stripSpriteMarkers(richClean).trim();
+                            workPatch.origText = richClean;
+                            if (!mergedSprites.isEmpty()) {
+                                workPatch.inlineSprites = mergedSprites;
+                            }
+                            statusLabel.setText(TextUtils.isEmpty(richClean)
+                                    ? "未检测到框内文字，可直接输入"
+                                    : TextPatchStyleEstimator.buildRichSpannable(
+                                            "已识别：" + ellipsizeStr(richClean, 18),
+                                            workPatch.inlineSprites, statusLabel.getTextSize()));
+                            if (!TextUtils.isEmpty(richClean)) {
+                                // Re-calibrate font size with exact CJK/Latin character hint!
+                                if (!workPatch.userEditedTextColor && !workPatch.userEditedBold) {
+                                    TextPatchStyleEstimator.estimateFromBitmap(getBestSampleBitmap(),
+                                            workPatch.screenRect, vw, vh, plainClean, density, workPatch);
+                                    tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
+                                    setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
+                                    btnAlign.setText(alignLabel(workPatch.alignment));
+                                    styleColorChip(btnTextCol, workPatch.textColor);
+                                    styleColorChip(btnBgCol, workPatch.transparentBg ? Color.TRANSPARENT : workPatch.bgColor);
+                                }
+                                if (!userTouchedText[0]) {
+                                    isProgrammaticFill[0] = true;
+                                    et.setText(TextPatchStyleEstimator.buildRichSpannable(
+                                            richClean, workPatch.inlineSprites, et.getTextSize()));
+                                    et.setSelection(et.getText().length());
+                                    isProgrammaticFill[0] = false;
+                                }
+                            }
+                            refreshLivePreview.run();
                         }
-                        if (!userTouchedText[0]) {
-                            isProgrammaticFill[0] = true;
-                            et.setText(clean);
-                            et.setSelection(clean.length());
-                            isProgrammaticFill[0] = false;
-                        }
-                    }
-                    refreshLivePreview.run();
-                }
 
-                @Override
-                public void onError(Throwable throwable) {
-                    if (!ocrCropForAutoFill.isRecycled()) ocrCropForAutoFill.recycle();
-                    if (isFinishing() || isDestroyed() || !dialog.isShowing()) return;
-                    statusLabel.setText("可直接输入新文字，或留空擦除框内区域");
-                }
-            });
+                        @Override
+                        public void onError(Throwable throwable) {
+                            if (!ocrCropForAutoFill.isRecycled()) ocrCropForAutoFill.recycle();
+                            if (isFinishing() || isDestroyed() || !dialog.isShowing()) return;
+                            statusLabel.setText("可直接输入新文字，或留空擦除框内区域");
+                        }
+                    });
         }
 
         refreshLivePreview.run();
@@ -3071,7 +3107,7 @@ public class CopyActivity extends BaseActivity {
         TextPatch prevPatch = mPatchLayerView.findPatchById(nodeKey);
         if (pushUndo) {
             mUndoStack.add(new EditUndoRecord(EditUndoRecord.TYPE_VISUAL_PATCH, nodeKey,
-                    getScreenRectForNode(nodeView), nodeView.getOriginalText(), nodeView.getText(),
+                    getScreenRectForNode(nodeView), nodeView.getOriginalRichText(), nodeView.getRichText(),
                     mF12EditedTexts.containsKey(nodeKey), prevPatch, null));
         }
         mF12EditedTexts.remove(nodeKey);
@@ -3206,7 +3242,7 @@ public class CopyActivity extends BaseActivity {
         }
         for (CopyNodeView nv : mRenderedViews) {
             if (nv != null) {
-                nv.setEditedText(nv.getOriginalText());
+                nv.setEditedText(nv.getOriginalRichText());
                 nv.setEditState(CopyNodeView.EDIT_STATE_NONE);
             }
         }
@@ -3381,6 +3417,42 @@ public class CopyActivity extends BaseActivity {
         if (em > 0.08f) return "宽";
         if (em > 0.02f) return "松";
         return "距";
+    }
+
+    private static String mergeRichTextFromNodes(ArrayList<CopyNode> nodes, String fallbackPlain,
+                                                 Map<Character, Bitmap> outSprites) {
+        if (nodes == null || nodes.isEmpty()) {
+            return fallbackPlain == null ? "" : fallbackPlain.trim();
+        }
+        StringBuilder sb = new StringBuilder();
+        char nextMarker = CopyNode.SPRITE_MARKER_START;
+        for (int idx = 0; idx < nodes.size(); idx++) {
+            CopyNode n = nodes.get(idx);
+            if (n == null) continue;
+            String rich = n.getRichContent();
+            if (TextUtils.isEmpty(rich)) continue;
+            if (sb.length() > 0) sb.append('\n');
+            Map<Character, Bitmap> localSprites = n.getInlineSprites();
+            if (localSprites == null || localSprites.isEmpty()) {
+                sb.append(rich.trim());
+            } else {
+                String trimmed = rich.trim();
+                for (int i = 0; i < trimmed.length(); i++) {
+                    char c = trimmed.charAt(i);
+                    if (CopyNode.isSpriteMarker(c) && localSprites.containsKey(c)) {
+                        if (nextMarker <= CopyNode.SPRITE_MARKER_END) {
+                            char remapped = nextMarker++;
+                            outSprites.put(remapped, localSprites.get(c));
+                            sb.append(remapped);
+                        }
+                    } else {
+                        sb.append(c);
+                    }
+                }
+            }
+        }
+        String res = sb.toString().trim();
+        return res.isEmpty() ? (fallbackPlain == null ? "" : fallbackPlain.trim()) : res;
     }
 
     private static String ellipsizeStr(String s, int maxLen) {

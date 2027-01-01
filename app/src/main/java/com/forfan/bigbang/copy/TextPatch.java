@@ -5,7 +5,9 @@ import android.graphics.Color;
 import android.graphics.Rect;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Represents a seamless pixel-fusion text edit, erasure, or newly added floating text block
@@ -76,6 +78,8 @@ public class TextPatch {
 
     // Per-line independent style profiles (for composite cards with title + subtitle in different sizes/colors!)
     public final List<LineStyle> lineStyles = new ArrayList<>();
+    // Optional inline original cropped transparent sprites mapped to \uE001..\uE01F markers (WeChat [庆祝]/[烟花]/etc.)
+    public Map<Character, Bitmap> inlineSprites = null;
 
     public TextPatch(String id, Rect screenRect, String origText, String newText) {
         this.id = id;
@@ -110,6 +114,9 @@ public class TextPatch {
         p.inkCenterYFrac = inkCenterYFrac;
         for (LineStyle ls : lineStyles) {
             p.lineStyles.add(ls.copy());
+        }
+        if (inlineSprites != null && !inlineSprites.isEmpty()) {
+            p.inlineSprites = new HashMap<>(inlineSprites);
         }
         return p;
     }

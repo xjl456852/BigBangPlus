@@ -1,10 +1,17 @@
 package com.forfan.bigbang.copy;
 
+import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.os.Parcel;
 import android.os.Parcelable;
 
+import java.util.HashMap;
+import java.util.Map;
+
 public class CopyNode implements Parcelable {
+
+    public static final char SPRITE_MARKER_START = '\uE001';
+    public static final char SPRITE_MARKER_END = '\uE01F';
 
     public static final int FLAG_FROM_TEXT = 1;
     public static final int FLAG_IS_LEAF = 1 << 1;
@@ -36,6 +43,11 @@ public class CopyNode implements Parcelable {
     private final int flags;
     private final int treeOrder;
     private final int inkFillPermille;
+    // In-process rich text with private-use placeholders (\uE001..\uE01F) for proprietary app stickers/icons
+    // (e.g. WeChat [庆祝]/[烟花]/2️⃣) so Visual Text Edit preserves 100% pixel-identical inline icons while
+    // plain-text Copy / Word Segmentation / Vault stay clean!
+    private transient String richContent;
+    private transient Map<Character, Bitmap> inlineSprites;
 
     public CopyNode(Rect bound, String content) {
         this(bound, content, 0, 0, 0);
@@ -71,6 +83,58 @@ public class CopyNode implements Parcelable {
 
     public String getContent() {
         return this.content;
+    }
+
+    public String getRichContent() {
+        return this.richContent != null ? this.richContent : this.content;
+    }
+
+    public Map<Character, Bitmap> getInlineSprites() {
+        return this.inlineSprites;
+    }
+
+    public boolean hasInlineSprites() {
+        return this.inlineSprites != null && !this.inlineSprites.isEmpty();
+    }
+
+    public void setInlineSprites(String richContent, Map<Character, Bitmap> sprites) {
+        if (sprites != null && !sprites.isEmpty()) {
+            this.richContent = richContent != null ? richContent : this.content;
+            this.inlineSprites = new HashMap<>(sprites);
+        } else {
+            this.richContent = null;
+            this.inlineSprites = null;
+        }
+    }
+
+    public void copyInlineSpritesFrom(CopyNode other) {
+        if (other != null && other.hasInlineSprites()) {
+            setInlineSprites(other.richContent, other.inlineSprites);
+        }
+    }
+
+    public static boolean isSpriteMarker(char c) {
+        return c >= SPRITE_MARKER_START && c <= SPRITE_MARKER_END;
+    }
+
+    public static String stripSpriteMarkers(String s) {
+        if (s == null || s.isEmpty()) return s == null ? "" : s;
+        boolean found = false;
+        for (int i = 0; i < s.length(); i++) {
+            if (isSpriteMarker(s.charAt(i))) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) return s;
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (!isSpriteMarker(c)) {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 
     public int getFlags() {

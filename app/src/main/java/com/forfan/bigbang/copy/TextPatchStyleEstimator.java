@@ -12,14 +12,19 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.text.Layout;
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.text.TextUtils;
+import android.text.style.ImageSpan;
 
 import com.forfan.bigbang.vault.TextVaultManager;
 
@@ -32,6 +37,7 @@ import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * DefuSnap-inspired Pixel-Accurate Style Estimator & Seamless Inpainting Engine:
@@ -993,7 +999,8 @@ public final class TextPatchStyleEstimator {
                     float padL = (patch.alignment == TextPatch.ALIGN_LEFT ? ls.padLeftPx : patch.padLeftPx) * scaleX;
                     float padR = patch.padRightPx * scaleX;
                     int availW = Math.max(12, Math.round(w - padL - padR));
-                    StaticLayout sl = buildStaticLayout(lineStr, tp, availW, align);
+                    CharSequence richLine = buildRichSpannable(lineStr, patch.inlineSprites, tp.getTextSize());
+                    StaticLayout sl = buildStaticLayout(richLine, tp, availW, align);
                     float targetCenterY = top + h * ls.centerYFrac;
                     float drawY = Math.max(top, Math.min(bottom - sl.getHeight(), targetCenterY - sl.getHeight() * 0.5f));
                     canvas.save();
@@ -1018,14 +1025,16 @@ public final class TextPatchStyleEstimator {
                 tp.setTextSize(baseTextSize);
 
                 int layoutWidth = Math.max(12, Math.round(availW));
-                StaticLayout layout = buildStaticLayout(patch.newText, tp, layoutWidth, align);
+                CharSequence richBody = buildRichSpannable(patch.newText, patch.inlineSprites, tp.getTextSize());
+                StaticLayout layout = buildStaticLayout(richBody, tp, layoutWidth, align);
 
                 if (!patch.isAddedBlock && layout.getHeight() > h * 1.12f) {
                     float shrink = baseTextSize;
                     for (int tries = 0; tries < 5 && layout.getHeight() > h * 1.08f; tries++) {
                         shrink *= 0.93f;
                         tp.setTextSize(Math.max(8f, shrink));
-                        layout = buildStaticLayout(patch.newText, tp, layoutWidth, align);
+                        richBody = buildRichSpannable(patch.newText, patch.inlineSprites, tp.getTextSize());
+                        layout = buildStaticLayout(richBody, tp, layoutWidth, align);
                     }
                 }
 
@@ -1197,7 +1206,72 @@ public final class TextPatchStyleEstimator {
         return false;
     }
 
-    private static StaticLayout buildStaticLayout(String text, TextPaint tp, int width, Layout.Alignment align) {
+    /**
+     * Converts private-use sprite placeholder chars (\uE001..\uE01F) into pixel-accurate inline ImageSpans
+     * centered on the exact glyph visual midline — works identically across EditText, TextView, Live Preview,
+     * VisualPatchLayerView, and full-resolution PNG export!
+     */
+    public static CharSequence buildRichSpannable(String text, Map<Character, Bitmap> sprites, float textSizePx) {
+        if (TextUtils.isEmpty(text)) return "";
+        if (sprites == null || sprites.isEmpty()) return text;
+        boolean hasMarker = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (CopyNode.isSpriteMarker(c) && sprites.containsKey(c)) {
+                hasMarker = true;
+                break;
+            }
+        }
+        if (!hasMarker) return text;
+
+        SpannableString ss = new SpannableString(text);
+        int targetH = Math.max(8, Math.round(textSizePx * 1.06f));
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (!CopyNode.isSpriteMarker(c)) continue;
+            Bitmap bmp = sprites.get(c);
+            if (bmp == null || bmp.isRecycled()) continue;
+            int targetW = Math.max(8, Math.round(targetH * (bmp.getWidth() / (float) Math.max(1, bmp.getHeight()))));
+            BitmapDrawable d = new BitmapDrawable(null, bmp);
+            d.setFilterBitmap(true);
+            d.setAntiAlias(true);
+            d.setBounds(0, 0, targetW, targetH);
+            int gap = Math.max(1, Math.round(targetW * 0.08f));
+            ss.setSpan(new CenteredSpriteSpan(d, gap), i, i + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return ss;
+    }
+
+    private static final class CenteredSpriteSpan extends ImageSpan {
+        private final int mExtraGapPx;
+
+        CenteredSpriteSpan(Drawable d, int extraGapPx) {
+            super(d, ALIGN_BOTTOM);
+            mExtraGapPx = extraGapPx;
+        }
+
+        @Override
+        public int getSize(Paint paint, CharSequence text, int start, int end, Paint.FontMetricsInt fm) {
+            Rect rect = getDrawable().getBounds();
+            return rect.width() + mExtraGapPx;
+        }
+
+        @Override
+        public void draw(Canvas canvas, CharSequence text, int start, int end,
+                         float x, int top, int y, int bottom, Paint paint) {
+            Drawable b = getDrawable();
+            Rect rect = b.getBounds();
+            Paint.FontMetricsInt fm = paint.getFontMetricsInt();
+            float textCenterY = y + (fm.ascent + fm.descent) * 0.5f;
+            float transY = textCenterY - rect.height() * 0.5f;
+            canvas.save();
+            canvas.translate(x + mExtraGapPx * 0.5f, transY);
+            b.draw(canvas);
+            canvas.restore();
+        }
+    }
+
+    private static StaticLayout buildStaticLayout(CharSequence text, TextPaint tp, int width, Layout.Alignment align) {
         return StaticLayout.Builder.obtain(text, 0, text.length(), tp, Math.max(12, width))
                 .setAlignment(align)
                 .setLineSpacing(0f, 1.12f)
