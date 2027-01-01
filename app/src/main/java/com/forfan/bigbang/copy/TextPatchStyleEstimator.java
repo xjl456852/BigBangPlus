@@ -1033,11 +1033,51 @@ public final class TextPatchStyleEstimator {
     }
 
     /**
-     * Per-digit pixel-silhouette + stroke-density + aspect-ratio font matcher (zero kerning phase shift!):
-     *   1. Compares up to 4 distinctive individual digit sprites from NativeGlyphBank against System (400..700
-     *      variable weights) vs Barlow DIN vs Barlow Semi Condensed, matching shape, width AND stroke thickness.
-     *   2. Measures exact horizontal proportion ratio (fallbackWidthScale) so newly typed digits (e.g. '5'/'9'
-     *      in WeChat "¥3174.01") match cloned digits 1:1 in height, width, weight & spacing!
+     * Measures exact 50%-contour (alpha >= 128) median horizontal stroke thickness normalized by tight
+     * ink height — 100% immune to anti-aliasing gamma differences & outer padding!
+     */
+    private static float computeBinaryStrokeRatio(int[] argbPixels, int w, int h, int x0, int y0, int x1, int y1) {
+        if (argbPixels == null || x1 <= x0 || y1 <= y0) return 0.15f;
+        int tightMinY = y1, tightMaxY = y0;
+        for (int y = y0; y <= y1; y++) {
+            int rOff = y * w;
+            for (int x = x0; x <= x1; x++) {
+                if (((argbPixels[rOff + x] >>> 24) & 0xFF) >= 128) {
+                    if (y < tightMinY) tightMinY = y;
+                    if (y > tightMaxY) tightMaxY = y;
+                    break;
+                }
+            }
+        }
+        int tightH = tightMaxY - tightMinY + 1;
+        if (tightH < 6) return 0.15f;
+        int[] runs = new int[Math.max(16, tightH * 4)];
+        int runN = 0;
+        for (int y = tightMinY; y <= tightMaxY; y++) {
+            int rOff = y * w;
+            int cur = 0;
+            for (int x = x0; x <= x1; x++) {
+                if (((argbPixels[rOff + x] >>> 24) & 0xFF) >= 128) {
+                    cur++;
+                } else if (cur > 0) {
+                    if (runN < runs.length) runs[runN++] = cur;
+                    cur = 0;
+                }
+            }
+            if (cur > 0 && runN < runs.length) runs[runN++] = cur;
+        }
+        if (runN == 0) return 0.15f;
+        Arrays.sort(runs, 0, runN);
+        return runs[runN / 2] / (float) tightH;
+    }
+
+    /**
+     * Per-digit pixel-silhouette + exact 50%-contour stroke-width + binary-fill + aspect-ratio font matcher
+     * (zero kerning phase shift & zero AA-gamma bias!):
+     *   1. Compares up to 4 distinctive individual digit sprites from NativeGlyphBank against System (400..700)
+     *      vs Plus Jakarta Sans (400..700) vs DINish (400..700), strictly matching true 50%-contour stroke width
+     *      so Bold (700) NEVER wins over SemiBold (600) or Medium (500) on medium-weight banking/wallet digits!
+     *   2. Measures exact horizontal proportion ratio (fallbackWidthScale) using symmetric 35%-alpha tight bounds.
      *   3. Re-calibrates patch.textSizePx to the winning font's exact rendered ink height vs refDigitHeightViewPx.
      */
     public static void refineFallbackFontFromGlyphBank(TextPatch patch) {
@@ -1046,7 +1086,8 @@ public final class TextPatchStyleEstimator {
         List<Character> chosenChars = new ArrayList<>(4);
         List<float[]> origVecs = new ArrayList<>(4);
         List<Float> origAspects = new ArrayList<>(4);
-        List<Float> origFills = new ArrayList<>(4);
+        List<Float> origBinFills = new ArrayList<>(4);
+        List<Float> origStrokeRatios = new ArrayList<>(4);
         final int DW = 28;
         final int DH = 36;
         final int DN = DW * DH;
@@ -1055,16 +1096,43 @@ public final class TextPatchStyleEstimator {
             if (chosenChars.size() >= 4) break;
             NativeGlyphBank.GlyphSprite sp = patch.nativeGlyphBank.glyphs.get(d);
             if (sp == null || !sp.fromSameBox || sp.alphaMask == null || sp.alphaMask.isRecycled()) continue;
-            Bitmap sm = Bitmap.createScaledBitmap(sp.alphaMask, DW, DH, true);
-            int[] px = new int[DN];
-            sm.getPixels(px, 0, DW, 0, 0, DW, DH);
-            sm.recycle();
+            int mw = sp.alphaMask.getWidth();
+            int mh = sp.alphaMask.getHeight();
+            int[] rawPx = new int[mw * mh];
+            sp.alphaMask.getPixels(rawPx, 0, mw, 0, 0, mw, mh);
+            // Symmetric 35%-alpha tight crop (strips the 1px AA border equally on both orig & candidate!)
+            int oMinX = mw, oMaxX = -1, oMinY = mh, oMaxY = -1;
+            for (int y = 0; y < mh; y++) {
+                int rOff = y * mw;
+                for (int x = 0; x < mw; x++) {
+                    if (((rawPx[rOff + x] >>> 24) & 0xFF) >= 88) {
+                        if (x < oMinX) oMinX = x;
+                        if (x > oMaxX) oMaxX = x;
+                        if (y < oMinY) oMinY = y;
+                        if (y > oMaxY) oMaxY = y;
+                    }
+                }
+            }
+            if (oMaxX <= oMinX + 2 || oMaxY <= oMinY + 4) continue;
+            int ow = oMaxX - oMinX + 1;
+            int oh = oMaxY - oMinY + 1;
+            float origSr = computeBinaryStrokeRatio(rawPx, mw, mh, oMinX, oMinY, oMaxX, oMaxY);
+
             float[] vec = new float[DN];
             float sum = 0f;
-            for (int i = 0; i < DN; i++) {
-                float v = ((px[i] >>> 24) & 0xFF) / 255f;
-                vec[i] = v;
-                sum += v;
+            int binCnt = 0;
+            for (int vy = 0; vy < DH; vy++) {
+                int sy0 = oMinY + Math.min(oh - 1, (vy * oh) / DH);
+                int rOff = sy0 * mw;
+                int dOff = vy * DW;
+                for (int vx = 0; vx < DW; vx++) {
+                    int sx0 = oMinX + Math.min(ow - 1, (vx * ow) / DW);
+                    int a = (rawPx[rOff + sx0] >>> 24) & 0xFF;
+                    if (a >= 128) binCnt++;
+                    float v = a / 255f;
+                    vec[dOff + vx] = v;
+                    sum += v;
+                }
             }
             float mean = sum / DN;
             float normSq = 0f;
@@ -1078,8 +1146,9 @@ public final class TextPatchStyleEstimator {
             for (int i = 0; i < DN; i++) vec[i] *= inv;
             chosenChars.add(d);
             origVecs.add(vec);
-            origAspects.add(sp.aspect);
-            origFills.add(mean);
+            origAspects.add(ow / (float) oh);
+            origBinFills.add(binCnt / (float) DN);
+            origStrokeRatios.add(origSr);
         }
         if (chosenChars.isEmpty()) return;
 
@@ -1100,7 +1169,7 @@ public final class TextPatchStyleEstimator {
                 {TextPatch.FONT_DIN_NARROW, 700}
         };
 
-        final int CSZ = 96;
+        final int CSZ = 112;
         Bitmap scratch = null;
         int[] cPx = new int[CSZ * CSZ];
         float[] cVec = new float[DN];
@@ -1114,7 +1183,7 @@ public final class TextPatchStyleEstimator {
             Canvas canvas = new Canvas(scratch);
             TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
             tp.setColor(Color.BLACK);
-            tp.setTextSize(68f);
+            tp.setTextSize(84f);
 
             float[] candAspRatios = new float[chosenChars.size()];
             float[] nonOneRatios = new float[chosenChars.size()];
@@ -1131,14 +1200,14 @@ public final class TextPatchStyleEstimator {
                     char dc = chosenChars.get(di);
                     String s = String.valueOf(dc);
                     scratch.eraseColor(Color.TRANSPARENT);
-                    canvas.drawText(s, 14f, 76f, tp);
+                    canvas.drawText(s, 14f, 92f, tp);
                     scratch.getPixels(cPx, 0, CSZ, 0, 0, CSZ, CSZ);
 
                     int cMinX = CSZ, cMaxX = -1, cMinY = CSZ, cMaxY = -1;
                     for (int y = 0; y < CSZ; y++) {
                         int rOff = y * CSZ;
                         for (int x = 0; x < CSZ; x++) {
-                            if (((cPx[rOff + x] >>> 24) & 0xFF) >= 24) {
+                            if (((cPx[rOff + x] >>> 24) & 0xFF) >= 88) {
                                 if (x < cMinX) cMinX = x;
                                 if (x > cMaxX) cMaxX = x;
                                 if (y < cMinY) cMinY = y;
@@ -1146,22 +1215,22 @@ public final class TextPatchStyleEstimator {
                             }
                         }
                     }
-                    int pMinX = Math.max(0, cMinX - 1);
-                    int pMaxX = Math.min(CSZ - 1, cMaxX + 1);
-                    int pMinY = Math.max(0, cMinY - 1);
-                    int pMaxY = Math.min(CSZ - 1, cMaxY + 1);
-                    int cw = pMaxX - pMinX + 1;
-                    int ch = pMaxY - pMinY + 1;
-                    if (cMaxX < cMinX || cw < 6 || ch < 10) continue;
+                    int cw = cMaxX - cMinX + 1;
+                    int ch = cMaxY - cMinY + 1;
+                    if (cMaxX <= cMinX + 2 || ch < 12) continue;
 
+                    float candSr = computeBinaryStrokeRatio(cPx, CSZ, CSZ, cMinX, cMinY, cMaxX, cMaxY);
                     float cSum = 0f;
+                    int cBinCnt = 0;
                     for (int vy = 0; vy < DH; vy++) {
-                        int sy0 = pMinY + Math.min(ch - 1, (vy * ch) / DH);
+                        int sy0 = cMinY + Math.min(ch - 1, (vy * ch) / DH);
                         int rOff = sy0 * CSZ;
                         int dOff = vy * DW;
                         for (int vx = 0; vx < DW; vx++) {
-                            int sx0 = pMinX + Math.min(cw - 1, (vx * cw) / DW);
-                            float val = ((cPx[rOff + sx0] >>> 24) & 0xFF) / 255f;
+                            int sx0 = cMinX + Math.min(cw - 1, (vx * cw) / DW);
+                            int a = (cPx[rOff + sx0] >>> 24) & 0xFF;
+                            if (a >= 128) cBinCnt++;
+                            float val = a / 255f;
                             cVec[dOff + vx] = val;
                             cSum += val;
                         }
@@ -1179,9 +1248,11 @@ public final class TextPatchStyleEstimator {
                     float zncc = dot / (float) Math.sqrt(cNormSq);
                     float candAsp = cw / (float) ch;
                     float origAsp = origAspects.get(di);
-                    float aspPen = 0.25f * Math.abs(candAsp - origAsp) / Math.max(0.3f, origAsp);
-                    float fillPen = 0.55f * Math.abs(cMean - origFills.get(di));
-                    totalScore += (zncc - aspPen - fillPen);
+                    float origSr = origStrokeRatios.get(di);
+                    float strokePen = 1.60f * Math.abs(candSr - origSr) / Math.max(0.08f, origSr);
+                    float fillPen = 0.70f * Math.abs((cBinCnt / (float) DN) - origBinFills.get(di));
+                    float aspPen = 0.20f * Math.abs(candAsp - origAsp) / Math.max(0.3f, origAsp);
+                    totalScore += (zncc - strokePen - fillPen - aspPen);
                     matchedCnt++;
 
                     float wRatio = origAsp / Math.max(0.15f, candAsp);
@@ -1211,7 +1282,7 @@ public final class TextPatchStyleEstimator {
             if (scratch != null && !scratch.isRecycled()) scratch.recycle();
         }
 
-        if (bestAvgScore > 0.30f) {
+        if (bestAvgScore > 0.15f) {
             patch.fontStyle = bestStyle;
             patch.fontWeight = bestWeight;
             patch.isBold = (bestWeight >= 600);
@@ -1268,7 +1339,8 @@ public final class TextPatchStyleEstimator {
             for (int y = 0; y < SZ; y++) {
                 int rOff = y * SZ;
                 for (int x = 0; x < SZ; x++) {
-                    if (((px[rOff + x] >>> 24) & 0xFF) >= 24) {
+                    // Match NativeGlyphBank's 25% foreground threshold (64/255) symmetrically!
+                    if (((px[rOff + x] >>> 24) & 0xFF) >= 64) {
                         if (x < minX) minX = x;
                         if (x > maxX) maxX = x;
                         if (y < minY) minY = y;
