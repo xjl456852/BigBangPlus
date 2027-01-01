@@ -924,27 +924,27 @@ public final class TextPatchStyleEstimator {
         return new TextPatch.LineStyle(exactSizePx, lineColor, lineBold, fontWeight, centerYFrac, linePadL, defaultPadR);
     }
 
-    private static final Typeface[] sDinFontCache = new Typeface[6];
+    private static final Typeface[] sDinFontCache = new Typeface[8];
     private static final String[] DIN_FONT_ASSETS = new String[]{
-            "fonts/Barlow-Regular.ttf",      // 0: FONT_DIN 400
-            "fonts/Barlow-Medium.ttf",       // 1: FONT_DIN 500
-            "fonts/Barlow-SemiBold.ttf",     // 2: FONT_DIN 600
-            "fonts/Barlow-Bold.ttf",         // 3: FONT_DIN 700
-            "fonts/BarlowSC-Medium.ttf",     // 4: FONT_DIN_NARROW 500
-            "fonts/BarlowSC-SemiBold.ttf"    // 5: FONT_DIN_NARROW 600
+            "fonts/PlusJakartaSans-Regular.ttf",   // 0: FONT_DIN 400 (Geometric: flat-top 3, closed 4, straight 6/9, round 8)
+            "fonts/PlusJakartaSans-Medium.ttf",    // 1: FONT_DIN 500
+            "fonts/PlusJakartaSans-SemiBold.ttf",  // 2: FONT_DIN 600 (0.88+ ZNCC match to WeChatSansStd & AlipayNumber!)
+            "fonts/PlusJakartaSans-Bold.ttf",      // 3: FONT_DIN 700
+            "fonts/DINish-Regular.ttf",            // 4: FONT_DIN_NARROW 400 (Monotype D-DIN SIL OFL: CMB DINPro!)
+            "fonts/DINish-Medium.ttf",             // 5: FONT_DIN_NARROW 500
+            "fonts/DINish-SemiBold.ttf",           // 6: FONT_DIN_NARROW 600
+            "fonts/DINish-Bold.ttf"                // 7: FONT_DIN_NARROW 700
     };
     private static final ConcurrentHashMap<Integer, Float> sDinInkH100Cache = new ConcurrentHashMap<>();
 
     private static Typeface loadDinTypeface(int fontStyle, int fontWeight) {
-        int slot;
-        if (fontStyle == TextPatch.FONT_DIN_NARROW) {
-            slot = fontWeight >= 550 ? 5 : 4;
-        } else {
-            if (fontWeight <= 450) slot = 0;
-            else if (fontWeight <= 550) slot = 1;
-            else if (fontWeight <= 650) slot = 2;
-            else slot = 3;
-        }
+        int base = (fontStyle == TextPatch.FONT_DIN_NARROW) ? 4 : 0;
+        int off;
+        if (fontWeight <= 450) off = 0;
+        else if (fontWeight <= 550) off = 1;
+        else if (fontWeight <= 650) off = 2;
+        else off = 3;
+        int slot = base + off;
         Typeface cached = sDinFontCache[slot];
         if (cached != null) return cached;
         try {
@@ -1094,8 +1094,10 @@ public final class TextPatchStyleEstimator {
                 {TextPatch.FONT_DIN, 500},
                 {TextPatch.FONT_DIN, 600},
                 {TextPatch.FONT_DIN, 700},
+                {TextPatch.FONT_DIN_NARROW, 400},
                 {TextPatch.FONT_DIN_NARROW, 500},
-                {TextPatch.FONT_DIN_NARROW, 600}
+                {TextPatch.FONT_DIN_NARROW, 600},
+                {TextPatch.FONT_DIN_NARROW, 700}
         };
 
         final int CSZ = 96;
@@ -1285,8 +1287,8 @@ public final class TextPatchStyleEstimator {
             float tightH = Math.max(1f, maxY - minY + 1);
             float relH = sh / tightH;
             float aspect = (sw / (float) Math.max(1, sh)) * Math.max(0.75f, Math.min(1.18f, bank.fallbackWidthScale));
-            boolean isRound = (c == '0' || c == '2' || c == '3' || c == '5' || c == '6' || c == '8' || c == '9');
-            float bottomOffFrac = ((py1 - maxY) / tightH) + (isRound ? 0.015f : 0f);
+            // Align tight ink bottom cleanly on baselineY (matches real WeChat 8/9 y=16..95 without 2px drop!)
+            float bottomOffFrac = (py1 - maxY) / tightH;
             NativeGlyphBank.GlyphSprite sprite = new NativeGlyphBank.GlyphSprite(
                     mask, aspect, relH, bottomOffFrac, tightH, false);
             bank.synthesizedCache.put(key, sprite);
@@ -1369,8 +1371,10 @@ public final class TextPatchStyleEstimator {
                 {TextPatch.FONT_DIN, 500},
                 {TextPatch.FONT_DIN, 600},
                 {TextPatch.FONT_DIN, 700},
+                {TextPatch.FONT_DIN_NARROW, 400},
                 {TextPatch.FONT_DIN_NARROW, 500},
-                {TextPatch.FONT_DIN_NARROW, 600}
+                {TextPatch.FONT_DIN_NARROW, 600},
+                {TextPatch.FONT_DIN_NARROW, 700}
         };
 
         final int CW = 480;

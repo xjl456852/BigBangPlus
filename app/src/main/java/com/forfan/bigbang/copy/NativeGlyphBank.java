@@ -420,7 +420,10 @@ public final class NativeGlyphBank {
                 }
                 Bitmap maskBmp = Bitmap.createBitmap(maskPixels, sw, sh, Bitmap.Config.ARGB_8888);
                 float tightH = Math.max(1f, iy1 - iy0 + 1);
-                float relH = (ch >= '0' && ch <= '9') ? (sh / tightH) : (sh / mainH);
+                // Keep exact original relative height for same-box integer digits (e.g. flat '1'=78px vs round '3'/'0'=80px)
+                // so flat digits never float 2px too high; scale decimal/peer digits cleanly via tightH!
+                float relH = (ch >= '0' && ch <= '9' && (!isSameBox || isDecDigit))
+                        ? (sh / tightH) : (sh / mainH);
                 float refForOff = (isDecDigit && tightH < mainH * 0.88f) ? tightH : mainH;
                 float bottomOffFrac = (py1 - baselineY) / Math.max(1f, refForOff);
                 // Clamp digit baseline jitter to tiny AA pad

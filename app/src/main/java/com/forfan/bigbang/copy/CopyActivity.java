@@ -3771,8 +3771,8 @@ public class CopyActivity extends BaseActivity {
     private static String fontStyleLabel(TextPatch patch) {
         if (patch == null) return "体:默认";
         if (patch.isUsingNativeGlyphs()) return "体:原字";
-        if (patch.fontStyle == TextPatch.FONT_DIN) return "体:金融";
-        if (patch.fontStyle == TextPatch.FONT_DIN_NARROW) return "体:窄体";
+        if (patch.fontStyle == TextPatch.FONT_DIN) return "体:几何";
+        if (patch.fontStyle == TextPatch.FONT_DIN_NARROW) return "体:DIN";
         return "体:默认";
     }
 
