@@ -2036,30 +2036,37 @@ public class CopyActivity extends BaseActivity {
         btnClearTxt.setText("清空");
         btnClearTxt.setTextColor(Color.parseColor("#FFAB91"));
         btnClearTxt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        btnClearTxt.setPadding(dp(8), dp(2), dp(6), dp(2));
+        btnClearTxt.setPadding(dp(5), dp(2), dp(5), dp(2));
         quickBar.addView(btnClearTxt);
 
         final TextView btnFontStyle = new TextView(this);
         btnFontStyle.setText(fontStyleLabel(workPatch));
         btnFontStyle.setTextColor(Color.parseColor("#A5D6A7"));
         btnFontStyle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        btnFontStyle.setPadding(dp(6), dp(2), dp(6), dp(2));
+        btnFontStyle.setPadding(dp(5), dp(2), dp(5), dp(2));
         quickBar.addView(btnFontStyle);
 
+        TextView btnTrimBox = new TextView(this);
+        btnTrimBox.setText("调框");
+        btnTrimBox.setTextColor(Color.parseColor("#FFD54F"));
+        btnTrimBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        btnTrimBox.setPadding(dp(5), dp(2), dp(5), dp(2));
+        quickBar.addView(btnTrimBox);
+
         TextView btnResetOrig = new TextView(this);
-        btnResetOrig.setText("恢复原文");
+        btnResetOrig.setText("恢复");
         btnResetOrig.setTextColor(Color.parseColor("#81D4FA"));
         btnResetOrig.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        btnResetOrig.setPadding(dp(6), dp(2), dp(4), dp(2));
+        btnResetOrig.setPadding(dp(5), dp(2), dp(3), dp(2));
         quickBar.addView(btnResetOrig);
 
         final boolean hasExistingEdit = existingPatch != null || mF12EditedTexts.containsKey(nodeKey);
         final TextView btnRevertNative = new TextView(this);
-        btnRevertNative.setText("还原原图");
+        btnRevertNative.setText("还原");
         btnRevertNative.setTextColor(Color.parseColor("#FFD54F"));
         btnRevertNative.getPaint().setFakeBoldText(true);
         btnRevertNative.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        btnRevertNative.setPadding(dp(6), dp(2), dp(2), dp(2));
+        btnRevertNative.setPadding(dp(5), dp(2), dp(2), dp(2));
         btnRevertNative.setVisibility(hasExistingEdit ? View.VISIBLE : View.GONE);
         quickBar.addView(btnRevertNative);
         root.addView(quickBar);
@@ -2328,6 +2335,10 @@ public class CopyActivity extends BaseActivity {
             dialog.dismiss();
             revertSingleNodeToOriginal(nodeView);
         });
+        btnTrimBox.setOnClickListener(v -> {
+            dialog.dismiss();
+            startFreehandBoxEdit(new Rect(viewRect));
+        });
         btnCancel.setOnClickListener(v -> dialog.dismiss());
         btnDelete.setOnClickListener(v -> {
             dialog.dismiss();
@@ -2468,6 +2479,10 @@ public class CopyActivity extends BaseActivity {
      * with ZERO Accessibility/Vector dependency and auto-recognizes the cropped region via PP-OCRv6!
      */
     private void startFreehandBoxEdit() {
+        startFreehandBoxEdit(null);
+    }
+
+    private void startFreehandBoxEdit(final Rect referenceBox) {
         if (isFinishing() || isDestroyed() || mRootOverlay == null) return;
         final int prevTopVis = mTopPill != null ? mTopPill.getVisibility() : View.VISIBLE;
         final int prevBotVis = mBottomDock != null ? mBottomDock.getVisibility() : View.VISIBLE;
@@ -2493,7 +2508,7 @@ public class CopyActivity extends BaseActivity {
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             }
             mFreehandSelectView.bringToFront();
-            mFreehandSelectView.start(new FreehandBoxSelectView.OnBoxSelectedListener() {
+            mFreehandSelectView.start(referenceBox, new FreehandBoxSelectView.OnBoxSelectedListener() {
                 @Override
                 public void onBoxSelected(Rect viewRect) {
                     restoreOverlayChromeAfterGrab(prevTopVis, prevBotVis, prevNodesVis);
@@ -2511,14 +2526,10 @@ public class CopyActivity extends BaseActivity {
                     TextPatchStyleEstimator.estimateFromBitmap(getBestSampleBitmap(), viewRect, vw, vh,
                             "", density, true, patch);
 
-                    // Crop with gentle padding for crisp PP-OCRv6 pre-fill (non-blocking!)
-                    Rect padRect = new Rect(
-                            Math.max(0, viewRect.left - dp(6)),
-                            Math.max(0, viewRect.top - dp(6)),
-                            Math.min(vw, viewRect.right + dp(6)),
-                            Math.min(vh, viewRect.bottom + dp(6)));
+                    // Crop STRICTLY within viewRect (recognizeTightCrop adds clean bgColor padding internally!)
+                    // so trimming off '¥' or '>' NEVER steals neighboring symbols back into OCR!
                     Bitmap ocrCrop = TextPatchStyleEstimator.cropOriginalPreview(
-                            getBestSampleBitmap(), padRect, vw, vh);
+                            getBestSampleBitmap(), viewRect, vw, vh);
                     openFreehandEditDialog(patch, true, ocrCrop);
                 }
 
@@ -2607,8 +2618,15 @@ public class CopyActivity extends BaseActivity {
         btnFontStyle.setText(fontStyleLabel(workPatch));
         btnFontStyle.setTextColor(Color.parseColor("#A5D6A7"));
         btnFontStyle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        btnFontStyle.setPadding(dp(6), dp(2), dp(4), dp(2));
+        btnFontStyle.setPadding(dp(6), dp(2), dp(6), dp(2));
         quickBar.addView(btnFontStyle);
+
+        TextView btnTrimBoxFh = new TextView(this);
+        btnTrimBoxFh.setText("调框");
+        btnTrimBoxFh.setTextColor(Color.parseColor("#FFD54F"));
+        btnTrimBoxFh.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        btnTrimBoxFh.setPadding(dp(6), dp(2), dp(4), dp(2));
+        quickBar.addView(btnTrimBoxFh);
         root.addView(quickBar);
 
         final EditText et = new EditText(this);
@@ -2828,6 +2846,10 @@ public class CopyActivity extends BaseActivity {
             dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
         }
 
+        btnTrimBoxFh.setOnClickListener(v -> {
+            dialog.dismiss();
+            startFreehandBoxEdit(new Rect(workPatch.screenRect));
+        });
         btnMid.setOnClickListener(v -> {
             dialog.dismiss();
             if (!isNew && mPatchLayerView != null) {

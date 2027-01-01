@@ -816,6 +816,16 @@ public final class OfflineOcrEngine {
             }
         }
         ArrayList<CopyNode> mergedPrep = mergeAdjacentLineNodes(rawPrep);
+        // Trim accidentally swallowed trailing UI chevrons (e.g. WeChat Wallet "¥3174.01   >" -> "¥3174.01")
+        // so the real grey '>' vector stays untouched on screen & NativeGlyphBank ("体:原字") activates cleanly!
+        if (prepared != null && !prepared.isRecycled() && paddle != null) {
+            for (int i = 0; i < mergedPrep.size(); i++) {
+                CopyNode trimmed = trimTrailingChevronFromOcrBox(paddle, prepared, mergedPrep.get(i));
+                if (trimmed != null) {
+                    mergedPrep.set(i, trimmed);
+                }
+            }
+        }
         // Enhance inline colorful system emojis (fixes 🎉->染 & restores dropped 🎇/🌈/🚀/💰/🔥!)
         OfflineEmojiRecognizer.enhanceLineBoxes(paddle, prepared, mergedPrep);
 
@@ -835,6 +845,168 @@ public final class OfflineOcrEngine {
             scaled.add(scaledNode);
         }
         return scaled;
+    }
+
+    /**
+     * Detects and trims a trailing UI navigation chevron ('>' / '›' / '»' / '〉', or a fainter grey chevron
+     * misread as ')' / ']' / '1' / '|' right after a numeric amount) that PP-OCRv6_det accidentally merged
+     * into the same bounding box (e.g. WeChat Wallet "¥3174.01   >" hallucinated as "¥3174.01 1 >").
+     * Leaves the real crisp grey '>' vector untouched on screen and re-OCRs ONLY the left text via REC_ONLY (~12ms).
+     */
+    private static CopyNode trimTrailingChevronFromOcrBox(RapidOCR paddle, Bitmap prepared, CopyNode node) {
+        if (paddle == null || prepared == null || prepared.isRecycled() || node == null) return null;
+        String raw = node.getContent();
+        if (TextUtils.isEmpty(raw)) return null;
+        String txt = raw.trim();
+        if (txt.length() < 2) return null;
+        char lastC = txt.charAt(txt.length() - 1);
+        boolean explicitChevron = (lastC == '>' || lastC == '›' || lastC == '»' || lastC == '〉');
+        boolean maybeMisreadChevron = false;
+        if (!explicitChevron && (lastC == ')' || lastC == ']' || lastC == '}' || lastC == '|'
+                || lastC == '/' || lastC == 'I' || lastC == 'l' || lastC == '1')) {
+            String head = txt.substring(0, txt.length() - 1).trim();
+            if (!head.isEmpty()) {
+                char c0 = head.charAt(0);
+                boolean looksCurrencyOrNum = (c0 == '¥' || c0 == '￥' || c0 == '$' || c0 == '€' || c0 == '£')
+                        || (head.contains(".") && head.length() >= 3 && Character.isDigit(head.charAt(head.length() - 1)));
+                maybeMisreadChevron = looksCurrencyOrNum;
+            }
+        }
+        if (!explicitChevron && !maybeMisreadChevron) return null;
+
+        Rect bound = node.getBound();
+        if (bound == null) return null;
+        int bw = prepared.getWidth();
+        int bh = prepared.getHeight();
+        int x0 = Math.max(0, Math.min(bw - 2, bound.left));
+        int y0 = Math.max(0, Math.min(bh - 2, bound.top));
+        int x1 = Math.max(x0 + 2, Math.min(bw, bound.right));
+        int y1 = Math.max(y0 + 2, Math.min(bh, bound.bottom));
+        int rw = x1 - x0;
+        int rh = y1 - y0;
+        if (rw < 24 || rh < 10 || rw > 1600 || rh > 360) return null;
+
+        try {
+            int[] pixels = new int[rw * rh];
+            prepared.getPixels(pixels, 0, rw, x0, y0, rw, rh);
+
+            // Estimate box border background color via median of top & bottom rows
+            int step = Math.max(1, rw / 32);
+            int maxN = (rw / step + 2) * 2 + 8;
+            int[] rs = new int[maxN], gs = new int[maxN], bs = new int[maxN];
+            int nBg = 0;
+            int botOff = Math.max(0, rh - 1) * rw;
+            for (int x = 0; x < rw && nBg + 1 < maxN; x += step) {
+                int p1 = pixels[x];
+                rs[nBg] = (p1 >> 16) & 0xFF; gs[nBg] = (p1 >> 8) & 0xFF; bs[nBg] = p1 & 0xFF; nBg++;
+                int p2 = pixels[botOff + x];
+                rs[nBg] = (p2 >> 16) & 0xFF; gs[nBg] = (p2 >> 8) & 0xFF; bs[nBg] = p2 & 0xFF; nBg++;
+            }
+            if (nBg == 0) return null;
+            Arrays.sort(rs, 0, nBg); Arrays.sort(gs, 0, nBg); Arrays.sort(bs, 0, nBg);
+            int bgR = rs[nBg / 2], bgG = gs[nBg / 2], bgB = bs[nBg / 2];
+            int bgColor = (0xFF << 24) | (bgR << 16) | (bgG << 8) | bgB;
+
+            int yStart = rh >= 8 ? 1 : 0;
+            int yEnd = rh >= 8 ? (rh - 2) : (rh - 1);
+            int[] colMaxDist = new int[rw];
+            for (int x = 0; x < rw; x++) {
+                int maxD = 0;
+                for (int y = yStart; y <= yEnd; y++) {
+                    int p = pixels[y * rw + x];
+                    int dr = ((p >> 16) & 0xFF) - bgR;
+                    int dg = ((p >> 8) & 0xFF) - bgG;
+                    int db = (p & 0xFF) - bgB;
+                    int d = (int) Math.sqrt(dr * dr + dg * dg + db * db);
+                    if (d > maxD) maxD = d;
+                }
+                colMaxDist[x] = maxD;
+            }
+
+            List<int[]> islands = new ArrayList<>();
+            int curS = -1;
+            for (int x = 0; x < rw; x++) {
+                if (colMaxDist[x] >= 36) {
+                    if (curS < 0) curS = x;
+                } else if (curS >= 0) {
+                    islands.add(new int[]{curS, x - 1});
+                    curS = -1;
+                }
+            }
+            if (curS >= 0) islands.add(new int[]{curS, rw - 1});
+            if (islands.size() < 2) return null;
+
+            int[] chev = islands.get(islands.size() - 1);
+            int[] prev = islands.get(islands.size() - 2);
+            int chevW = chev[1] - chev[0] + 1;
+            int gap = chev[0] - prev[1] - 1;
+
+            int mainMaxDist = 0;
+            for (int x = islands.get(0)[0]; x <= prev[1]; x++) {
+                if (colMaxDist[x] > mainMaxDist) mainMaxDist = colMaxDist[x];
+            }
+            int chevMaxDist = 0;
+            for (int x = chev[0]; x <= chev[1]; x++) {
+                if (colMaxDist[x] > chevMaxDist) chevMaxDist = colMaxDist[x];
+            }
+
+            boolean shouldTrim;
+            if (explicitChevron) {
+                boolean hasClearGap = gap >= Math.max(4, Math.round(rh * 0.25f));
+                boolean isNarrowChevron = chevW <= Math.round(rh * 0.68f);
+                boolean isFainter = mainMaxDist >= 70 && chevMaxDist <= mainMaxDist * 0.78f;
+                boolean isWideGapChevron = gap >= Math.round(rh * 0.38f) && chevW <= Math.round(rh * 0.56f);
+                shouldTrim = hasClearGap && isNarrowChevron && (isFainter || isWideGapChevron);
+            } else {
+                // Strict guard for misread chevrons: MUST have wide gap AND be noticeably fainter grey!
+                shouldTrim = gap >= Math.max(8, Math.round(rh * 0.45f))
+                        && chevW <= Math.round(rh * 0.55f)
+                        && mainMaxDist >= 100
+                        && chevMaxDist <= mainMaxDist * 0.68f;
+            }
+            if (!shouldTrim) return null;
+
+            int safeMaxRight = x0 + chev[0] - 2;
+            int newRight = Math.min(safeMaxRight, x0 + prev[1] + Math.max(3, Math.round(rh * 0.10f)));
+            if (newRight <= x0 + 8 || newRight >= x1) return null;
+
+            // Re-OCR ONLY the trimmed left box with matching bgColor padding (~12ms) to strip any CTC gap hallucinations!
+            int cropW = newRight - x0;
+            int padX = Math.max(8, Math.min(20, rh / 3));
+            int padY = Math.max(6, Math.min(16, rh / 4));
+            String cleanTxt = "";
+            Bitmap paddedCrop = null;
+            try {
+                paddedCrop = Bitmap.createBitmap(cropW + padX * 2, rh + padY * 2, Bitmap.Config.ARGB_8888);
+                Canvas cc = new Canvas(paddedCrop);
+                cc.drawColor(bgColor);
+                cc.drawBitmap(prepared, new Rect(x0, y0, newRight, y1),
+                        new Rect(padX, padY, padX + cropW, padY + rh), null);
+                OcrResult recRes = paddle.run(paddedCrop, REC_ONLY_CROP_PARAM);
+                if (recRes != null && recRes.getRecRes() != null && !recRes.getRecRes().isEmpty()) {
+                    StringBuilder sb = new StringBuilder();
+                    for (RecResult r : recRes.getRecRes()) {
+                        if (r != null && !TextUtils.isEmpty(r.getText()) && r.getConfidence() >= 0.30f) {
+                            sb.append(r.getText().trim());
+                        }
+                    }
+                    cleanTxt = sb.toString().trim();
+                } else if (recRes != null && !TextUtils.isEmpty(recRes.getStrRes())) {
+                    cleanTxt = recRes.getStrRes().trim();
+                }
+            } finally {
+                if (paddedCrop != null && !paddedCrop.isRecycled()) paddedCrop.recycle();
+            }
+
+            if (TextUtils.isEmpty(cleanTxt)) {
+                cleanTxt = txt.substring(0, txt.length() - 1).trim();
+            }
+            if (TextUtils.isEmpty(cleanTxt)) return null;
+            return new CopyNode(new Rect(x0, y0, newRight, y1), cleanTxt,
+                    node.getFlags(), node.getTreeOrder(), node.getInkFillPermille());
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static String buildFullTextFromNodes(ArrayList<CopyNode> nodes, OcrResult result,

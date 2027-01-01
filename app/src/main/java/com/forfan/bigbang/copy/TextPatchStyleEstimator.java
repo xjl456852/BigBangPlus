@@ -1996,7 +1996,7 @@ public final class TextPatchStyleEstimator {
         if (dotIdx >= 0) {
             ss.setSpan(new RelativeSizeSpan(decimalScale), dotIdx, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
-        if (prefixIdx >= 0) {
+        if (prefixIdx >= 0 && !(hasNativeMatch && nativeBank.hasGlyph(text.charAt(0)))) {
             ss.setSpan(new RelativeSizeSpan(currencyPrefixScale), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         if (hasNativeMatch) {
@@ -2007,8 +2007,9 @@ public final class TextPatchStyleEstimator {
                 if (!nativeBank.hasGlyph(c)) continue;
                 NativeGlyphBank.GlyphSprite sp = nativeBank.glyphs.get(c);
                 boolean isDecDigit = (dotIdx >= 0 && i > dotIdx && c >= '0' && c <= '9');
-                boolean isPrefixSym = (prefixIdx == 0 && i == 0);
-                float posScale = isDecDigit ? decimalScale : (isPrefixSym ? currencyPrefixScale : 1.0f);
+                // CRITICAL: non-digit native glyphs ('¥', '.', ',', etc.) ALREADY store exact relHeight = sh / mainH!
+                // Never double-multiply '¥' by currencyPrefixScale (which previously shrank it 0.65 * 0.65 = 0.42x!).
+                float posScale = isDecDigit ? decimalScale : 1.0f;
                 float dstH = Math.max(4f, refDigitHPx * sp.relHeight * posScale);
                 float dstW = Math.max(2f, dstH * sp.aspect);
                 float bottomOffPx = sp.bottomOffFrac * refDigitHPx * (isDecDigit ? decimalScale : 1.0f);
@@ -2016,10 +2017,35 @@ public final class TextPatchStyleEstimator {
                 if (i + 1 < len) {
                     char nextC = text.charAt(i + 1);
                     if (!Character.isWhitespace(nextC)) {
-                        float punctFactor = (c == ',' || c == '.' || nextC == ',' || nextC == '.') ? 0.65f : 1.0f;
-                        // Subtract ~1.5px to compensate for the 1px AA pad on both sides of the extracted mask
-                        float rawGap = refDigitHPx * nativeBank.gapRatio * posScale * punctFactor - 1.5f;
-                        gapAfter = Math.max(-0.5f, rawGap + extraLetterPx);
+                        float exactRatio = NativeGlyphBank.UNSET_GAP;
+                        if (i == 0 && (c == '¥' || c == '￥' || c == '$' || c == '€' || c == '£')
+                                && nativeBank.prefixGapRatio > -10f) {
+                            exactRatio = nativeBank.prefixGapRatio;
+                        } else if (i == 0 && (c == '-' || c == '+') && nativeBank.signGapRatio > -10f) {
+                            exactRatio = nativeBank.signGapRatio;
+                        } else if (nextC == '.' && nativeBank.dotLeftGapRatio > -10f) {
+                            exactRatio = nativeBank.dotLeftGapRatio;
+                        } else if (c == '.' && nativeBank.dotRightGapRatio > -10f) {
+                            exactRatio = nativeBank.dotRightGapRatio;
+                        } else if (nextC == ',' && nativeBank.commaLeftGapRatio > -10f) {
+                            exactRatio = nativeBank.commaLeftGapRatio;
+                        } else if (c == ',' && nativeBank.commaRightGapRatio > -10f) {
+                            exactRatio = nativeBank.commaRightGapRatio;
+                        } else if (nextC == '%' && nativeBank.suffixGapRatio > -10f) {
+                            exactRatio = nativeBank.suffixGapRatio;
+                        } else if (isDecDigit && nextC >= '0' && nextC <= '9' && nativeBank.decGapRatio > -10f) {
+                            exactRatio = nativeBank.decGapRatio;
+                        }
+
+                        if (exactRatio > -10f) {
+                            // Exact measured sprite-to-sprite gap already includes the 1px AA pads on both sprites!
+                            gapAfter = Math.max(-2.5f, refDigitHPx * exactRatio + extraLetterPx);
+                        } else {
+                            float punctFactor = (c == ',' || c == '.' || nextC == ',' || nextC == '.') ? 0.65f : 1.0f;
+                            // Subtract ~1.5px to compensate for the 1px AA pad on both sides of the extracted mask
+                            float rawGap = refDigitHPx * nativeBank.gapRatio * posScale * punctFactor - 1.5f;
+                            gapAfter = Math.max(-0.5f, rawGap + extraLetterPx);
+                        }
                     }
                 }
                 ss.setSpan(new NativeGlyphSpan(sp.alphaMask, dstW, dstH, bottomOffPx, gapAfter),

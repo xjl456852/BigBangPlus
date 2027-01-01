@@ -48,10 +48,21 @@ public final class NativeGlyphBank {
         }
     }
 
+    public static final float UNSET_GAP = -999f;
+
     public final Map<Character, GlyphSprite> glyphs = new HashMap<>();
     public float refDigitHeightViewPx = 0f;
     public float refDigitHeightBmpPx = 0f;
-    public float gapRatio = 0.08f; // median inter-digit horizontal gap / refDigitHeight
+    public float gapRatio = 0.08f;            // median inter-digit horizontal gap / refDigitHeight
+    // Exact sprite-to-sprite gap ratios measured directly from the original box (preserves wide "¥   3174 . 01" spacing!)
+    public float prefixGapRatio = UNSET_GAP;     // after leading ¥/￥/$/€/£
+    public float signGapRatio = UNSET_GAP;       // after leading -/+
+    public float dotLeftGapRatio = UNSET_GAP;    // before '.'
+    public float dotRightGapRatio = UNSET_GAP;   // after '.'
+    public float commaLeftGapRatio = UNSET_GAP;  // before ','
+    public float commaRightGapRatio = UNSET_GAP; // after ','
+    public float decGapRatio = UNSET_GAP;        // between decimal digits
+    public float suffixGapRatio = UNSET_GAP;     // before trailing '%'
 
     private NativeGlyphBank() {
     }
@@ -210,6 +221,32 @@ public final class NativeGlyphBank {
                 char c = text.charAt(i);
                 if (!Character.isWhitespace(c)) chars.add(c);
             }
+            // If 25% threshold weakly bridged two adjacent glyphs via faint subpixel AA, retry once at 38%
+            if (!chars.isEmpty() && islands.size() < chars.size()) {
+                int strictThresh = clamp(Math.round(lineDist * 0.38f), fgThresh + 6, 130);
+                List<int[]> strictIslands = new ArrayList<>();
+                int sStart = -1;
+                for (int x = 0; x < rw; x++) {
+                    boolean hasStrong = false;
+                    for (int y = 0; y < rh; y++) {
+                        if (dist[y * rw + x] >= strictThresh) {
+                            hasStrong = true;
+                            break;
+                        }
+                    }
+                    if (hasStrong) {
+                        if (sStart < 0) sStart = x;
+                    } else if (sStart >= 0) {
+                        strictIslands.add(new int[]{sStart, x - 1});
+                        sStart = -1;
+                    }
+                }
+                if (sStart >= 0) strictIslands.add(new int[]{sStart, rw - 1});
+                if (strictIslands.size() == chars.size()) {
+                    islands = strictIslands;
+                    fgThresh = strictThresh;
+                }
+            }
             if (chars.isEmpty() || islands.size() != chars.size()) {
                 return false;
             }
@@ -279,19 +316,57 @@ public final class NativeGlyphBank {
                 bank.refDigitHeightViewPx = mainH / sy;
                 int[] gaps = new int[n];
                 int gapN = 0;
+                float[] decGaps = new float[n];
+                int decGapN = 0;
                 for (int i = 0; i < n - 1; i++) {
                     char cA = chars.get(i);
                     char cB = chars.get(i + 1);
+                    int g = islands.get(i + 1)[0] - islands.get(i)[1] - 1;
                     if (cA >= '0' && cA <= '9' && cB >= '0' && cB <= '9' && i + 1 < dotIdx) {
-                        int g = islands.get(i + 1)[0] - islands.get(i)[1] - 1;
                         if (g >= 0 && g < mainH * 0.6f) {
                             gaps[gapN++] = g;
                         }
+                    }
+                    // Exact sprite-to-sprite gap (accounting for the 1px AA pad on both sides of each sprite!)
+                    int px1A = Math.min(rw - 1, islands.get(i)[1] + 1);
+                    int px0B = Math.max(0, islands.get(i + 1)[0] - 1);
+                    float sgRatio = (px0B - px1A - 1) / mainH;
+                    if (i == 0 && (cA == '¥' || cA == '￥' || cA == '$' || cA == '€' || cA == '£')) {
+                        if (sgRatio >= -0.12f && sgRatio <= 1.50f) {
+                            bank.prefixGapRatio = sgRatio;
+                        }
+                    } else if (i == 0 && (cA == '-' || cA == '+')) {
+                        if (sgRatio >= -0.12f && sgRatio <= 1.20f) {
+                            bank.signGapRatio = sgRatio;
+                        }
+                    }
+                    if (cB == '.' && sgRatio >= -0.12f && sgRatio <= 0.70f) {
+                        bank.dotLeftGapRatio = sgRatio;
+                    }
+                    if (cA == '.' && sgRatio >= -0.12f && sgRatio <= 0.70f) {
+                        bank.dotRightGapRatio = sgRatio;
+                    }
+                    if (cB == ',' && bank.commaLeftGapRatio <= -10f && sgRatio >= -0.12f && sgRatio <= 0.70f) {
+                        bank.commaLeftGapRatio = sgRatio;
+                    }
+                    if (cA == ',' && bank.commaRightGapRatio <= -10f && sgRatio >= -0.12f && sgRatio <= 0.70f) {
+                        bank.commaRightGapRatio = sgRatio;
+                    }
+                    if (cB == '%' && sgRatio >= -0.12f && sgRatio <= 0.70f) {
+                        bank.suffixGapRatio = sgRatio;
+                    }
+                    if (i > dotIdx && cA >= '0' && cA <= '9' && cB >= '0' && cB <= '9'
+                            && sgRatio >= -0.12f && sgRatio <= 0.60f) {
+                        decGaps[decGapN++] = sgRatio;
                     }
                 }
                 if (gapN > 0) {
                     Arrays.sort(gaps, 0, gapN);
                     bank.gapRatio = Math.max(0.03f, Math.min(0.28f, gaps[gapN / 2] / mainH));
+                }
+                if (decGapN > 0) {
+                    Arrays.sort(decGaps, 0, decGapN);
+                    bank.decGapRatio = decGaps[decGapN / 2];
                 }
             }
 
