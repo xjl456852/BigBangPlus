@@ -3114,6 +3114,38 @@ public class BigBangMonitorService extends AccessibilityService {
     }
 
     /**
+     * Public helper for CopyActivity F12/Visual Edit seamless screenshot save & on-demand bg sampling:
+     * temporarily hides the floating edge sidebar and escalates cleanly across Accessibility -> Shizuku/Root -> Vector!
+     */
+    public static void captureCleanScreenAsync(final BitmapCaptureCallback cb) {
+        if (cb == null) return;
+        final BigBangMonitorService svc = sInstance;
+        if (svc == null) {
+            cb.onFailed("无障碍服务未运行");
+            return;
+        }
+        svc.handler.post(() -> {
+            ToastUtil.enterCaptureQuietWindow();
+            ArcTipViewController.getInstance().setTemporarilyHidden(true);
+            svc.handler.postDelayed(() -> svc.captureScreenBitmapSafe(new BitmapCaptureCallback() {
+                @Override
+                public void onCaptured(Bitmap bitmap) {
+                    ArcTipViewController.getInstance().setTemporarilyHidden(false);
+                    ToastUtil.exitCaptureQuietWindow();
+                    cb.onCaptured(bitmap);
+                }
+
+                @Override
+                public void onFailed(String reason) {
+                    ArcTipViewController.getInstance().setTemporarilyHidden(false);
+                    ToastUtil.exitCaptureQuietWindow();
+                    cb.onFailed(reason);
+                }
+            }), 120);
+        });
+    }
+
+    /**
      * Captures the current screen cleanly via AccessibilityService.takeScreenshot() (Android 11+),
      * automatically detecting FLAG_SECURE pure-black frames and escalating cleanly to
      * Root/Shizuku `screencap -p` -> Vector/Xposed In-Process Direct View Render!
@@ -4025,15 +4057,17 @@ public class BigBangMonitorService extends AccessibilityService {
                         }
                     } catch (Throwable ignored) {
                     } finally {
-                        if (softBitmap != null && !softBitmap.isRecycled()) {
-                            softBitmap.recycle();
-                        }
                         handler.removeCallbacks(timeoutLaunch);
                         final ScreenInkMap finalInkMap = inkMap;
+                        final Bitmap finalBgBitmap = softBitmap;
                         if (launched.compareAndSet(false, true)) {
                             if (!isCopyActivityActive() && sLastCopyActivityOpenedMs < sessionStartMs) {
-                                launchCopyActivity(nodes, sourcePackage, false, null, 0, 0, finalInkMap);
+                                launchCopyActivity(nodes, sourcePackage, false, null, 0, 0, finalInkMap, finalBgBitmap);
+                            } else if (finalBgBitmap != null && !finalBgBitmap.isRecycled()) {
+                                finalBgBitmap.recycle();
                             }
+                        } else if (finalBgBitmap != null && !finalBgBitmap.isRecycled()) {
+                            finalBgBitmap.recycle();
                         }
                     }
                 }
@@ -4090,7 +4124,16 @@ public class BigBangMonitorService extends AccessibilityService {
 
     private void launchCopyActivity(ArrayList<CopyNode> nodes, String sourcePackage, boolean isOcrMode,
                                     String bgImagePath, int bgWidth, int bgHeight, ScreenInkMap inkMap) {
+        launchCopyActivity(nodes, sourcePackage, isOcrMode, bgImagePath, bgWidth, bgHeight, inkMap, null);
+    }
+
+    private void launchCopyActivity(ArrayList<CopyNode> nodes, String sourcePackage, boolean isOcrMode,
+                                    String bgImagePath, int bgWidth, int bgHeight,
+                                    ScreenInkMap inkMap, Bitmap liveBgBitmap) {
         if (nodes == null || nodes.isEmpty()) {
+            if (liveBgBitmap != null && !liveBgBitmap.isRecycled()) {
+                liveBgBitmap.recycle();
+            }
             ToastUtil.show("当前屏幕未识别到可选文字");
             return;
         }
@@ -4098,8 +4141,8 @@ public class BigBangMonitorService extends AccessibilityService {
             try {
                 Intent intent = new Intent(BigBangMonitorService.this, CopyActivity.class);
                 intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                // In-process node + inkMap bridge prevents Android 1MB Binder TransactionTooLargeException!
-                int token = CopyActivity.stashNodesForIntent(nodes, inkMap);
+                // In-process node + inkMap + liveBgBitmap bridge prevents Android 1MB Binder limit & gives 0ms sampling!
+                int token = CopyActivity.stashNodesForIntent(nodes, inkMap, liveBgBitmap);
                 intent.putExtra(CopyActivity.EXTRA_NODE_BRIDGE_TOKEN, token);
                 intent.putExtra("source_package", sourcePackage == null ? "" : sourcePackage);
                 intent.putExtra(CopyActivity.EXTRA_IS_OCR_MODE, isOcrMode);

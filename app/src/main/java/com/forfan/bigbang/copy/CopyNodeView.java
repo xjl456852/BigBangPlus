@@ -12,16 +12,25 @@ import android.widget.FrameLayout;
 import android.widget.FrameLayout.LayoutParams;
 
 public class CopyNodeView extends View {
+
+    public static final int EDIT_STATE_NONE = 0;
+    public static final int EDIT_STATE_F12 = 1;
+    public static final int EDIT_STATE_VISUAL = 2;
+
     private final Rect bound;
-    private final String content;
+    private final String originalContent;
+    private String content;
     private boolean selected = false;
+    private int editState = EDIT_STATE_NONE;
     private final GradientDrawable mNormalBg;
     private final GradientDrawable mSelectedBg;
+    private final GradientDrawable mF12EditedBg;
 
     public CopyNodeView(Context context, CopyNode copyNode, CopyActivity.OnCopyNodeViewClickCallback clickCallback) {
         super(context);
         bound = new Rect(copyNode.getBound());
-        content = copyNode.getContent();
+        originalContent = copyNode.getContent();
+        content = originalContent;
         setContentDescription(content);
 
         float radius = TypedValue.applyDimension(
@@ -44,6 +53,11 @@ public class CopyNodeView extends View {
         mSelectedBg.setColor(Color.parseColor("#551E88E5"));
         mSelectedBg.setCornerRadius(radius);
         mSelectedBg.setStroke(strokeSelected, Color.parseColor("#FF1565C0"));
+
+        mF12EditedBg = new GradientDrawable();
+        mF12EditedBg.setColor(Color.parseColor("#1A00E676"));
+        mF12EditedBg.setCornerRadius(radius);
+        mF12EditedBg.setStroke(strokeSelected, Color.parseColor("#DD00E676"), dashW, dashGap);
 
         setOnClickListener(v -> {
             boolean state = !selected;
@@ -69,8 +83,30 @@ public class CopyNodeView extends View {
         return bound;
     }
 
+    public String getOriginalText() {
+        return originalContent;
+    }
+
     public String getText() {
         return content;
+    }
+
+    public void setEditedText(String newText) {
+        this.content = newText == null ? "" : newText;
+        setContentDescription(this.content);
+    }
+
+    public String getNodeKey() {
+        return bound.left + "," + bound.top + "," + bound.right + "," + bound.bottom + "|" + originalContent;
+    }
+
+    public void setEditState(int state) {
+        this.editState = state;
+        applyBackgroundForState();
+    }
+
+    public int getEditState() {
+        return editState;
     }
 
     @Override
@@ -92,7 +128,20 @@ public class CopyNodeView extends View {
 
     public void setActiveState(boolean state) {
         selected = state;
-        setBackground(selected ? mSelectedBg : mNormalBg);
+        applyBackgroundForState();
+    }
+
+    private void applyBackgroundForState() {
+        if (selected) {
+            setBackground(mSelectedBg);
+        } else if (editState == EDIT_STATE_F12) {
+            setBackground(mF12EditedBg);
+        } else if (editState == EDIT_STATE_VISUAL) {
+            // VisualPatchLayerView already draws the crisp amber dashed outline on top; keep CopyNodeView transparent!
+            setBackground(null);
+        } else {
+            setBackground(mNormalBg);
+        }
         invalidate();
     }
 }

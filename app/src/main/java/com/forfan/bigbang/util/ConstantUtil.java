@@ -227,4 +227,20 @@ public class ConstantUtil {
     public static final String EXTRA_CAPTURE_SUCCESS = "capture_success";
     public static final String EXTRA_CAPTURE_JPEG_BYTES = "capture_jpeg_bytes";
     public static final String EXTRA_CAPTURE_METHOD = "capture_method";
+
+    // Vector / Xposed 手机版 F12 实时改字广播常量
+    public static final String XPOSED_EDIT_TEXT_BROADCAST = "com.xjl.bigbangplus.XPOSED_EDIT_TEXT";
+    public static final String XPOSED_EDIT_TEXT_ACK_BROADCAST = "com.xjl.bigbangplus.XPOSED_EDIT_TEXT_ACK";
+    public static final String EXTRA_EDIT_REQ_ID = "edit_req_id";
+    public static final String EXTRA_EDIT_TARGET_PKG = "edit_target_pkg";
+    public static final String EXTRA_EDIT_ACTION = "edit_action";
+    public static final String EXTRA_EDIT_ORIG_TEXT = "edit_orig_text";
+    public static final String EXTRA_EDIT_NEW_TEXT = "edit_new_text";
+    public static final String EXTRA_EDIT_HIDE_VIEW = "edit_hide_view";
+    public static final String EXTRA_EDIT_LEFT = "edit_left";
+    public static final String EXTRA_EDIT_TOP = "edit_top";
+    public static final String EXTRA_EDIT_RIGHT = "edit_right";
+    public static final String EXTRA_EDIT_BOTTOM = "edit_bottom";
+    public static final String EXTRA_EDIT_SUCCESS = "edit_success";
+    public static final String EXTRA_EDIT_METHOD = "edit_method";
 }

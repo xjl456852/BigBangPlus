@@ -18,7 +18,10 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.text.Editable;
 import android.text.Selection;
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.CharacterStyle;
 import android.util.Base64;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -30,7 +33,10 @@ import android.view.accessibility.AccessibilityManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
+import android.webkit.ValueCallback;
+import android.webkit.WebView;
 import android.widget.EditText;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import com.forfan.bigbang.copy.CopyNode;
@@ -44,6 +50,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 import static com.shang.xposed.XposedConstant.EXTRA_CAPTURE_JPEG_BYTES;
 import static com.shang.xposed.XposedConstant.EXTRA_CAPTURE_METHOD;
@@ -51,6 +59,18 @@ import static com.shang.xposed.XposedConstant.EXTRA_CAPTURE_OUTPUT_URI;
 import static com.shang.xposed.XposedConstant.EXTRA_CAPTURE_REQ_ID;
 import static com.shang.xposed.XposedConstant.EXTRA_CAPTURE_SUCCESS;
 import static com.shang.xposed.XposedConstant.EXTRA_CAPTURE_TARGET_PKG;
+import static com.shang.xposed.XposedConstant.EXTRA_EDIT_ACTION;
+import static com.shang.xposed.XposedConstant.EXTRA_EDIT_BOTTOM;
+import static com.shang.xposed.XposedConstant.EXTRA_EDIT_HIDE_VIEW;
+import static com.shang.xposed.XposedConstant.EXTRA_EDIT_LEFT;
+import static com.shang.xposed.XposedConstant.EXTRA_EDIT_METHOD;
+import static com.shang.xposed.XposedConstant.EXTRA_EDIT_NEW_TEXT;
+import static com.shang.xposed.XposedConstant.EXTRA_EDIT_ORIG_TEXT;
+import static com.shang.xposed.XposedConstant.EXTRA_EDIT_REQ_ID;
+import static com.shang.xposed.XposedConstant.EXTRA_EDIT_RIGHT;
+import static com.shang.xposed.XposedConstant.EXTRA_EDIT_SUCCESS;
+import static com.shang.xposed.XposedConstant.EXTRA_EDIT_TARGET_PKG;
+import static com.shang.xposed.XposedConstant.EXTRA_EDIT_TOP;
 import static com.shang.xposed.XposedConstant.EXTRA_PASTE_EXPIRE_AT;
 import static com.shang.xposed.XposedConstant.EXTRA_PASTE_METHOD;
 import static com.shang.xposed.XposedConstant.EXTRA_PASTE_REQ_ID;
@@ -70,6 +90,8 @@ import static com.shang.xposed.XposedConstant.VAULT_DIRECT_PASTE_ACK_BROADCAST;
 import static com.shang.xposed.XposedConstant.VAULT_DIRECT_PASTE_BROADCAST;
 import static com.shang.xposed.XposedConstant.XPOSED_CAPTURE_RESULT_BROADCAST;
 import static com.shang.xposed.XposedConstant.XPOSED_CAPTURE_SCREEN_BROADCAST;
+import static com.shang.xposed.XposedConstant.XPOSED_EDIT_TEXT_ACK_BROADCAST;
+import static com.shang.xposed.XposedConstant.XPOSED_EDIT_TEXT_BROADCAST;
 
 /**
  * Modernized In-Process View Tree Universal Copy Handler for LSPosed on Android 14-17.
@@ -85,16 +107,29 @@ public class XposedUniversalCopyHandler {
     private WeakReference<View> mLastInputViewRef = new WeakReference<>(null);
     private WeakReference<Activity> mLastInputActivityRef = new WeakReference<>(null);
     private WeakReference<Context> mRegisteredReceiverCtxRef = new WeakReference<>(null);
+    private final Map<View, OriginalViewState> mMutatedViews = new WeakHashMap<>();
+    private final Map<View, Boolean> mMutatedWebViews = new WeakHashMap<>();
     private String mHostPackageName = "";
     private final IntentFilter intentFilter = new IntentFilter();
     private Handler handler;
     private List<Filter> mFilters;
     private boolean mReceiverRegistered = false;
 
+    private static final class OriginalViewState {
+        final CharSequence originalText;
+        final int originalVisibility;
+
+        OriginalViewState(CharSequence originalText, int originalVisibility) {
+            this.originalText = originalText;
+            this.originalVisibility = originalVisibility;
+        }
+    }
+
     public XposedUniversalCopyHandler() {
         intentFilter.addAction(UNIVERSAL_COPY_BROADCAST_XP);
         intentFilter.addAction(VAULT_DIRECT_PASTE_BROADCAST);
         intentFilter.addAction(XPOSED_CAPTURE_SCREEN_BROADCAST);
+        intentFilter.addAction(XPOSED_EDIT_TEXT_BROADCAST);
     }
 
     public void setHostPackageName(String hostPkg) {
@@ -182,19 +217,8 @@ public class XposedUniversalCopyHandler {
 
     public void onStop(Activity activity) {
         mActivities.remove(activity);
-        if (mActivities.isEmpty() && mReceiverRegistered) {
-            try {
-                Context regCtx = mRegisteredReceiverCtxRef.get();
-                if (regCtx != null) {
-                    regCtx.unregisterReceiver(mUniversalCopyBR);
-                } else {
-                    activity.getApplication().unregisterReceiver(mUniversalCopyBR);
-                }
-            } catch (Throwable ignored) {
-            }
-            mRegisteredReceiverCtxRef = new WeakReference<>(null);
-            mReceiverRegistered = false;
-        }
+        // Keep mUniversalCopyBR registered at Application scope so translucent CopyActivity / F12
+        // live-edit broadcasts never miss on strict ROM lifecycle transitions.
     }
 
     private void startUniversalCopy() {
@@ -368,6 +392,20 @@ public class XposedUniversalCopyHandler {
                 final String targetPkg = intent.getStringExtra(EXTRA_CAPTURE_TARGET_PKG);
                 final String outputUriStr = intent.getStringExtra(EXTRA_CAPTURE_OUTPUT_URI);
                 handler.post(() -> handleDirectScreenCapture(reqId, targetPkg, outputUriStr));
+            } else if (XPOSED_EDIT_TEXT_BROADCAST.equals(action)) {
+                final long reqId = intent.getLongExtra(EXTRA_EDIT_REQ_ID, 0L);
+                final String targetPkg = intent.getStringExtra(EXTRA_EDIT_TARGET_PKG);
+                final String editAction = intent.getStringExtra(EXTRA_EDIT_ACTION);
+                final String origText = intent.getStringExtra(EXTRA_EDIT_ORIG_TEXT);
+                final String newText = intent.getStringExtra(EXTRA_EDIT_NEW_TEXT);
+                final boolean hideView = intent.getBooleanExtra(EXTRA_EDIT_HIDE_VIEW, false);
+                final Rect targetRect = new Rect(
+                        intent.getIntExtra(EXTRA_EDIT_LEFT, 0),
+                        intent.getIntExtra(EXTRA_EDIT_TOP, 0),
+                        intent.getIntExtra(EXTRA_EDIT_RIGHT, 0),
+                        intent.getIntExtra(EXTRA_EDIT_BOTTOM, 0));
+                handler.post(() -> handleLiveTextEdit(
+                        reqId, targetPkg, editAction, origText, newText, hideView, targetRect));
             }
         }
     };
@@ -1120,5 +1158,416 @@ public class XposedUniversalCopyHandler {
             cur = cur.getSuperclass();
         }
         return null;
+    }
+
+    // ==================== Mobile F12: Live In-Process Native View & WebView DOM Text Mutation ====================
+
+    private static volatile long sLastHandledEditReqId = -1L;
+
+    private void handleLiveTextEdit(final long reqId, final String targetPkg, final String editAction,
+                                    final String origText, final String newText, final boolean hideView,
+                                    final Rect targetRect) {
+        if (reqId > 0L && reqId == sLastHandledEditReqId) {
+            return;
+        }
+        Activity top = getCurrentActivity();
+        if (top == null || top.isFinishing() || top.isDestroyed()) {
+            return;
+        }
+        String activityPkg = top.getPackageName();
+        String effectiveHostPkg = !TextUtils.isEmpty(mHostPackageName) ? mHostPackageName : activityPkg;
+        if (!TextUtils.isEmpty(targetPkg)
+                && !targetPkg.equals(effectiveHostPkg)
+                && !targetPkg.equals(activityPkg)) {
+            return;
+        }
+        View decor = top.getWindow() != null ? top.getWindow().getDecorView() : null;
+        if (decor == null || !decor.isAttachedToWindow()) {
+            return;
+        }
+        if (TextUtils.isEmpty(targetPkg) && mResumedActivityRef.get() != top) {
+            return;
+        }
+        if (reqId > 0L) {
+            sLastHandledEditReqId = reqId;
+        }
+        final Context realCtx = getRealHostContext(top);
+
+        // 1. Restore ALL F12 mutations in this process
+        if ("restore_all".equals(editAction)) {
+            int restored = 0;
+            for (Map.Entry<View, OriginalViewState> entry : new ArrayList<>(mMutatedViews.entrySet())) {
+                View v = entry.getKey();
+                OriginalViewState st = entry.getValue();
+                if (v != null && st != null) {
+                    try {
+                        v.setVisibility(st.originalVisibility);
+                        if (st.originalText != null) {
+                            writeEditableOrStaticText(v, st.originalText, false);
+                        }
+                        v.requestLayout();
+                        v.invalidate();
+                        restored++;
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            mMutatedViews.clear();
+            for (View wv : new ArrayList<>(mMutatedWebViews.keySet())) {
+                if (wv != null) {
+                    evaluateJsSafe(wv, buildWebViewRestoreAllJs(), null);
+                    restored++;
+                }
+            }
+            mMutatedWebViews.clear();
+            sendEditAck(realCtx, reqId, restored > 0, "F12已全部还原(" + restored + ")");
+            return;
+        }
+
+        // 2. Match best live native Android View / TextView / WeChat StaticTextView across all process roots
+        List<View> roots = collectVisibleProcessRoots(decor);
+        View bestView = findBestEditableTextView(roots, origText, targetRect);
+        if (bestView != null) {
+            try {
+                OriginalViewState saved = mMutatedViews.get(bestView);
+                if (saved == null) {
+                    CharSequence curRaw = readRawCharSequenceFromView(bestView);
+                    saved = new OriginalViewState(curRaw, bestView.getVisibility());
+                    mMutatedViews.put(bestView, saved);
+                }
+
+                boolean ok;
+                if ("restore".equals(editAction)) {
+                    bestView.setVisibility(saved.originalVisibility);
+                    ok = saved.originalText == null || writeEditableOrStaticText(bestView, saved.originalText, false);
+                    mMutatedViews.remove(bestView);
+                } else if ("delete".equals(editAction) || TextUtils.isEmpty(newText)) {
+                    if (hideView) {
+                        bestView.setVisibility(View.INVISIBLE);
+                        ok = true;
+                    } else {
+                        ok = writeEditableOrStaticText(bestView, "", false);
+                    }
+                } else {
+                    if (bestView.getVisibility() != View.VISIBLE) {
+                        bestView.setVisibility(View.VISIBLE);
+                    }
+                    ok = writeEditableOrStaticText(bestView, newText, true);
+                }
+                if (ok) {
+                    bestView.requestLayout();
+                    bestView.invalidate();
+                    if (bestView.getParent() instanceof View) {
+                        ((View) bestView.getParent()).invalidate();
+                    }
+                    sendEditAck(realCtx, reqId, true, "原生View真实改字(F12)");
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        // 3. No native TextView matched -> Try Real WebView DOM F12 mutation (Android WebView / X5 / UC)!
+        View targetWebView = findIntersectingWebView(roots, targetRect);
+        if (targetWebView != null) {
+            int[] loc = new int[2];
+            targetWebView.getLocationOnScreen(loc);
+            float dpr = Math.max(1f, top.getResources().getDisplayMetrics().density);
+            float relX = (targetRect.centerX() - loc[0]) / dpr;
+            float relY = (targetRect.centerY() - loc[1]) / dpr;
+            String js = buildWebViewMutateJs(editAction, origText, newText, hideView, relX, relY);
+            mMutatedWebViews.put(targetWebView, Boolean.TRUE);
+            boolean dispatched = evaluateJsSafe(targetWebView, js, result -> {
+                boolean ok = result != null && result.contains("OK");
+                sendEditAck(realCtx, reqId, ok, ok ? "WebView-DOM真实改字(F12)" : "WebView未命中文本节点");
+            });
+            if (dispatched) {
+                return;
+            }
+        }
+
+        sendEditAck(realCtx, reqId, false, "未匹配可写原生View");
+    }
+
+    private View findBestEditableTextView(List<View> roots, String origText, Rect targetRect) {
+        if (roots == null || roots.isEmpty() || targetRect == null || targetRect.isEmpty()) return null;
+        String origTrim = origText == null ? "" : origText.trim();
+        String origNorm = origTrim.replaceAll("\\s+", "");
+        View[] bestHolder = new View[1];
+        double[] bestScore = new double[]{-1.0};
+        Rect tmpRect = new Rect();
+        for (View root : roots) {
+            scanEditableViewTree(root, origTrim, origNorm, targetRect, tmpRect, bestHolder, bestScore);
+        }
+        return bestHolder[0];
+    }
+
+    private void scanEditableViewTree(View v, String origTrim, String origNorm, Rect targetRect,
+                                      Rect tmpRect, View[] bestHolder, double[] bestScore) {
+        if (v == null) return;
+        boolean alreadyMutated = mMutatedViews.containsKey(v);
+        if (!alreadyMutated && (!v.isShown() || v.getAlpha() < 0.05f)) {
+            return;
+        }
+        boolean isCandidate = (v instanceof TextView)
+                || isCustomFilterView(v)
+                || (findMethod(v.getClass(), "setText", CharSequence.class) != null
+                        && findMethod(v.getClass(), "getText") != null);
+        if (isCandidate && v.getGlobalVisibleRect(tmpRect) && !tmpRect.isEmpty()) {
+            double iou = computeRectIoU(tmpRect, targetRect);
+            boolean centerHit = tmpRect.contains(targetRect.centerX(), targetRect.centerY())
+                    || targetRect.contains(tmpRect.centerX(), tmpRect.centerY());
+            if (iou >= 0.12 || centerHit) {
+                String curStr = readTextSafeForF12(v);
+                String curTrim = curStr == null ? "" : curStr.trim();
+                String curNorm = curTrim.replaceAll("\\s+", "");
+                OriginalViewState saved = mMutatedViews.get(v);
+                String savedTrim = (saved != null && saved.originalText != null)
+                        ? saved.originalText.toString().trim() : "";
+                String savedNorm = savedTrim.replaceAll("\\s+", "");
+
+                double score = -1.0;
+                if (!origTrim.isEmpty() && (origTrim.equals(curTrim) || origTrim.equals(savedTrim))) {
+                    score = 1000.0 + iou * 200.0 + (centerHit ? 60.0 : 0.0);
+                } else if (!origNorm.isEmpty()
+                        && (origNorm.equals(curNorm) || origNorm.equals(savedNorm))) {
+                    score = 900.0 + iou * 200.0 + (centerHit ? 50.0 : 0.0);
+                } else if (!origNorm.isEmpty() && !curNorm.isEmpty()
+                        && (curNorm.contains(origNorm) || origNorm.contains(curNorm))
+                        && (iou >= 0.30 || centerHit)) {
+                    score = 600.0 + iou * 180.0;
+                } else if (alreadyMutated && iou >= 0.55) {
+                    score = 500.0 + iou * 180.0;
+                }
+
+                if (score > 0.0) {
+                    if (v instanceof TextView) score += 45.0;
+                    if (!(v instanceof ViewGroup) || ((ViewGroup) v).getChildCount() == 0) score += 25.0;
+                    if (score > bestScore[0]) {
+                        bestScore[0] = score;
+                        bestHolder[0] = v;
+                    }
+                }
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                scanEditableViewTree(vg.getChildAt(i), origTrim, origNorm, targetRect, tmpRect, bestHolder, bestScore);
+            }
+        }
+    }
+
+    private boolean isCustomFilterView(View v) {
+        if (mFilters == null) return false;
+        for (Filter f : mFilters) {
+            try {
+                if (f.filter(v)) return true;
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    private CharSequence readRawCharSequenceFromView(View v) {
+        if (v instanceof TextView) {
+            return ((TextView) v).getText();
+        }
+        try {
+            Object t = invokeZeroArg(v, "getText");
+            if (t instanceof CharSequence) return (CharSequence) t;
+        } catch (Throwable ignored) {
+        }
+        String f = getTextInFilters(v, mFilters);
+        return f != null ? f : "";
+    }
+
+    private String readTextSafeForF12(View v) {
+        CharSequence cs = readRawCharSequenceFromView(v);
+        return cs == null ? "" : cs.toString();
+    }
+
+    private boolean writeEditableOrStaticText(View v, CharSequence newText, boolean preserveWholeSpans) {
+        CharSequence toApply = newText == null ? "" : newText;
+        if (v instanceof TextView) {
+            TextView tv = (TextView) v;
+            if (preserveWholeSpans && toApply.length() > 0 && !(toApply instanceof Spanned)) {
+                CharSequence existing = tv.getText();
+                if (existing instanceof Spanned && existing.length() > 0) {
+                    Spanned sp = (Spanned) existing;
+                    CharacterStyle[] spans = sp.getSpans(0, sp.length(), CharacterStyle.class);
+                    if (spans != null && spans.length > 0) {
+                        SpannableString ss = new SpannableString(toApply);
+                        for (CharacterStyle style : spans) {
+                            int st = sp.getSpanStart(style);
+                            int en = sp.getSpanEnd(style);
+                            if (st <= 0 && en >= sp.length()) {
+                                try {
+                                    ss.setSpan(CharacterStyle.wrap(style), 0, ss.length(),
+                                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        }
+                        toApply = ss;
+                    }
+                }
+            }
+            tv.setText(toApply);
+            return true;
+        }
+
+        // Custom text widgets (WeChat StaticTextView / MMNeat7extView / custom RichText)
+        Method m = findMethod(v.getClass(), "setText", CharSequence.class);
+        if (m != null) {
+            try {
+                m.setAccessible(true);
+                m.invoke(v, toApply);
+                return true;
+            } catch (Throwable ignored) {
+            }
+        }
+        Method m2 = findMethod(v.getClass(), "setText", CharSequence.class, TextView.BufferType.class);
+        if (m2 != null) {
+            try {
+                m2.setAccessible(true);
+                m2.invoke(v, toApply, TextView.BufferType.NORMAL);
+                return true;
+            } catch (Throwable ignored) {
+            }
+        }
+        Method m3 = findMethod(v.getClass(), "setText", String.class);
+        if (m3 != null) {
+            try {
+                m3.setAccessible(true);
+                m3.invoke(v, toApply.toString());
+                return true;
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    private View findIntersectingWebView(List<View> roots, Rect targetRect) {
+        if (roots == null || targetRect == null) return null;
+        Rect tmp = new Rect();
+        for (int i = roots.size() - 1; i >= 0; i--) {
+            View found = findWebViewRecursive(roots.get(i), targetRect, tmp);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private View findWebViewRecursive(View v, Rect targetRect, Rect tmp) {
+        if (v == null || !v.isShown()) return null;
+        boolean isWv = (v instanceof WebView)
+                || (v.getClass().getName().contains("WebView")
+                        && findMethod(v.getClass(), "evaluateJavascript", String.class, ValueCallback.class) != null);
+        if (isWv && v.getGlobalVisibleRect(tmp) && Rect.intersects(tmp, targetRect)) {
+            return v;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = vg.getChildCount() - 1; i >= 0; i--) {
+                View found = findWebViewRecursive(vg.getChildAt(i), targetRect, tmp);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private boolean evaluateJsSafe(View webView, String js, final ValueCallback<String> callback) {
+        try {
+            if (webView instanceof WebView) {
+                ((WebView) webView).evaluateJavascript(js, callback);
+                return true;
+            }
+            Method eval = findMethod(webView.getClass(), "evaluateJavascript", String.class, ValueCallback.class);
+            if (eval != null) {
+                eval.setAccessible(true);
+                eval.invoke(webView, js, callback);
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static String b64Utf8(String s) {
+        return Base64.encodeToString((s == null ? "" : s).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+    }
+
+    private static String buildWebViewMutateJs(String action, String origText, String newText,
+                                               boolean hideView, float relX, float relY) {
+        String origB64 = b64Utf8(origText);
+        String newB64 = b64Utf8(newText);
+        String act = action == null ? "modify" : action;
+        return "(function(){"
+                + "try{"
+                + "var dec=function(b){if(!b)return '';var bin=atob(b);var arr=new Uint8Array(bin.length);"
+                + "for(var i=0;i<bin.length;i++)arr[i]=bin.charCodeAt(i);"
+                + "return (typeof TextDecoder!=='undefined')?new TextDecoder('utf-8').decode(arr):decodeURIComponent(escape(bin));};"
+                + "var orig=dec('" + origB64 + "').trim();"
+                + "var rep=dec('" + newB64 + "');"
+                + "var act='" + act + "';"
+                + "var tx=" + relX + ",ty=" + relY + ";"
+                + "var best=null,bestDist=1e12;"
+                + "var scan=function(root){if(!root)return;"
+                + "var tw=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,null,false);var n;"
+                + "while(n=tw.nextNode()){var cur=(n.nodeValue||'').trim();var saved=(n.__bbOrigText||'').trim();"
+                + "if(!cur&&!saved)continue;"
+                + "var matched=(orig&&(cur===orig||saved===orig||cur.indexOf(orig)>=0||orig.indexOf(cur)>=0));"
+                + "if(!matched)continue;"
+                + "var r=document.createRange();r.selectNodeContents(n);var b=r.getBoundingClientRect();"
+                + "if(!b||b.width<=0||b.height<=0)continue;"
+                + "var cx=b.left+b.width/2,cy=b.top+b.height/2;"
+                + "var d=Math.hypot(cx-tx,cy-ty)+((cur===orig||saved===orig)?0:250);"
+                + "if(d<bestDist){bestDist=d;best=n;}}"
+                + "var els=root.querySelectorAll?root.querySelectorAll('*'):[];"
+                + "for(var i=0;i<els.length;i++){if(els[i].shadowRoot)scan(els[i].shadowRoot);}};"
+                + "scan(document.body);"
+                + "if(!best)return 'NO_MATCH';"
+                + "if(best.__bbOrigText===undefined)best.__bbOrigText=best.nodeValue;"
+                + "if(act==='restore'){best.nodeValue=best.__bbOrigText;if(best.parentElement&&best.parentElement.__bbOrigVis!==undefined){best.parentElement.style.visibility=best.parentElement.__bbOrigVis;}}"
+                + "else if(act==='delete'||rep===''){best.nodeValue='';" + (hideView ? "if(best.parentElement){if(best.parentElement.__bbOrigVis===undefined)best.parentElement.__bbOrigVis=best.parentElement.style.visibility||'';best.parentElement.style.visibility='hidden';}" : "") + "}"
+                + "else{best.nodeValue=rep;if(best.parentElement&&best.parentElement.__bbOrigVis!==undefined){best.parentElement.style.visibility=best.parentElement.__bbOrigVis;}}"
+                + "return 'OK';"
+                + "}catch(e){return 'ERR:'+e;}})();";
+    }
+
+    private static String buildWebViewRestoreAllJs() {
+        return "(function(){"
+                + "try{var scan=function(root){if(!root)return;"
+                + "var tw=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,null,false);var n;"
+                + "while(n=tw.nextNode()){if(n.__bbOrigText!==undefined){n.nodeValue=n.__bbOrigText;delete n.__bbOrigText;}"
+                + "if(n.parentElement&&n.parentElement.__bbOrigVis!==undefined){n.parentElement.style.visibility=n.parentElement.__bbOrigVis;delete n.parentElement.__bbOrigVis;}}"
+                + "var els=root.querySelectorAll?root.querySelectorAll('*'):[];"
+                + "for(var i=0;i<els.length;i++){if(els[i].shadowRoot)scan(els[i].shadowRoot);}};"
+                + "scan(document.body);return 'OK';}catch(e){return 'ERR';}})();";
+    }
+
+    private static double computeRectIoU(Rect a, Rect b) {
+        int l = Math.max(a.left, b.left);
+        int t = Math.max(a.top, b.top);
+        int r = Math.min(a.right, b.right);
+        int bm = Math.min(a.bottom, b.bottom);
+        if (r <= l || bm <= t) return 0.0;
+        double inter = (double) (r - l) * (double) (bm - t);
+        double areaA = Math.max(1.0, (double) a.width() * (double) a.height());
+        double areaB = Math.max(1.0, (double) b.width() * (double) b.height());
+        return inter / Math.max(1.0, areaA + areaB - inter);
+    }
+
+    private void sendEditAck(Context ctx, long reqId, boolean success, String method) {
+        if (ctx == null) return;
+        try {
+            Intent ack = new Intent(XPOSED_EDIT_TEXT_ACK_BROADCAST);
+            ack.setPackage(PACKAGE_NAME);
+            ack.putExtra(EXTRA_EDIT_REQ_ID, reqId);
+            ack.putExtra(EXTRA_EDIT_SUCCESS, success);
+            ack.putExtra(EXTRA_EDIT_METHOD, method == null ? "" : method);
+            ctx.sendBroadcast(ack);
+        } catch (Throwable ignored) {
+        }
     }
 }

@@ -38,6 +38,7 @@ public class SwipeSelectContainer extends FrameLayout {
     private final Paint mFingerDotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     private OnSwipeSelectListener mListener;
+    private boolean mSwipeEnabled = true;
     private boolean mLongPressPending = false;
     private boolean mSwipeActive = false;
     private float mDownX;
@@ -107,13 +108,24 @@ public class SwipeSelectContainer extends FrameLayout {
         mListener = listener;
     }
 
+    public void setSwipeEnabled(boolean enabled) {
+        mSwipeEnabled = enabled;
+        if (!enabled) {
+            mLongPressPending = false;
+            mSwipeActive = false;
+            mHandler.removeCallbacks(mLongPressRunnable);
+            mTrailPath.reset();
+            invalidate();
+        }
+    }
+
     public boolean isSwipeActive() {
         return mSwipeActive;
     }
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
-        if (ev == null) return super.dispatchTouchEvent(ev);
+        if (ev == null || !mSwipeEnabled) return super.dispatchTouchEvent(ev);
         int action = ev.getActionMasked();
         float x = ev.getX();
         float y = ev.getY();
