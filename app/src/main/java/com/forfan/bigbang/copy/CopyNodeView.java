@@ -21,10 +21,12 @@ public class CopyNodeView extends View {
     public static final int EDIT_STATE_VISUAL = 2;
 
     private final Rect bound;
-    private final String originalContent;
-    private final String originalRichContent;
-    private final Map<Character, Bitmap> inlineSprites;
-    private final boolean contentDescriptionOnly;
+    private final String stableNodeKey;
+    private String originalContent;
+    private String originalRichContent;
+    private Map<Character, Bitmap> inlineSprites;
+    private boolean contentDescriptionOnly;
+    private boolean visualTextVerified = false;
     private String content;
     private String richContent;
     private boolean selected = false;
@@ -37,6 +39,7 @@ public class CopyNodeView extends View {
         super(context);
         bound = new Rect(copyNode.getBound());
         originalContent = copyNode.getContent();
+        stableNodeKey = bound.left + "," + bound.top + "," + bound.right + "," + bound.bottom + "|" + originalContent;
         originalRichContent = copyNode.getRichContent();
         inlineSprites = copyNode.getInlineSprites();
         contentDescriptionOnly = copyNode.hasMetadata() && !copyNode.isFromText();
@@ -110,6 +113,25 @@ public class CopyNodeView extends View {
         return contentDescriptionOnly;
     }
 
+    public boolean isVisualTextVerified() {
+        return visualTextVerified;
+    }
+
+    public void cacheVerifiedVisualText(String richText, Map<Character, Bitmap> sprites) {
+        if (richText == null || richText.isEmpty()) return;
+        this.originalRichContent = richText;
+        this.originalContent = CopyNode.stripSpriteMarkers(richText);
+        if (sprites != null && !sprites.isEmpty()) {
+            this.inlineSprites = sprites;
+        }
+        if (editState == EDIT_STATE_NONE) {
+            this.richContent = this.originalRichContent;
+            this.content = this.originalContent;
+            setContentDescription(this.content);
+        }
+        this.visualTextVerified = true;
+    }
+
     public String getText() {
         return content;
     }
@@ -126,7 +148,7 @@ public class CopyNodeView extends View {
     }
 
     public String getNodeKey() {
-        return bound.left + "," + bound.top + "," + bound.right + "," + bound.bottom + "|" + originalContent;
+        return stableNodeKey;
     }
 
     public void setEditState(int state) {

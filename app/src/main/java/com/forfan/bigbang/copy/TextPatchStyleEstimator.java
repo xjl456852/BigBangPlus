@@ -25,6 +25,7 @@ import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.text.style.ImageSpan;
+import android.text.style.RelativeSizeSpan;
 
 import com.forfan.bigbang.vault.TextVaultManager;
 
@@ -56,6 +57,11 @@ public final class TextPatchStyleEstimator {
 
     public static void estimateFromBitmap(Bitmap bmp, Rect boxInView, int viewW, int viewH,
                                           String origText, float density, TextPatch outPatch) {
+        estimateFromBitmap(bmp, boxInView, viewW, viewH, origText, density, false, outPatch);
+    }
+
+    public static void estimateFromBitmap(Bitmap bmp, Rect boxInView, int viewW, int viewH,
+                                          String origText, float density, boolean isOcrBox, TextPatch outPatch) {
         if (outPatch == null || boxInView == null) return;
         outPatch.bgColor = Color.WHITE;
         outPatch.bgColorEnd = Color.WHITE;
@@ -66,6 +72,9 @@ public final class TextPatchStyleEstimator {
         outPatch.isBold = false;
         outPatch.fontWeight = 400;
         outPatch.alignment = TextPatch.ALIGN_LEFT;
+        outPatch.baseTextScaleX = 1.0f;
+        outPatch.decimalScale = 1.0f;
+        outPatch.currencyPrefixScale = 1.0f;
         outPatch.padLeftPx = Math.max(2f, density * 3f);
         outPatch.padRightPx = Math.max(2f, density * 3f);
         outPatch.padTopPx = Math.max(1f, density * 2f);
@@ -351,10 +360,8 @@ public final class TextPatchStyleEstimator {
             outPatch.textColor = lum >= 135 ? Color.parseColor("#1F2329") : Color.WHITE;
         }
 
-        // 5b. Detect native singleLine / maxLines + END ellipsis from visual band count vs full Accessibility text!
-        //     Fixes ellipsized Accessibility TextViews (e.g. iHN+/WeCom chat subtitles where getText() returns
-        //     50+ hidden chars while only 1 ellipsized line is rendered) so editing stays 1:1 single-line with "…"
-        //     at the exact original font size instead of wrapping into 2-3 shrunk clipped lines!
+        // 5b. Detect native singleLine / maxLines + END ellipsis, mixed-size banking currency (19,112.62 / ¥3174.01),
+        //     and condensed numeric font aspect ratio (DIN-Medium vs OPPO Sans)!
         int visualLines = outPatch.lineStyles.size();
         outPatch.origHadNewline = !TextUtils.isEmpty(origText) && origText.indexOf('\n') >= 0;
         if (visualLines >= 1 && !TextUtils.isEmpty(origText)) {
@@ -362,32 +369,53 @@ public final class TextPatchStyleEstimator {
             TextPaint probeTp = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
             applyWeightToPaint(probeTp, outPatch.fontWeight, outPatch.isBold);
             probeTp.setTextSize(outPatch.textSizePx);
-            String probeFlat = origText.replace('\r', ' ').replace('\n', ' ');
+            String probeFlat = origText.replace('\r', ' ').replace('\n', ' ').trim();
             float flatWidth = probeTp.measureText(probeFlat);
-            boolean origOverflowsOneLine = outPatch.origHadNewline || (flatWidth > availW * 1.03f);
             if (visualLines == 1) {
                 boolean compactSingleLineBox = boxInView.height() <= outPatch.textSizePx * 2.05f;
                 // Detect TalkBack / screen-reader spoofed text (e.g. Alipay showing "1,400.64" visually on the left
-                // half of the box while Accessibility reports "总资产：1400.64元" — ink stops well short of right edge
-                // yet Accessibility string measures >= 1.38x wider than actual rendered ink!)
+                // half of the box while Accessibility reports "总资产：1400.64元")
                 float actualInkW = (firstCol >= 0 && lastCol > firstCol)
                         ? (((lastCol - firstCol + 1) * stepX) / sx) : 0f;
                 boolean stopsShortOfRightEdge = actualInkW > 12f && actualInkW < availW * 0.82f;
                 if (stopsShortOfRightEdge && !outPatch.origHadNewline && flatWidth > actualInkW * 1.38f) {
                     outPatch.visualTextMismatch = true;
                 }
-                if (origOverflowsOneLine && !outPatch.visualTextMismatch) {
+                // ONLY mark ellipsizeOverflow for genuine Accessibility ellipsized TextViews (e.g. iHN+ subtitles),
+                // NEVER for OCR boxes or short numeric amounts (e.g. CMB "19,112.62")!
+                boolean genuineAccEllipsize = !isOcrBox && !outPatch.visualTextMismatch
+                        && (outPatch.origHadNewline
+                                || (probeFlat.length() >= 12 && flatWidth > availW * 1.22f));
+                if (genuineAccEllipsize) {
                     outPatch.ellipsizeOverflow = true;
                     outPatch.compactSingleLine = true;
                     outPatch.maxVisualLines = 1;
-                } else if (compactSingleLineBox) {
+                } else if (compactSingleLineBox || isOcrBox) {
                     outPatch.compactSingleLine = true;
                     outPatch.maxVisualLines = 1;
+                }
+
+                // Detect banking/wallet mixed-size currency (small ".62" decimal tail & small "¥" prefix)
+                // and condensed numeric font width ratio (e.g. DIN-Medium on CMB 19,112.62)!
+                if (!outPatch.ellipsizeOverflow && !outPatch.visualTextMismatch && isNumericOrCurrencyString(probeFlat)) {
+                    detectMixedCurrencyScales(bmp, bx0, by0, rw, rh,
+                            firstCol >= 0 ? firstCol * stepX : 0,
+                            lastCol >= 0 ? Math.min(rw - 1, (lastCol + 1) * stepX) : rw - 1,
+                            outPatch.bgColor, outPatch.textColor, probeFlat, outPatch);
+                    CharSequence styledProbe = buildRichSpannable(probeFlat, null, outPatch.textSizePx,
+                            outPatch.decimalScale, outPatch.currencyPrefixScale);
+                    float styledW = Layout.getDesiredWidth(styledProbe, probeTp);
+                    if (actualInkW > 20f && styledW > 20f) {
+                        float widthRatio = actualInkW / styledW;
+                        if (widthRatio >= 0.72f && widthRatio <= 1.08f) {
+                            outPatch.baseTextScaleX = Math.max(0.78f, Math.min(1.04f, widthRatio));
+                        }
+                    }
                 }
             } else {
                 StaticLayout probeLayout = buildStaticLayout(origText, probeTp,
                         Math.max(12, Math.round(availW)), Layout.Alignment.ALIGN_NORMAL, 0);
-                if (probeLayout.getLineCount() > visualLines) {
+                if (!isOcrBox && probeLayout.getLineCount() > visualLines) {
                     outPatch.maxVisualLines = visualLines;
                 }
             }
@@ -763,17 +791,17 @@ public final class TextPatchStyleEstimator {
             float avgRatio = avgStroke / glyphCoreBmpPx;
             float minRatio = minStroke / glyphCoreBmpPx;
             // Calibrated against true 50%-contrast stroke widths across WeChat / Alipay / CMB / Brokerage:
-            //   Regular (0.07..0.105): Weight 400
-            //   Medium  (0.105..0.142, e.g. CMB 19,112.62 = 0.106, Brokerage 335274.02 = 0.129): Weight 500
-            //   SemiBold(0.142..0.160, e.g. Alipay 1,400.64 = 0.156): Weight 600 (Bold toggle ON)
-            //   Bold    (>= 0.160,     e.g. WeChat ¥3174.01 = 0.167): Weight 700 (Bold toggle ON)
-            if (minStroke >= 4f && avgRatio >= 0.160f && minRatio >= 0.140f) {
+            //   Regular (0.07..0.125): Weight 400 (e.g. 我的零钱, iHN+)
+            //   Medium  (0.125..0.155): Weight 500 (e.g. CMB DIN-Medium 19,112.62, Brokerage 335274.02 -> 粗 OFF!)
+            //   SemiBold(0.155..0.175): Weight 600 (e.g. Alipay 1,400.64 -> 粗 ON)
+            //   Bold    (>= 0.175):     Weight 700 (e.g. WeChat heavy display ¥3174.01 -> 粗 ON)
+            if (minStroke >= 4f && avgRatio >= 0.175f && minRatio >= 0.155f) {
                 fontWeight = 700;
                 lineBold = true;
-            } else if (minStroke >= 4f && avgRatio >= 0.142f && minRatio >= 0.128f) {
+            } else if (minStroke >= 4f && avgRatio >= 0.155f && minRatio >= 0.140f) {
                 fontWeight = 600;
                 lineBold = true;
-            } else if (glyphCoreBmpPx >= 24f && minStroke >= 3f && avgRatio >= 0.105f) {
+            } else if (glyphCoreBmpPx >= 24f && minStroke >= 3f && avgRatio >= 0.118f) {
                 fontWeight = 500;
                 lineBold = false;
             }
@@ -1159,6 +1187,11 @@ public final class TextPatchStyleEstimator {
                 if (Math.abs(patch.letterSpacingEm) > 0.001f) {
                     tp.setLetterSpacing(patch.letterSpacingEm);
                 }
+                float baseScaleX = (patch.baseTextScaleX >= 0.70f && patch.baseTextScaleX <= 1.10f)
+                        ? patch.baseTextScaleX : 1.0f;
+                if (Math.abs(baseScaleX - 1.0f) > 0.01f) {
+                    tp.setTextScaleX(baseScaleX);
+                }
 
                 float padL = patch.padLeftPx * scaleX;
                 float padR = patch.padRightPx * scaleX;
@@ -1183,7 +1216,8 @@ public final class TextPatchStyleEstimator {
                             ? patch.newText.replace("\r\n", " ").replace('\n', ' ')
                             : patch.newText;
                     sampleForCenter = singleStr;
-                    CharSequence richSingle = buildRichSpannable(singleStr, patch.inlineSprites, tp.getTextSize());
+                    CharSequence richSingle = buildRichSpannable(singleStr, patch.inlineSprites, tp.getTextSize(),
+                            patch.decimalScale, patch.currencyPrefixScale);
                     CharSequence ellipsized = TextUtils.ellipsize(
                             richSingle, tp, Math.max(12f, availW - 2f), TextUtils.TruncateAt.END);
                     int singleLayoutW = (align == Layout.Alignment.ALIGN_NORMAL)
@@ -1191,23 +1225,26 @@ public final class TextPatchStyleEstimator {
                             : layoutWidth;
                     layout = buildStaticLayout(ellipsized, tp, singleLayoutW, align, 1);
                 } else if (applyCompactSingle) {
-                    // Compact non-ellipsized 1-line box (e.g. ¥3174.01 / 335274.02 / titles): NEVER add "…" and NEVER wrap!
-                    // If user inserts 1-2 extra digits into a tight box, preserve 100% vertical digit height via textScaleX first!
+                    // Compact non-ellipsized 1-line box (e.g. ¥3174.01 / 19,112.62 / 335274.02): NEVER add "…" and NEVER wrap!
+                    // Preserves 100% vertical digit height via textScaleX first if user inserts extra digits!
                     String singleStr = patch.newText.indexOf('\n') >= 0
                             ? patch.newText.replace("\r\n", " ").replace('\n', ' ')
                             : patch.newText;
                     sampleForCenter = singleStr;
-                    CharSequence richSingle = buildRichSpannable(singleStr, patch.inlineSprites, tp.getTextSize());
+                    CharSequence richSingle = buildRichSpannable(singleStr, patch.inlineSprites, tp.getTextSize(),
+                            patch.decimalScale, patch.currencyPrefixScale);
                     float desiredW = Layout.getDesiredWidth(richSingle, tp);
                     if (desiredW > availW && availW > 16f) {
                         float ratio = availW / desiredW;
-                        if (ratio >= 0.80f) {
-                            tp.setTextScaleX(ratio);
+                        float newScaleX = baseScaleX * ratio;
+                        if (newScaleX >= 0.72f) {
+                            tp.setTextScaleX(newScaleX);
                         } else {
-                            tp.setTextScaleX(0.80f);
-                            float neededSize = Math.max(8f, baseTextSize * (ratio / 0.80f));
+                            tp.setTextScaleX(0.72f);
+                            float neededSize = Math.max(8f, baseTextSize * (newScaleX / 0.72f));
                             tp.setTextSize(neededSize);
-                            richSingle = buildRichSpannable(singleStr, patch.inlineSprites, tp.getTextSize());
+                            richSingle = buildRichSpannable(singleStr, patch.inlineSprites, tp.getTextSize(),
+                                    patch.decimalScale, patch.currencyPrefixScale);
                         }
                         desiredW = Layout.getDesiredWidth(richSingle, tp);
                     }
@@ -1216,7 +1253,8 @@ public final class TextPatchStyleEstimator {
                             : layoutWidth;
                     layout = buildStaticLayout(richSingle, tp, singleLayoutW, align, 1);
                 } else {
-                    CharSequence richBody = buildRichSpannable(patch.newText, patch.inlineSprites, tp.getTextSize());
+                    CharSequence richBody = buildRichSpannable(patch.newText, patch.inlineSprites, tp.getTextSize(),
+                            patch.decimalScale, patch.currencyPrefixScale);
                     layout = buildStaticLayout(richBody, tp, layoutWidth, align, applyMaxLines);
 
                     if (!patch.isAddedBlock && applyMaxLines == 0 && layout.getHeight() > h * 1.12f) {
@@ -1224,7 +1262,8 @@ public final class TextPatchStyleEstimator {
                         for (int tries = 0; tries < 5 && layout.getHeight() > h * 1.08f; tries++) {
                             shrink *= 0.93f;
                             tp.setTextSize(Math.max(8f, shrink));
-                            richBody = buildRichSpannable(patch.newText, patch.inlineSprites, tp.getTextSize());
+                            richBody = buildRichSpannable(patch.newText, patch.inlineSprites, tp.getTextSize(),
+                                    patch.decimalScale, patch.currencyPrefixScale);
                             layout = buildStaticLayout(richBody, tp, layoutWidth, align, 0);
                         }
                     }
@@ -1410,40 +1449,167 @@ public final class TextPatchStyleEstimator {
         return false;
     }
 
+    public static CharSequence buildRichSpannable(String text, Map<Character, Bitmap> sprites, float textSizePx) {
+        return buildRichSpannable(text, sprites, textSizePx, 1.0f, 1.0f);
+    }
+
     /**
      * Converts private-use sprite placeholder chars (\uE001..\uE01F) into pixel-accurate inline ImageSpans
-     * centered on the exact glyph visual midline — works identically across EditText, TextView, Live Preview,
-     * VisualPatchLayerView, and full-resolution PNG export!
+     * AND applies optional banking/wallet mixed-size currency spans (smaller ".62" decimal tail & smaller "¥" prefix)!
      */
-    public static CharSequence buildRichSpannable(String text, Map<Character, Bitmap> sprites, float textSizePx) {
+    public static CharSequence buildRichSpannable(String text, Map<Character, Bitmap> sprites, float textSizePx,
+                                                  float decimalScale, float currencyPrefixScale) {
         if (TextUtils.isEmpty(text)) return "";
-        if (sprites == null || sprites.isEmpty()) return text;
         boolean hasMarker = false;
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (CopyNode.isSpriteMarker(c) && sprites.containsKey(c)) {
-                hasMarker = true;
-                break;
+        if (sprites != null && !sprites.isEmpty()) {
+            for (int i = 0; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if (CopyNode.isSpriteMarker(c) && sprites.containsKey(c)) {
+                    hasMarker = true;
+                    break;
+                }
             }
         }
-        if (!hasMarker) return text;
+        int dotIdx = -1;
+        if (decimalScale > 0.45f && decimalScale < 0.95f) {
+            int lastDot = text.lastIndexOf('.');
+            if (lastDot > 0 && lastDot < text.length() - 1 && (text.length() - lastDot) <= 5) {
+                boolean allDigitsAfter = true;
+                for (int i = lastDot + 1; i < text.length(); i++) {
+                    char c = text.charAt(i);
+                    if (c < '0' || c > '9') {
+                        allDigitsAfter = false;
+                        break;
+                    }
+                }
+                if (allDigitsAfter) {
+                    dotIdx = lastDot;
+                }
+            }
+        }
+        int prefixIdx = -1;
+        if (currencyPrefixScale > 0.45f && currencyPrefixScale < 0.95f && text.length() >= 2) {
+            char c0 = text.charAt(0);
+            if (c0 == '¥' || c0 == '￥' || c0 == '$' || c0 == '€' || c0 == '£') {
+                prefixIdx = 0;
+            }
+        }
+        if (!hasMarker && dotIdx < 0 && prefixIdx < 0) {
+            return text;
+        }
 
         SpannableString ss = new SpannableString(text);
-        int targetH = Math.max(8, Math.round(textSizePx * 1.06f));
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (!CopyNode.isSpriteMarker(c)) continue;
-            Bitmap bmp = sprites.get(c);
-            if (bmp == null || bmp.isRecycled()) continue;
-            int targetW = Math.max(8, Math.round(targetH * (bmp.getWidth() / (float) Math.max(1, bmp.getHeight()))));
-            BitmapDrawable d = new BitmapDrawable(null, bmp);
-            d.setFilterBitmap(true);
-            d.setAntiAlias(true);
-            d.setBounds(0, 0, targetW, targetH);
-            int gap = Math.max(1, Math.round(targetW * 0.08f));
-            ss.setSpan(new CenteredSpriteSpan(d, gap), i, i + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (hasMarker) {
+            int targetH = Math.max(8, Math.round(textSizePx * 1.06f));
+            for (int i = 0; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if (!CopyNode.isSpriteMarker(c)) continue;
+                Bitmap bmp = sprites.get(c);
+                if (bmp == null || bmp.isRecycled()) continue;
+                int targetW = Math.max(8, Math.round(targetH * (bmp.getWidth() / (float) Math.max(1, bmp.getHeight()))));
+                BitmapDrawable d = new BitmapDrawable(null, bmp);
+                d.setFilterBitmap(true);
+                d.setAntiAlias(true);
+                d.setBounds(0, 0, targetW, targetH);
+                int gap = Math.max(1, Math.round(targetW * 0.08f));
+                ss.setSpan(new CenteredSpriteSpan(d, gap), i, i + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+        }
+        if (dotIdx >= 0) {
+            ss.setSpan(new RelativeSizeSpan(decimalScale), dotIdx, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        if (prefixIdx >= 0) {
+            ss.setSpan(new RelativeSizeSpan(currencyPrefixScale), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         return ss;
+    }
+
+    private static boolean isNumericOrCurrencyString(String s) {
+        if (TextUtils.isEmpty(s) || s.length() < 2 || s.length() > 24) return false;
+        int digits = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= '0' && c <= '9') {
+                digits++;
+            } else if (c == '.' || c == ',' || c == '-' || c == '+' || c == '%' || c == ' '
+                    || c == '¥' || c == '￥' || c == '$' || c == '€' || c == '£') {
+                // allowed currency/numeric punctuation
+            } else {
+                return false;
+            }
+        }
+        return digits >= 2;
+    }
+
+    /**
+     * Measures column-wise vertical ink heights across a numeric/currency box to detect:
+     *   1. Banking small-decimal suffix (e.g. CMB "19,112.62" where ".62" is 68% the height of "19,112")
+     *   2. Wallet small currency prefix (e.g. WeChat "¥ 3174.01" where "¥" is 65% the height of "3174.01")
+     */
+    private static void detectMixedCurrencyScales(Bitmap bmp, int bx0, int by0, int rw, int rh,
+                                                  int inkX0, int inkX1, int bgColor, int textColor,
+                                                  String origText, TextPatch outPatch) {
+        if (bmp == null || bmp.isRecycled() || rw < 24 || rh < 14) return;
+        int spanX = inkX1 - inkX0 + 1;
+        if (spanX < 20) return;
+        int lineDist = Math.max(30, colorDist(textColor, bgColor));
+        int thresh = clamp(Math.round(lineDist * 0.32f), 22, 90);
+        int colTol = clamp(Math.round(lineDist * 0.65f), 55, 160);
+
+        int[] colH = new int[spanX];
+        int[] colBuf = new int[rh];
+        for (int dx = 0; dx < spanX; dx++) {
+            bmp.getPixels(colBuf, 0, 1, bx0 + inkX0 + dx, by0, 1, rh);
+            int minY = rh, maxY = -1;
+            for (int y = 0; y < rh; y++) {
+                int p = colBuf[y];
+                if (colorDist(p, bgColor) >= thresh && colorDist(p, textColor) <= colTol) {
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+            colH[dx] = (maxY >= minY) ? (maxY - minY + 1) : 0;
+        }
+
+        // Main integer height = 85th percentile of active column heights in the central integer zone
+        boolean hasPrefix = (origText.charAt(0) == '¥' || origText.charAt(0) == '￥'
+                || origText.charAt(0) == '$' || origText.charAt(0) == '€' || origText.charAt(0) == '£');
+        int lastDot = origText.lastIndexOf('.');
+        boolean hasDecTail = lastDot > 0 && lastDot < origText.length() - 1 && (origText.length() - lastDot) <= 4;
+
+        int midStart = hasPrefix ? (spanX * 22) / 100 : (spanX * 8) / 100;
+        int midEnd = hasDecTail ? (spanX * 68) / 100 : (spanX * 92) / 100;
+        float mainH = percentileActiveHeight(colH, midStart, midEnd, 0.85f);
+        if (mainH < 12f) return;
+
+        if (hasDecTail) {
+            int decStart = (spanX * 76) / 100;
+            float decH = percentileActiveHeight(colH, decStart, spanX - 1, 0.85f);
+            if (decH >= 6f && decH < mainH * 0.84f) {
+                outPatch.decimalScale = Math.max(0.56f, Math.min(0.84f, decH / mainH));
+            }
+        }
+        if (hasPrefix) {
+            int preEnd = Math.max(4, (spanX * 16) / 100);
+            float preH = percentileActiveHeight(colH, 0, preEnd, 0.85f);
+            if (preH >= 6f && preH < mainH * 0.84f) {
+                outPatch.currencyPrefixScale = Math.max(0.52f, Math.min(0.84f, preH / mainH));
+            }
+        }
+    }
+
+    private static float percentileActiveHeight(int[] colH, int x0, int x1, float pct) {
+        int lo = Math.max(0, x0);
+        int hi = Math.min(colH.length - 1, x1);
+        if (hi < lo) return 0f;
+        int[] vals = new int[hi - lo + 1];
+        int n = 0;
+        for (int x = lo; x <= hi; x++) {
+            if (colH[x] >= 4) vals[n++] = colH[x];
+        }
+        if (n < 3) return 0f;
+        Arrays.sort(vals, 0, n);
+        return vals[Math.min(n - 1, (int) (n * pct))];
     }
 
     private static final class CenteredSpriteSpan extends ImageSpan {

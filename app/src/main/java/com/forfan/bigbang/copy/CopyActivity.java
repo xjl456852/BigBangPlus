@@ -208,6 +208,7 @@ public class CopyActivity extends BaseActivity {
     private boolean mSavingCleanShot = false;
     private boolean mF12ReceiverRegistered = false;
     private boolean mHybridGapFillStarted = false;
+    private java.util.concurrent.atomic.AtomicBoolean mGapFillCancelFlag = new java.util.concurrent.atomic.AtomicBoolean(false);
     private final Map<String, String> mF12EditedTexts = new HashMap<>();
     private final Map<String, Boolean> mF12HiddenViews = new HashMap<>();
     private final Map<Long, PendingF12Request> mPendingF12Requests = new HashMap<>();
@@ -473,11 +474,14 @@ public class CopyActivity extends BaseActivity {
             mF12EditedTexts.clear();
             mF12HiddenViews.clear();
             mUndoStack.clear();
-            cancelAllPendingF12();
+            mGapFillCancelFlag.set(true);
+        cancelAllPendingF12();
             mEditMode = false;
             mBoxesHidden = false;
             mBottomDockHidden = false;
             mHybridGapFillStarted = false;
+            mGapFillCancelFlag.set(true);
+            mGapFillCancelFlag = new java.util.concurrent.atomic.AtomicBoolean(false);
             mBoxMode = BOX_MODE_ULTRA_CLEAN;
             mActivityToken = com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityOpened();
             initCopyOverlay();
@@ -1480,8 +1484,9 @@ public class CopyActivity extends BaseActivity {
         final int targetH = mScreenHeight;
         final int minBoxSize = dp(8);
         final long screenArea = (long) targetW * (long) targetH;
+        final java.util.concurrent.atomic.AtomicBoolean cancelFlag = mGapFillCancelFlag;
 
-        OfflineOcrEngine.recognizeBitmapWithBoxes(gapBmp, targetW, targetH, new OfflineOcrEngine.BoxCallback() {
+        OfflineOcrEngine.recognizeGapFillFast(gapBmp, targetW, targetH, cancelFlag, new OfflineOcrEngine.BoxCallback() {
             @Override
             public void onSuccess(ArrayList<CopyNode> ocrNodes, String fullText) {
                 if (!gapBmp.isRecycled()) gapBmp.recycle();
@@ -1874,7 +1879,7 @@ public class CopyActivity extends BaseActivity {
                 : new TextPatch(nodeKey, viewRect, nodeView.getOriginalRichText(), nodeView.getRichText());
         if (existingPatch == null) {
             TextPatchStyleEstimator.estimateFromBitmap(sampleBmp, viewRect, vw, vh,
-                    nodeView.getOriginalText(), density, workPatch);
+                    nodeView.getOriginalText(), density, mIsOcrMode || nodeView.isVisualTextVerified(), workPatch);
             Map<Character, Bitmap> nodeSprites = nodeView.getInlineSprites();
             if (nodeSprites != null && !nodeSprites.isEmpty()) {
                 workPatch.inlineSprites = new HashMap<>(nodeSprites);
@@ -1970,6 +1975,7 @@ public class CopyActivity extends BaseActivity {
                 && workPatch.lineStyles.size() <= 1
                 && hasTalkBackVerbalWrapper(nodeView.getOriginalText());
         final boolean needVisualTextCheck = !mIsOcrMode
+                && !nodeView.isVisualTextVerified()
                 && (nodeView.isContentDescriptionOnly() || workPatch.visualTextMismatch || hasTalkBackCue)
                 && existingPatch == null && sampleBmp != null && !sampleBmp.isRecycled();
         final String[] verifiedOrigRich = new String[]{nodeView.getOriginalRichText()};
@@ -2105,7 +2111,7 @@ public class CopyActivity extends BaseActivity {
             workPatch.letterSpacingEm = 0f;
             String origPlainForEst = CopyNode.stripSpriteMarkers(verifiedOrigRich[0]);
             TextPatchStyleEstimator.estimateFromBitmap(getBestSampleBitmap(), viewRect, vw, vh,
-                    origPlainForEst, density, workPatch);
+                    origPlainForEst, density, mIsOcrMode || nodeView.isVisualTextVerified(), workPatch);
             tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
             setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
             btnSpacing.setText(spacingLabel(workPatch.letterSpacingEm));
@@ -2318,6 +2324,7 @@ public class CopyActivity extends BaseActivity {
                                 if (shouldAdopt) {
                                     verifiedOrigRich[0] = richClean;
                                     workPatch.origText = richClean;
+                                    nodeView.cacheVerifiedVisualText(richClean, mergedSprites);
                                     if (!mergedSprites.isEmpty()) {
                                         workPatch.inlineSprites = mergedSprites;
                                     }
@@ -2326,7 +2333,7 @@ public class CopyActivity extends BaseActivity {
                                             workPatch.inlineSprites, origLabel.getTextSize()));
                                     if (!userModifiedStyle[0]) {
                                         TextPatchStyleEstimator.estimateFromBitmap(getBestSampleBitmap(),
-                                                viewRect, vw, vh, plainClean, density, workPatch);
+                                                viewRect, vw, vh, plainClean, density, true, workPatch);
                                         tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
                                         setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
                                         btnAlign.setText(alignLabel(workPatch.alignment));
@@ -2436,7 +2443,7 @@ public class CopyActivity extends BaseActivity {
                     TextPatch patch = new TextPatch(id, viewRect, "", "");
                     patch.isAddedBlock = false;
                     TextPatchStyleEstimator.estimateFromBitmap(getBestSampleBitmap(), viewRect, vw, vh,
-                            "", density, patch);
+                            "", density, true, patch);
 
                     // Crop with gentle padding for crisp PP-OCRv6 pre-fill (non-blocking!)
                     Rect padRect = new Rect(
@@ -2799,7 +2806,7 @@ public class CopyActivity extends BaseActivity {
                                 // Re-calibrate font size with exact CJK/Latin character hint!
                                 if (!workPatch.userEditedTextColor && !workPatch.userEditedBold) {
                                     TextPatchStyleEstimator.estimateFromBitmap(getBestSampleBitmap(),
-                                            workPatch.screenRect, vw, vh, plainClean, density, workPatch);
+                                            workPatch.screenRect, vw, vh, plainClean, density, true, workPatch);
                                     tvSizeInfo.setText(String.valueOf(Math.round(workPatch.textSizePx / density)));
                                     setRoundedColor(btnBold, workPatch.isBold ? "#1E88E5" : "#37474F");
                                     btnAlign.setText(alignLabel(workPatch.alignment));
@@ -3293,7 +3300,8 @@ public class CopyActivity extends BaseActivity {
                     int vw = mPatchLayerView.getWidth() > 0 ? mPatchLayerView.getWidth() : mScreenWidth;
                     int vh = mPatchLayerView.getHeight() > 0 ? mPatchLayerView.getHeight() : mScreenHeight;
                     TextPatchStyleEstimator.estimateFromBitmap(fresh, patch.screenRect, vw, vh,
-                            nodeView.getOriginalText(), getResources().getDisplayMetrics().density, patch);
+                            nodeView.getOriginalText(), getResources().getDisplayMetrics().density,
+                            mIsOcrMode || nodeView.isVisualTextVerified(), patch);
                 }
                 commitVisualPatch(nodeView, nodeKey, patch, pushUndo);
             });
@@ -3731,6 +3739,7 @@ public class CopyActivity extends BaseActivity {
         if (sActiveCopyActivity.get() == this) {
             sActiveCopyActivity = new WeakReference<>(null);
         }
+        mGapFillCancelFlag.set(true);
         cancelAllPendingF12();
         unregisterF12AckReceiverSafe();
         com.forfan.bigbang.component.service.BigBangMonitorService.markCopyActivityClosed(mActivityToken);

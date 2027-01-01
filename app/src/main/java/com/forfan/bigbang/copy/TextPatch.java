@@ -71,6 +71,10 @@ public class TextPatch {
     public int fontWeight = 400; // Native variable weight (400..700), eliminates Typeface.BOLD + fakeBold double-bloat!
     public int alignment = ALIGN_LEFT;
     public float letterSpacingEm = 0f;
+    // Matches condensed numeric/display fonts (e.g. DIN-Medium on CMB) & mixed-size currency (19,112.62 / ¥3174.01)
+    public float baseTextScaleX = 1.0f;
+    public float decimalScale = 1.0f;
+    public float currencyPrefixScale = 1.0f;
     // Preserves Android singleLine / maxLines + END ellipsis:
     //   - ellipsizeOverflow: true ONLY when original text genuinely overflowed the box (e.g. iHN+ subtitle) -> add "…"
     //   - compactSingleLine: true for tight 1-line boxes (e.g. ¥3174.01 / 335274.02) -> stay 1 line WITHOUT "…"
@@ -119,6 +123,9 @@ public class TextPatch {
         p.fontWeight = fontWeight;
         p.alignment = alignment;
         p.letterSpacingEm = letterSpacingEm;
+        p.baseTextScaleX = baseTextScaleX;
+        p.decimalScale = decimalScale;
+        p.currencyPrefixScale = currencyPrefixScale;
         p.ellipsizeOverflow = ellipsizeOverflow;
         p.compactSingleLine = compactSingleLine;
         p.visualTextMismatch = visualTextMismatch;
