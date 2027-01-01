@@ -1,0 +1,16 @@
+.gitattributes
+  h_7377e0f7ae09dc 3-4
+.github/workflows/release-apk.yml
+  h_7377e0f7ae09dc 1-186
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5f81ad453f4f8280b60e3871c4b3665b02a8146c",
+  "prompts": {},
+  "humans": {
+    "h_7377e0f7ae09dc": {
+      "author": "xiejianglei <xiejianglei163@163.com>"
+    }
+  }
+}
