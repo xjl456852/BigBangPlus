@@ -9,9 +9,10 @@ android {
         applicationId "com.xjl.bigbangplus"
         minSdk 29
         targetSdk 35
-        versionCode 346
-        versionName "2.11.21"
+        versionCode 347
+        versionName "2.12.0"
         manifestPlaceholders = [UMENG_CHANNEL_VALUE: "bigbangplus"]
+        buildConfigField "boolean", "IS_STORE_BUILD", "false"
         buildConfigField "String", "OCR_MODEL_TIER", "\"PP-OCRv6_medium\""
         buildConfigField "long", "OCR_DET_MIN_BYTES", "50000000L"
         buildConfigField "long", "OCR_REC_MIN_BYTES", "60000000L"
@@ -52,6 +53,13 @@ android {
             shrinkResources false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             debuggable false
+        }
+        // Dedicated App-Store compliant build (Huawei/OPPO/Xiaomi/Vivo/YingYongBao/CoolApk/Play):
+        // strips REQUEST_INSTALL_PACKAGES & disables in-app APK installer, redirecting cleanly to the store!
+        storeRelease {
+            initWith release
+            matchingFallbacks = ['release']
+            buildConfigField "boolean", "IS_STORE_BUILD", "true"
         }
     }
 

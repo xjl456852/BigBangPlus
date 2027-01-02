@@ -2,16 +2,18 @@ package com.forfan.bigbang.component.activity.setting;
 
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Color;
 import android.util.AttributeSet;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.widget.TextView;
 
+import com.forfan.bigbang.BuildConfig;
 import com.forfan.bigbang.R;
 import com.forfan.bigbang.baseCard.AbsCard;
 import com.forfan.bigbang.component.activity.FeedbackActivity;
 import com.forfan.bigbang.component.activity.howtouse.HowToUseActivity;
-import com.forfan.bigbang.util.ChanelUtil;
+import com.forfan.bigbang.update.AppUpdateManager;
 import com.forfan.bigbang.util.NetWorkUtil;
 import com.forfan.bigbang.util.SnackBarUtil;
 import com.forfan.bigbang.util.UpdateUtil;
@@ -51,9 +53,23 @@ public class FeedBackAndUpdateCard extends AbsCard {
         checkUpdate.setOnClickListener(myOnClickListener);
         feedback.setOnClickListener(myOnClickListener);
         introduction.setOnClickListener(myOnClickListener);
-//        if (ChanelHandler.is360SDK(context)){
-//            feedback.setVisibility(View.GONE);
-//        }
+        refreshUpdateLabel(AppUpdateManager.getCachedLatestUpdate());
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        refreshUpdateLabel(AppUpdateManager.getCachedLatestUpdate());
+    }
+
+    public void refreshUpdateLabel(AppUpdateManager.ReleaseInfo latest) {
+        if (checkUpdate == null) return;
+        if (latest != null && latest.isNewerThanCurrent()) {
+            checkUpdate.setText("检测更新 · 发现新版本 v" + latest.versionName + "（点击更新）");
+            checkUpdate.setTextColor(Color.parseColor("#E65100"));
+        } else {
+            checkUpdate.setText("检测更新（当前 v" + BuildConfig.VERSION_NAME + "）");
+        }
     }
 
     private View.OnClickListener myOnClickListener =new View.OnClickListener() {
@@ -67,11 +83,9 @@ public class FeedBackAndUpdateCard extends AbsCard {
                     SnackBarUtil.show(v,R.string.snackbar_net_error);
                     return;
                 }
-                if (!ChanelUtil.isXposedApk(mContext)) {
-                    UpdateUtil.UserCheckUpdate(FeedBackAndUpdateCard.this);
-                }else {
-                    SnackBarUtil.show(v,R.string.check_update_close);
-                }
+                UpdateUtil.UserCheckUpdate(FeedBackAndUpdateCard.this, (latest, hasUpdate, err) -> {
+                    refreshUpdateLabel(hasUpdate ? latest : null);
+                });
                 break;
             case R.id.feedback:
                 UrlCountUtil.onEvent(UrlCountUtil.CLICK_SETTINGS_FEEDBACK);

@@ -32,6 +32,7 @@ import com.forfan.bigbang.component.activity.vault.TextVaultActivity;
 import com.forfan.bigbang.component.base.BaseActivity;
 import com.forfan.bigbang.component.service.BigBangMonitorService;
 import com.forfan.bigbang.shizuku.ShizukuBridge;
+import com.forfan.bigbang.update.AppUpdateManager;
 import com.forfan.bigbang.util.ArcTipViewController;
 import com.forfan.bigbang.util.BootStartGate;
 import com.forfan.bigbang.util.ConstantUtil;
@@ -67,6 +68,7 @@ public class SettingActivity extends BaseActivity {
     };
 
     private Toolbar toolbar;
+    private TextView mUpdateBadgeBtn;
     private ViewPager viewPager;
     private TabLayout tabLayout;
     private List<BaseFragment> fragmentList;
@@ -86,6 +88,13 @@ public class SettingActivity extends BaseActivity {
         initIndiator();
 
         mUiHandler.postDelayed(mShowIntroCardRunnable, 2000L);
+        mUiHandler.postDelayed(() -> {
+            if (!isFinishing() && !isDestroyed()) {
+                AppUpdateManager.autoCheckUpdate(SettingActivity.this, (latest, hasUpdate, err) -> {
+                    updateToolbarUpdateBadge(hasUpdate ? latest : null);
+                });
+            }
+        }, 1600L);
 
         requestModernPermissions();
 
@@ -105,6 +114,8 @@ public class SettingActivity extends BaseActivity {
     protected void onResume() {
         super.onResume();
         BootStartGate.authorizeCurrentBootAndWake(this);
+        AppUpdateManager.resumePendingInstallIfReady(this);
+        updateToolbarUpdateBadge(AppUpdateManager.getCachedLatestUpdate());
         if (SPHelper.getBoolean(ConstantUtil.SHOW_FLOAT_VIEW, false)
                 && (Settings.canDrawOverlays(this) || BigBangMonitorService.isServiceRunning())) {
             ArcTipViewController.getInstance().ensureAttachedAndVisible();
@@ -193,6 +204,32 @@ public class SettingActivity extends BaseActivity {
             int rad = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 14, getResources().getDisplayMetrics());
             int gap = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 6, getResources().getDisplayMetrics());
 
+            mUpdateBadgeBtn = new TextView(this);
+            mUpdateBadgeBtn.setText("⬆ 新版");
+            mUpdateBadgeBtn.setTextColor(Color.parseColor("#1C2430"));
+            mUpdateBadgeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
+            mUpdateBadgeBtn.getPaint().setFakeBoldText(true);
+            mUpdateBadgeBtn.setPadding(padH, padV, padH, padV);
+            GradientDrawable updBg = new GradientDrawable();
+            updBg.setColor(Color.parseColor("#FFFFD54F"));
+            updBg.setCornerRadius(rad);
+            mUpdateBadgeBtn.setBackground(updBg);
+            mUpdateBadgeBtn.setVisibility(View.GONE);
+            mUpdateBadgeBtn.setOnClickListener(v -> {
+                AppUpdateManager.ReleaseInfo cached = AppUpdateManager.getCachedLatestUpdate();
+                if (cached != null) {
+                    AppUpdateManager.showUpdateAvailableDialog(SettingActivity.this, cached, true);
+                } else {
+                    AppUpdateManager.userCheckUpdate(SettingActivity.this, (latest, hasUpdate, err) -> {
+                        updateToolbarUpdateBadge(hasUpdate ? latest : null);
+                    });
+                }
+            });
+            LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            uLp.rightMargin = gap;
+            actions.addView(mUpdateBadgeBtn, uLp);
+
             TextView dictBtn = new TextView(this);
             dictBtn.setText("📖 词典");
             dictBtn.setTextColor(Color.WHITE);
@@ -232,6 +269,16 @@ public class SettingActivity extends BaseActivity {
                     Gravity.END | Gravity.CENTER_VERTICAL);
             lp.rightMargin = padH;
             toolbar.addView(actions, lp);
+        }
+    }
+
+    private void updateToolbarUpdateBadge(AppUpdateManager.ReleaseInfo latest) {
+        if (mUpdateBadgeBtn == null) return;
+        if (latest != null && latest.isNewerThanCurrent()) {
+            mUpdateBadgeBtn.setText("⬆ v" + latest.versionName);
+            mUpdateBadgeBtn.setVisibility(View.VISIBLE);
+        } else {
+            mUpdateBadgeBtn.setVisibility(View.GONE);
         }
     }
 

@@ -1,0 +1,15 @@
+{
+  "versionCode": 347,
+  "versionName": "2.12.0",
+  "tagName": "v2.12.0",
+  "releaseDate": "2027-01-02",
+  "minAndroidSdk": 29,
+  "forceUpdate": false,
+  "apkName": "WanNengFenCi_v2.12.0_PPOCRv6_medium_arm64.apk",
+  "apkSizeBytes": 239945221,
+  "apkSha256": "",
+  "downloadUrl": "https://github.com/xjl456852/BigBangPlus/releases/download/v2.12.0/WanNengFenCi_v2.12.0_PPOCRv6_medium_arm64.apk",
+  "releasePageUrl": "https://github.com/xjl456852/BigBangPlus/releases/tag/v2.12.0",
+  "storePackage": "com.xjl.bigbangplus",
+  "changelog": "1. 新增智能版本检测与更新提示：支持国内 CDN 镜像 + GitHub Releases 双通道极速检测。\n2. 全面兼容各大应用商店上架规范：自动识别安装来源（华为/OPPO/小米/vivo/荣耀/应用宝/酷安/Play），商店渠道优先跳转对应应用商店更新；独立安装包支持内置多线路加速下载、证书签名+SHA-256双重校验与覆盖安装，并提供 storeRelease 商店合规专用构建档位。\n3. 固化并完整保留微信/支付宝/招行/券商无痕改字与目标应用原字库匹配方案。"
+}

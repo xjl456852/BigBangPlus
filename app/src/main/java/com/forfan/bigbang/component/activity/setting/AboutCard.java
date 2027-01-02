@@ -15,7 +15,9 @@ import com.forfan.bigbang.R;
 import com.forfan.bigbang.baseCard.AbsCard;
 import com.forfan.bigbang.component.activity.DonateActivity;
 import com.forfan.bigbang.component.activity.DiyOcrKeyActivity;
+import com.forfan.bigbang.update.AppUpdateManager;
 import com.forfan.bigbang.util.CountLinkMovementMethod;
+import com.forfan.bigbang.util.UpdateUtil;
 import com.forfan.bigbang.util.UrlCountUtil;
 import com.forfan.bigbang.view.Dialog;
 import com.forfan.bigbang.view.DialogFragment;
@@ -112,6 +114,15 @@ public class AboutCard extends AbsCard {
                 ((SimpleDialog) dialog).getMessageTextView().setMovementMethod(CountLinkMovementMethod.getInstance());
                 super.onBuildDone(dialog);
             }
+
+            @Override
+            public void onNeutralActionClicked(DialogFragment fragment) {
+                super.onNeutralActionClicked(fragment);
+                android.app.Activity act = UpdateUtil.findActivity(mContext);
+                if (act != null) {
+                    AppUpdateManager.userCheckUpdate(act, null);
+                }
+            }
         };
         ((SimpleDialog.Builder) builder)
                 .message(Html.fromHtml(
@@ -119,7 +130,8 @@ public class AboutCard extends AbsCard {
                                 + "<br/><br/>GitHub 开源地址：<br/><a href='https://github.com/xjl456852/BigBangPlus'>https://github.com/xjl456852/BigBangPlus</a>"
                 ))
                 .title(mContext.getString(R.string.about))
-                .positiveAction(mContext.getString(R.string.confirm));
+                .positiveAction(mContext.getString(R.string.confirm))
+                .neutralAction("检查更新");
         DialogFragment fragment = DialogFragment.newInstance(builder);
         fragment.show(((AppCompatActivity)mContext).getSupportFragmentManager(), null);
     }
